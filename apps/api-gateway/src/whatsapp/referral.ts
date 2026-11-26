@@ -42,16 +42,17 @@ export const WHEELERS_NUMBER = '2348141979106';
 export const referralLinkMessage = (code: string) => `Hi W my referral code is ${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
 
 /**
- * The referral link (Timi, 26 Nov 2026): the bot's WhatsApp chat with REF-TIMI typed, e.g.
- * wa.me/2348141979106?text=REF-TIMI. No spaces, so no %20 in the link people see. The bot reads REF-CODE (and still
- * "my referral code is …" from links shared before). It never expires.
+ * The referral link: the bot's WhatsApp chat with "Hi W my referral code is
+ * TIMI" typed, e.g. wa.me/2348141979106?text=Hi%20W%20my%20referral%20code%20is%20TIMI.
+ * The bot reads "my referral code is …"; links shared before, with REF-TIMI,
+ * are still read. It never expires.
  */
 export function referralWhatsappLink(code: string, botNumber = process.env['WHATSAPP_BOT_NUMBER'] || WHEELERS_NUMBER): string {
   const digits = botNumber.replace(/\D/g, '') || WHEELERS_NUMBER;
-  return `https://wa.me/${digits}?text=REF-${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(referralLinkMessage(code))}`;
 }
 
-/** The link as a person reads it: no https:// (wa.me/2348141979106?text=REF-TIMI). */
+/** The link as a person reads it: no https://. */
 export const referralLinkText = (code: string): string => referralWhatsappLink(code).replace(/^https?:\/\//, '');
 
 /** The link people see and share: the chat link itself. */
