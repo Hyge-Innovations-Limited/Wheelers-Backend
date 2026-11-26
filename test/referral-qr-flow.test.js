@@ -89,9 +89,9 @@ test('Your referral code: the code, the QR of the link, the link, and Share with
   const screen = await choose(userId, 'my_code');
   assert.equal(screen.screen, 'NOTE');
   assert.equal(screen.data.headline, `Your code is ${code}`);
-  // The bot's WhatsApp link with the message typed: wa.me/234…?text=Hi W my referral code is CODE.
+  // The short link (app.wheelersng.com/r/CODE), which opens the bot's chat with the message typed.
   const link = referralShareLink(code);
-  assert.match(link, new RegExp(`^https://wa\\.me/\\d+\\?text=Hi%20W%20my%20referral%20code%20is%20${code}$`));
+  assert.match(link, new RegExp(`^https?://[^/]+/r/${code}$`));
   assert.ok(screen.data.note.includes(link.replace(/^https:\/\//, '')), 'the link is shown');
   assert.equal(screen.data.has_share, true);
   const png = Buffer.from(screen.data.qr_image, 'base64');

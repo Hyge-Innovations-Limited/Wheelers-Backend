@@ -52,10 +52,20 @@ export function referralWhatsappLink(code: string, botNumber = process.env['WHAT
   return `https://wa.me/${digits}?text=${encodeURIComponent(referralLinkMessage(code))}`;
 }
 
-/** The link as a person reads it: no https://. */
-export const referralLinkText = (code: string): string => referralWhatsappLink(code).replace(/^https?:\/\//, '');
+/** The Wheelers address the short link is on (APP_BASE_URL, else app.wheelersng.com). */
+const appBase = (): string => (process.env['APP_BASE_URL'] || 'https://app.wheelersng.com').trim().replace(/\/+$/, '');
 
-export const referralShareLink = (code: string, botNumber?: string): string => referralWhatsappLink(code, botNumber);
+/**
+ * The link people see and share (Timi, 26 Nov 2026): app.wheelersng.com/r/TIMI, short and clean. The chat link itself
+ * reads wa.me/…?text=Hi%20W%20my%20referral… in a message; /r/CODE sends the friend to that same chat (GET /r/:code).
+ */
+export function referralShareLink(code: string, base = appBase()): string {
+  const tidy = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return `${base.trim().replace(/\/+$/, '')}/r/${tidy}`;
+}
+
+/** The link as a person reads it: no https:// (app.wheelersng.com/r/TIMI). */
+export const referralLinkText = (code: string): string => referralShareLink(code).replace(/^https?:\/\//, '');
 
 /**
  * What a rider forwards to a friend: the code, and the link that opens a chat
