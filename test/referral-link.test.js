@@ -67,12 +67,18 @@ test('ordinary messages are not mistaken for a code', () => {
   assert.equal(referralCodeIn(''), null);
 });
 
-test('the link and the QR code open a chat with the Wheelers bot with the code typed, on the Wheelers number when none is set', () => {
-  const link = referralShareLink('WHLAB2CD3', '+234 814 197 9106');
+test('the chat link types the code, on the Wheelers number when none is set', () => {
+  const link = referralWhatsappLink('WHLAB2CD3', '+234 814 197 9106');
   assert.ok(link.startsWith('https://wa.me/2348141979106?text='));
   assert.equal(referralCodeIn(decodeURIComponent(link.split('text=')[1])), 'WHLAB2CD3', 'what the link sends is read back as the code');
-  assert.ok(referralShareLink('TIMI', '').startsWith('https://wa.me/2348141979106?text='), 'never empty: the app always has a link and QR code');
-  assert.equal(referralWhatsappLink('TIMI', '2348000000001'), referralShareLink('TIMI', '2348000000001'));
+  assert.ok(referralWhatsappLink('TIMI', '').startsWith('https://wa.me/2348141979106?text='), 'never empty');
+});
+
+test('the link people see and share has no spaces, so no %20: wa.me/…?text=REF-CODE (Timi, 26 Nov 2026)', () => {
+  assert.equal(referralShareLink('timi', '2348141979106'), 'https://wa.me/2348141979106?text=REF-TIMI');
+  assert.equal(referralShareLink('WHL AB2CD3', '2348141979106'), 'https://wa.me/2348141979106?text=REF-WHLAB2CD3', 'the code tidied');
+  assert.doesNotMatch(referralShareLink('TIMI'), /%20/);
+  assert.equal(referralCodeIn('REF-TIMI'), 'TIMI', 'what the link types is read back as the code');
 });
 
 test('an app.wheelersng.com/r/CODE link, shared for a day, opens the chat with the bot on every phone', async () => {
@@ -87,7 +93,7 @@ test('an app.wheelersng.com/r/CODE link, shared for a day, opens the chat with t
       assert.ok(location.startsWith('https://wa.me/'), `${ua}: ${location}`);
       assert.equal(referralCodeIn(decodeURIComponent(location.split('text=')[1])), 'TIMI');
     }
-    assert.ok((await at('', 'ti%20mi!')).headers.get('location').endsWith('?text=Hi%20W%20my%20referral%20code%20is%20TIMI'), 'the code tidied');
+    assert.ok((await at('', 'ti%20mi!')).headers.get('location').endsWith('?text=REF-TIMI'), 'the code tidied');
   } finally {
     server.close();
   }
@@ -208,7 +214,8 @@ test('QUICK ACTIONS · a rider with no code is offered to create one; creating i
   assert.equal(done.screen, 'NOTE');
   assert.equal(done.data.headline, `Your code is ${code}`);
   assert.deepEqual(saved, [], 'no chat messages: the code and the link are on the screen');
-  assert.match(done.data.note, /Your link: wa\.me\/\d+\?text=Hi%20W%20my%20referral%20code%20is%20/, 'the bot\'s WhatsApp link with the message typed');
+  assert.match(done.data.note, new RegExp(`Your link: wa\\.me/\\d+\\?text=REF-${code}`), 'the bot\'s WhatsApp link with the code typed');
+  assert.doesNotMatch(done.data.note, /%20/, 'never wa.me/?text=Hi%20W%20…');
   assert.equal(await referralClient.findOwnCode(rider.id), code);
 
   const after = await tap('menu_choice', { choice: 'nothing' });
@@ -265,9 +272,10 @@ test('QUICK ACTIONS · the chat gets a line to read and a message to forward, wh
   assert.equal(sent.length, 2);
   assert.match(said(0), /Your referral code is \*TIMI\*/);
   assert.match(said(0), /Forward the next message/);
-  // Laid out on lines (Timi, 26 Nov 2026), the chat link that types "Hi W my referral code is TIMI".
-  assert.match(said(1), /🚗 Ride with Wheelers on WhatsApp\\nName your own price\.\\n\\nMy code: \*TIMI\*\\nTap to start 👇\\nwa\.me\/\d+\?text=Hi%20W%20my%20referral%20code%20is%20TIMI/);
-  const link = said(1).match(/(?:https:\/\/)?wa\.me\/[^"\s\\]+/)[0];
+  // Laid out on lines, with the chat link (no %20).
+  assert.match(said(1), /🚗 Ride with Wheelers on WhatsApp\\nName your own price\.\\n\\nMy code: \*TIMI\*\\nTap to start 👇\\nwa\.me\/\d+\?text=REF-TIMI/);
+  assert.doesNotMatch(said(1), /%20/);
+  const link = referralWhatsappLink('TIMI');
   assert.equal(referralCodeIn(decodeURIComponent(link.split('text=')[1])), 'TIMI', 'the friend\'s tap sends the code to the bot');
   assert.doesNotMatch(said(0) + said(1), /cashback/i, 'nothing is promised');
 
