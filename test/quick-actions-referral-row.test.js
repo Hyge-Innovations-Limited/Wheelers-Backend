@@ -54,7 +54,7 @@ test('INIT -> Create -> save -> INIT shows View code, never Create; View opens t
   const view = await menuTap(flow, userId, 'my_code');
   assert.equal(view.screen, 'NOTE');
   assert.equal(view.data.has_share, true);
-  assert.match(view.data.note, new RegExp(`/r/${code}`), "the short link");
+  assert.match(view.data.note, new RegExp(`wa\\.me/\\d+\\?text=REF-${code}`), "the chat link, REF-CODE typed");
   assert.doesNotMatch(view.data.note, /%20/);
 });
 

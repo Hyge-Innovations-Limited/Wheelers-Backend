@@ -42,38 +42,29 @@ export const WHEELERS_NUMBER = '2348141979106';
 export const referralLinkMessage = (code: string) => `Hi W my referral code is ${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
 
 /**
- * The referral link: the bot's WhatsApp chat with "Hi W my referral code is
- * TIMI" typed, e.g. wa.me/2348141979106?text=Hi%20W%20my%20referral%20code%20is%20TIMI.
- * The bot reads "my referral code is …"; links shared before, with REF-TIMI,
- * are still read. It never expires.
+ * The referral link (Timi, 26 Nov 2026): the bot's WhatsApp chat with REF-TIMI typed, e.g.
+ * wa.me/2348141979106?text=REF-TIMI. No spaces, so no %20 in the link people see. The bot reads REF-CODE (and still
+ * "my referral code is …" from links shared before). It never expires.
  */
 export function referralWhatsappLink(code: string, botNumber = process.env['WHATSAPP_BOT_NUMBER'] || WHEELERS_NUMBER): string {
   const digits = botNumber.replace(/\D/g, '') || WHEELERS_NUMBER;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(referralLinkMessage(code))}`;
+  return `https://wa.me/${digits}?text=REF-${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
 }
 
-/** The Wheelers address the short link is on (APP_BASE_URL, else app.wheelersng.com). */
-const appBase = (): string => (process.env['APP_BASE_URL'] || 'https://app.wheelersng.com').trim().replace(/\/+$/, '');
+/** The link as a person reads it: no https:// (wa.me/2348141979106?text=REF-TIMI). */
+export const referralLinkText = (code: string): string => referralWhatsappLink(code).replace(/^https?:\/\//, '');
 
-/**
- * The link people see and share (Timi, 26 Nov 2026): app.wheelersng.com/r/TIMI, short and clean. The chat link itself
- * reads wa.me/…?text=Hi%20W%20my%20referral… in a message; /r/CODE sends the friend to that same chat (GET /r/:code).
- */
-export function referralShareLink(code: string, base = appBase()): string {
-  const tidy = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return `${base.trim().replace(/\/+$/, '')}/r/${tidy}`;
-}
-
-/** The link as a person reads it: no https:// (app.wheelersng.com/r/TIMI). */
-export const referralLinkText = (code: string): string => referralShareLink(code).replace(/^https?:\/\//, '');
+/** The link people see and share: the chat link itself. */
+export const referralShareLink = (code: string, botNumber?: string): string => referralWhatsappLink(code, botNumber);
 
 /**
  * What a rider forwards to a friend: the code, and the link that opens a chat
  * with the Wheelers bot with it already typed (the bot reads it and adds it).
  */
 export function referralShareMessage(code: string, link: string | null = referralShareLink(code)): string {
+  // Laid out, not one long line (Timi, 26 Nov 2026).
   return link
-    ? `Book rides on WhatsApp with Wheelers and name your own price. Use my code *${code}* — tap to start: ${link}`
+    ? `🚗 Ride with Wheelers on WhatsApp\nName your own price.\n\nMy code: *${code}*\nTap to start 👇\n${link.replace(/^https?:\/\//, '')}`
     : `Book rides on WhatsApp with Wheelers. Message Wheelers and say: My referral code is ${code}`;
 }
 

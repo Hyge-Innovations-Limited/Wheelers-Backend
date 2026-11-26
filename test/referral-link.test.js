@@ -74,10 +74,11 @@ test('the chat link types the code, on the Wheelers number when none is set', ()
   assert.ok(referralWhatsappLink('TIMI', '').startsWith('https://wa.me/2348141979106?text='), 'never empty');
 });
 
-test('the link people see and share is short and clean: app.wheelersng.com/r/CODE, no %20 (Timi, 26 Nov 2026)', () => {
-  assert.equal(referralShareLink('timi', 'https://app.wheelersng.com/'), 'https://app.wheelersng.com/r/TIMI');
-  assert.equal(referralShareLink('WHL AB2CD3', 'https://app.wheelersng.com'), 'https://app.wheelersng.com/r/WHLAB2CD3', 'the code tidied');
-  assert.doesNotMatch(referralShareLink('TIMI'), /%20|\?text=/);
+test('the link people see and share has no spaces, so no %20: wa.me/…?text=REF-CODE (Timi, 26 Nov 2026)', () => {
+  assert.equal(referralShareLink('timi', '2348141979106'), 'https://wa.me/2348141979106?text=REF-TIMI');
+  assert.equal(referralShareLink('WHL AB2CD3', '2348141979106'), 'https://wa.me/2348141979106?text=REF-WHLAB2CD3', 'the code tidied');
+  assert.doesNotMatch(referralShareLink('TIMI'), /%20/);
+  assert.equal(referralCodeIn('REF-TIMI'), 'TIMI', 'what the link types is read back as the code');
 });
 
 test('an app.wheelersng.com/r/CODE link, shared for a day, opens the chat with the bot on every phone', async () => {
@@ -92,7 +93,7 @@ test('an app.wheelersng.com/r/CODE link, shared for a day, opens the chat with t
       assert.ok(location.startsWith('https://wa.me/'), `${ua}: ${location}`);
       assert.equal(referralCodeIn(decodeURIComponent(location.split('text=')[1])), 'TIMI');
     }
-    assert.ok((await at('', 'ti%20mi!')).headers.get('location').endsWith('?text=Hi%20W%20my%20referral%20code%20is%20TIMI'), 'the code tidied');
+    assert.ok((await at('', 'ti%20mi!')).headers.get('location').endsWith('?text=REF-TIMI'), 'the code tidied');
   } finally {
     server.close();
   }
@@ -213,7 +214,7 @@ test('QUICK ACTIONS · a rider with no code is offered to create one; creating i
   assert.equal(done.screen, 'NOTE');
   assert.equal(done.data.headline, `Your code is ${code}`);
   assert.deepEqual(saved, [], 'no chat messages: the code and the link are on the screen');
-  assert.match(done.data.note, new RegExp(`Your link: [a-z0-9.:-]+/r/${code}`), 'the short link, which opens the chat with the code typed');
+  assert.match(done.data.note, new RegExp(`Your link: wa\\.me/\\d+\\?text=REF-${code}`), 'the bot\'s WhatsApp link with the code typed');
   assert.doesNotMatch(done.data.note, /%20/, 'never wa.me/?text=Hi%20W%20…');
   assert.equal(await referralClient.findOwnCode(rider.id), code);
 
@@ -271,9 +272,8 @@ test('QUICK ACTIONS · the chat gets a line to read and a message to forward, wh
   assert.equal(sent.length, 2);
   assert.match(said(0), /Your referral code is \*TIMI\*/);
   assert.match(said(0), /Forward the next message/);
-  assert.match(said(1), /Use my code \*TIMI\*/);
-  // The short link (no %20); /r/TIMI opens the chat with the code typed (tested above).
-  assert.match(said(1), /https?:\/\/[^\s"\\]+\/r\/TIMI/);
+  // Laid out on lines, with the chat link (no %20).
+  assert.match(said(1), /🚗 Ride with Wheelers on WhatsApp\\nName your own price\.\\n\\nMy code: \*TIMI\*\\nTap to start 👇\\nwa\.me\/\d+\?text=REF-TIMI/);
   assert.doesNotMatch(said(1), /%20/);
   const link = referralWhatsappLink('TIMI');
   assert.equal(referralCodeIn(decodeURIComponent(link.split('text=')[1])), 'TIMI', 'the friend\'s tap sends the code to the bot');
