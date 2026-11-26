@@ -42,19 +42,19 @@ export const WHEELERS_NUMBER = '2348141979106';
 export const referralLinkMessage = (code: string) => `Hi W my referral code is ${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
 
 /**
- * The referral link: the bot's WhatsApp chat with "Hi W my referral code is
- * TIMI" typed, e.g. wa.me/2348141979106?text=Hi%20W%20my%20referral%20code%20is%20TIMI.
- * The bot reads "my referral code is …"; links shared before, with REF-TIMI,
- * are still read. It never expires.
+ * The referral link (Timi, 26 Nov 2026): the bot's WhatsApp chat with REF-TIMI typed, e.g.
+ * wa.me/2348141979106?text=REF-TIMI. No spaces, so no %20 in the link people see. The bot reads REF-CODE (and still
+ * "my referral code is …" from links shared before). It never expires.
  */
 export function referralWhatsappLink(code: string, botNumber = process.env['WHATSAPP_BOT_NUMBER'] || WHEELERS_NUMBER): string {
   const digits = botNumber.replace(/\D/g, '') || WHEELERS_NUMBER;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(referralLinkMessage(code))}`;
+  return `https://wa.me/${digits}?text=REF-${code.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
 }
 
-/** The link as a person reads it: no https://. */
+/** The link as a person reads it: no https:// (wa.me/2348141979106?text=REF-TIMI). */
 export const referralLinkText = (code: string): string => referralWhatsappLink(code).replace(/^https?:\/\//, '');
 
+/** The link people see and share: the chat link itself. */
 export const referralShareLink = (code: string, botNumber?: string): string => referralWhatsappLink(code, botNumber);
 
 /**
@@ -62,8 +62,9 @@ export const referralShareLink = (code: string, botNumber?: string): string => r
  * with the Wheelers bot with it already typed (the bot reads it and adds it).
  */
 export function referralShareMessage(code: string, link: string | null = referralShareLink(code)): string {
+  // Laid out, not one long line (Timi, 26 Nov 2026).
   return link
-    ? `Book rides on WhatsApp with Wheelers and name your own price. Use my code *${code}* — tap to start: ${link}`
+    ? `🚗 Ride with Wheelers on WhatsApp\nName your own price.\n\nMy code: *${code}*\nTap to start 👇\n${link.replace(/^https?:\/\//, '')}`
     : `Book rides on WhatsApp with Wheelers. Message Wheelers and say: My referral code is ${code}`;
 }
 
