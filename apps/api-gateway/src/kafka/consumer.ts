@@ -10,7 +10,8 @@ import { answerOf, offerViewFor, receiveGroupOffer, setGroupLiveHook, type Group
 import { sendGroupOffer } from '../whatsapp/group-live-chat';
 import { existingGroupAccountId, onTripAssigned, onTripAssignmentFailed, onTripBid, readTrip, seatFinished, noteSeatEarnings, riderGroupView, runDue, seatLeftBeforeBooking, setGroupNote, setGroupTripHook, startGroupTrip, drivesGroupTrips, endUnbookedTrip, tripOfSeat, type GroupTripChange, type GroupTripDeps } from '../rides/group-trip';
 import { sendGroupCounterAsk } from '../whatsapp/group-live-chat';
-import { sendDriverCounter, sendWaitingAgreed, sendWaitingAsk, sendWaitingText } from '../whatsapp/waiting-deal-chat';
+import { claimLateTelling, hasLateApp, lateOpenRide, releaseLateTelling } from '../rides/late-bids';
+import { sendDriverCounter, sendPageButton, sendWaitingAgreed, sendWaitingAsk, sendWaitingText } from '../whatsapp/waiting-deal-chat';
 import { waitingLineForRider } from '../rides/waiting';
 import { groupTripClient, referralClient, walletClient, virtualAccountClient, driverClient, userClient, driverBidClient, rideClient, complianceClient, tripCodeClient, scheduledRideClient, waitingClient, prisma, SEARCH_TIMED_OUT_REASON, PRICE_CHANGEABLE_STATUSES } from '@wheleers/db';
 import { forgetTripRouteQuote, quoteTripRoute, stampIsStale, stopFixedPriceEnabled } from '../rides/trip-route-quote';
@@ -25,7 +26,7 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
-import { BOOKING_FEE_NGN, CURRENT_PRICING_VERSION, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
+import { lateBidsEnabled, BOOKING_FEE_NGN, CURRENT_PRICING_VERSION, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildRideEstimatePricing } from '../pricing/ride-estimate';
 import { SocketRegistry } from '../websocket/registry';
@@ -1163,6 +1164,13 @@ export async function handleRideEvent(
       const outcome = await onTripBid(groupTripDeps(deps), { tripId: event.rideId, bidId: event.bidId, driverId: event.driverId, driverUserId: event.driverUserId, priceNgn: event.counterOfferNgn })
         .catch((error) => { console.error('[group-trip] bid not booked', { tripId: event.rideId, error: error instanceof Error ? error.message : String(error) }); return 'error'; });
       console.info('[group-trip] driver price', { tripId: event.rideId, driverId: event.driverId, priceNgn: event.counterOfferNgn, outcome });
+      return;
+    }
+    // A bid on a search that has ended (rides/late-bids.ts): the rider is told once; nothing below (the active ride, the
+    // chat's bidding state, auto-accept) hears of it. Off, or a live search: null, and everything as before.
+    const lateRide = lateBidsEnabled() ? await lateOpenRide(event.rideId).catch(() => null) : null;
+    if (lateRide) {
+      await tellLateBid(deps, lateRide, event);
       return;
     }
     // The waiting screen's line ("2 drivers asked ₦3,900 – ₦4,300"), a moment after the offer is written.
@@ -3002,6 +3010,38 @@ export async function sayTripRecorded(deps: StartGatewayConsumerDeps, rideId: st
     }
   } catch (error) {
     console.warn('[consumer] trip recorded not said', { rideId, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * A driver bid on the rider's ended search: their app or ride page shows it; closed, one push or one chat message with
+ * the button, until they look. Nothing at night for an old search, outside WhatsApp's 24 hours, or to an app that cannot
+ * show it: they see it when they open. Never throws.
+ */
+async function tellLateBid(deps: StartGatewayConsumerDeps, ride: { id: string; riderId: string; createdAt: Date; channel: string; pickupAddress: string; destAddress: string }, event: { driverName: string; counterOfferNgn: number }): Promise<void> {
+  try {
+    await deps.registry.sendToUser(ride.riderId, 'ride:late_offer', { rideId: ride.id });
+    void tellRidePage(deps.registry, ride.riderId);
+    if (!(await claimLateTelling(deps.redisClient, ride))) return;
+    const price = `₦${Math.round(event.counterOfferNgn).toLocaleString('en-NG')}`;
+    const short = (address: string) => address.split(',')[0]?.trim() || address;
+    const phone = ride.channel === 'WHATSAPP' && deps.whatsappNotifier ? await lookupPhoneByUserId(deps.redisClient, ride.riderId).catch(() => null) : null;
+    if (phone && deps.whatsappNotifier) {
+      const open = await isRidePageOpen(deps.redisClient, ride.riderId).catch(() => false);
+      const url = deps.whatsappNotifier.ridePageUrl?.(ride.riderId) ?? null;
+      const sent = !open && url && (await whatsappWindowEnd(deps.redisClient, ride.riderId).catch(() => null)) !== null
+        ? await sendPageButton(deps.whatsappNotifier, phone, `*A driver can take you*\n${short(ride.pickupAddress)} → ${short(ride.destAddress)}\n${event.driverName.split(' ')[0]} · ${price}`, 'See offer', url)
+        : false;
+      if (!sent) await releaseLateTelling(deps.redisClient, ride.id);
+      return;
+    }
+    if (!deps.registry.hasUser(ride.riderId) && await hasLateApp(deps.redisClient, ride.riderId)) {
+      await tellAppRider(deps, ride.riderId, { title: 'A driver can take you', body: `${event.driverName.split(' ')[0]} · ${price} · ${short(ride.pickupAddress)} → ${short(ride.destAddress)}`, type: 'ride:late_offer', rideId: ride.id });
+      return;
+    }
+    await releaseLateTelling(deps.redisClient, ride.id);
+  } catch (error) {
+    console.warn('[consumer] late bid not told', { rideId: ride.id, error: error instanceof Error ? error.message : String(error) });
   }
 }
 

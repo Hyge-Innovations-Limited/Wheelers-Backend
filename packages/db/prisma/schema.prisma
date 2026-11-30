@@ -488,6 +488,8 @@ model Ride {
   /// When the driver's phone started recording this trip. Recordings are accepted only after it.
   recordingStartedAt      DateTime?
   matchedAt               DateTime?
+  /// The rider said yes to a late bid: the search ran again from here (createdAt stays the first search's). Null: never.
+  reopenedAt              DateTime?
   arrivedAt               DateTime?
   /// Waiting time (5 min free after arrivedAt, then a fee per minute): the meter stopped here, when the driver was told
   /// the rider's wallet could not cover it. Null: it ran until the start.
@@ -628,6 +630,20 @@ model DriverBid {
   @@index([rideId, createdAt])
   @@index([driverId, createdAt])
   @@index([rideId, status])
+}
+
+/// A cash ride the rider did not show up for: the driver was at the pickup and waited the free minutes.
+model RiderNoShow {
+  id        String    @id @default(uuid())
+  riderId   String
+  rideId    String
+  driverId  String
+  createdAt DateTime  @default(now())
+  /// Support cleared it: it no longer counts.
+  clearedAt DateTime?
+
+  @@unique([rideId, driverId])
+  @@index([riderId, clearedAt])
 }
 
 model ScheduledRide {

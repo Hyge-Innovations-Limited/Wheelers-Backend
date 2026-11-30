@@ -191,6 +191,11 @@ async function sendForm(meta: FormMeta, to: string, riderId: string, text: strin
 async function sendPage(meta: Meta, to: string, riderId: string, text: string, button: string): Promise<boolean> {
   const url = meta.ridePageUrl?.(riderId) ?? null;
   if (!url) return false;
+  return sendPageButton(meta, to, text, button, url);
+}
+
+/** One message with a button to a page. False: not sent. */
+export async function sendPageButton(meta: Meta, to: string, text: string, button: string, url: string): Promise<boolean> {
   return post(meta, to, { type: 'interactive', interactive: { type: 'cta_url', body: { text }, action: { name: 'cta_url', parameters: { display_text: button, url } } } });
 }
 

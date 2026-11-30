@@ -174,6 +174,7 @@ import {
 import { sendMetaWhatsappMessage } from "./whatsapp-flows/whatsapp-notifier";
 import { lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
 import { ridePageUrl } from "./whatsapp/trip";
+import { handleLateBidsRoute } from "./http/late-bids.route";
 import { sendFreshRideLink } from "./whatsapp/form-fallback";
 import { sendWaitingAgreed } from "./whatsapp/waiting-deal-chat";
 import {
@@ -801,6 +802,7 @@ async function bootstrap(): Promise<void> {
 
   // The WhatsApp booking page's deps: its routes, and the state its open socket is sent.
   const ridePageDeps = (): RidePageRouteDeps => ({
+    tellDriver: (userId, type, payload) => registry.sendToUser(userId, type, payload),
     sendFreshLink: async (userId: string) => {
       const phone = (await userClient.findById(userId).catch(() => null))?.phone;
       return phone ? sendFreshRideLink(buildMetaWhatsappDeps(), userId, phone) : false;
@@ -2434,6 +2436,12 @@ async function bootstrap(): Promise<void> {
         await handler(req, res, { rideId: chatMatch[1] });
         return;
       }
+    }
+
+    // Bid again on an ended search (LATE_BIDS_ENABLED): a driver's list, the rider's late offers.
+    if (url.pathname === "/drivers/ended-requests" || url.pathname.startsWith("/rides/late-offers")) {
+      const handled = await handleLateBidsRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redisClient: redisCommandClient, publisher, driverPhoto, tellDriver: (userId, type, payload) => registry.sendToUser(userId, type, payload) }, url);
+      if (handled) return;
     }
 
     if (url.pathname === "/rides/active") {

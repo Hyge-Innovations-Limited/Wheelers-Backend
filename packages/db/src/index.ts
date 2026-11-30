@@ -13,6 +13,7 @@ export { driverShiftClient, SHIFT_STALE_AFTER_MS } from './clients/driver-shift.
 export type { ShiftEndReason } from './clients/driver-shift.client';
 export type { LocationSource, MapDriverRow, ActiveRide } from './clients/driver-location.client';
 export { driverBidClient }      from './clients/driver-bid.client';
+export { riderNoShowClient }    from './clients/rider-no-show.client';
 export { scheduledRideClient }  from './clients/scheduled-ride.client';
 export { outboxClient }         from './clients/outbox.client';
 export { healthClient }         from './clients/health.client';

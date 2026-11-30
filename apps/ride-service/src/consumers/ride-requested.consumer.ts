@@ -1005,7 +1005,7 @@ export function createRideRequestedConsumer(params: {
 
     // What is left of the window, never less than a minute: the rider is told either
     // way, and a re-match with no drivers left must not strand them in a silent search.
-    const elapsedMs = Date.now() - ride.createdAt.getTime();
+    const elapsedMs = Date.now() - (ride.reopenedAt ?? ride.createdAt).getTime();
     startBidTimeout(rideRequested, options.resetStatus ? BID_TIMEOUT_MS : Math.max(REBUILT_MIN_WINDOW_MS, BID_TIMEOUT_MS - elapsedMs));
 
     if (drivers.length > 0) {

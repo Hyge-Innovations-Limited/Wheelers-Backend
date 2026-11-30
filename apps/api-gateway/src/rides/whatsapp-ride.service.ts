@@ -1,7 +1,8 @@
+import { cashAllowedFor } from './cash-no-show';
 import { randomUUID } from 'crypto';
 import { openPaying, payingStatusEnabled, withinPayingRate } from './paying-status';
 import { driverBidClient, driverClient, prisma, rideClient, walletClient } from '@wheleers/db';
-import { cashRidesEnabled, depositNeededFor, validateRiderOffer } from '@wheleers/config';
+import { depositNeededFor, validateRiderOffer } from '@wheleers/config';
 import type { TripDetails } from '@wheleers/config';
 import { RideCancelledEvent, RideOfferAcceptedEvent, RideRequestedEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
@@ -384,7 +385,7 @@ async function confirmOnce(
   if (options.expectedFareNgn !== undefined && Math.abs(fareNgn - options.expectedFareNgn) >= 0.5) return { ok: false, code: 'OFFER_CHANGED', fareNgn };
   const payWithXlm = options.method === 'XLM';
   const payWithCash = options.method === 'CASH';
-  if (payWithCash && !cashRidesEnabled()) return { ok: false, code: 'CASH_UNAVAILABLE' };
+  if (payWithCash && !(await cashAllowedFor(riderId))) return { ok: false, code: 'CASH_UNAVAILABLE' };
 
   // XLM: the fare at the current rate (asked for again every 30 minutes) must
   // fit the rider's spendable XLM. No naira is touched. Checked first, like the

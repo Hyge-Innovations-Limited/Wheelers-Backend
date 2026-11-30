@@ -934,6 +934,7 @@
     W.show(back, Boolean(s.chatUrl));
     if (s.chatUrl) back.setAttribute('href', s.chatUrl);
 
+    drawLate(s);
     drawNotice(s);
     W.show(W.$('loc-off'), loc.state === 'denied');
     W.show(W.$('not-area'), loc.state !== 'denied' && loc.inArea === false);
@@ -964,6 +965,57 @@
     }
     layoutSheet();
   }
+
+  /**
+   * A driver can take their last search (state.late; rides/late-bids.ts): See offer runs the same search
+   * again with that offer in it; I don't need a ride closes it for every driver.
+   */
+  function lateOf(s) {
+    var late = s && s.late;
+    return late && late.rideId && Array.isArray(late.offers) && late.offers.length ? late : null;
+  }
+  var lateSeenId = null;
+  function drawLate(s) {
+    var late = lateOf(s);
+    W.show(W.$('home-late'), Boolean(late));
+    if (!late) return;
+    var first = late.offers[0];
+    var more = late.offers.length - 1;
+    var name = first.driverName || 'Driver';
+    if (lateSeenId !== late.rideId) { lateSeenId = late.rideId; W.show(W.$('late-err'), false); track('late_offer_shown', { offers: late.offers.length }); }
+    var at = new Date(late.searchedAt);
+    W.$('late-route').textContent = [
+      shortPlace(late.pickupAddress) + ' to ' + shortPlace(late.destAddress),
+      isFinite(at.getTime()) ? 'you searched ' + (dayOffset(at, new Date()) === 0 ? 'at ' + timeWords(at) : dayWords(at, new Date()) + ', ' + timeWords(at)) : ''
+    ].filter(Boolean).join(' · ');
+    setAvatar(W.$('late-face'), initials(name), first.driverPhotoUrl, first.driverPhotoKey, name);
+    W.$('late-name').textContent = [firstName(name), Number(first.driverRating) > 0 ? Number(first.driverRating).toFixed(1) : ''].filter(Boolean).join(' · ');
+    W.$('late-line').textContent = [first.vehicle || '', first.etaMin ? minutes(first.etaMin) + ' away' : '', more > 0 ? more + ' more' : ''].filter(Boolean).join(' · ');
+    W.$('late-price').textContent = W.naira(first.priceNgn);
+    W.$('late-see').textContent = more > 0 ? 'See offers' : 'See offer';
+  }
+  function answerLate(kind) {
+    var late = lateOf(state);
+    if (!late || busy) return;
+    busy = true;
+    W.show(W.$('late-err'), false);
+    var button = W.$(kind === 'reopen' ? 'late-see' : 'late-close');
+    button.classList.add('busy');
+    track(kind === 'reopen' ? 'late_offer_opened' : 'late_offer_closed');
+    api('POST', '/ride-page/late/' + kind, { rideId: late.rideId }).then(function (next) {
+      if (kind === 'reopen') seenOffers = null;
+      apply(next);
+    }).catch(function (error) {
+      if (linkDead(error)) return dead(error);
+      // Taken, or the driver has left: said, and what is true now shows (the card may go).
+      if (error.status === 409) { say(error.message, 'bad'); refresh(); return; }
+      W.$('late-err').textContent = error.message;
+      W.show(W.$('late-err'), true);
+      layoutSheet();
+    }).then(function () { busy = false; button.classList.remove('busy'); });
+  }
+  W.$('late-see').addEventListener('click', function () { answerLate('reopen'); });
+  W.$('late-close').addEventListener('click', function () { answerLate('close'); });
 
   /**
    * A note from the server for Home (state.notice: { id, text }, e.g. a ride for later that could not
@@ -4711,6 +4763,8 @@
       // A screen over Home: Plan your trip, Later, saved places.
       if (topScreen()) return topScreen();
       var last = lastSearchOf(s);
+      // A driver can take it after all: Home has the card.
+      if (lateOf(s)) return 'idle';
       if (last && noDriverClosed !== noDriverSig(last)) return 'nodriver';
       return 'idle';
     }

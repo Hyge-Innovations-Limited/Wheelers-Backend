@@ -1,6 +1,6 @@
+import { cashAllowedFor } from './cash-no-show';
 import { driverBidClient, driverClient, groupRideClient, rideClient, walletClient } from '@wheleers/db';
 import { RideOfferAcceptedEvent, WalletLockedEvent } from '@wheleers/kafka-schemas';
-import { cashRidesEnabled } from '@wheleers/config';
 import type { RedisClient } from '../redis/client';
 import { driverPhotoFields, getDriverPhotoResolver } from '../drivers/driver-photo';
 import type { GatewayPublisher } from '../websocket/publisher';
@@ -63,7 +63,7 @@ async function acceptOnce(
   const { publisher, redis } = deps;
   const { rideId, driverId, bidId, paymentMethod } = input;
   // Cash (Timi, 18 Nov 2026) only while it is switched on; never for a group (a seat is refused below anyway).
-  if (paymentMethod === 'CASH' && !cashRidesEnabled()) {
+  if (paymentMethod === 'CASH' && !(await cashAllowedFor(riderId))) {
     return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'cash_unavailable', message: "Cash isn't available right now. Pay from your wallet." } };
   }
   // The driver's own user id comes from their record once it is read (never trusted from the app).

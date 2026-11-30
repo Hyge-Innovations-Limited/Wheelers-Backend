@@ -106,6 +106,8 @@ export { createVitalsSampler, VITALS_KEY, VITALS_KEEP_MS, type VitalsSample } fr
 // Waiting time: free minutes after Arrived, then a fee per minute until the trip starts
 export { CASH_OWED_LIMIT_NGN, cashRidesEnabled, cashOwedNgn, owesPastLimit } from './cash';
 export { faceCheckMode, FACE_MATCH_MAX_DISTANCE, FACE_CHECK_SECONDS, FACE_CHECK_TRIES, FACE_CHECK_MAX_SUBMITS, FACE_TURN_MIN_DELTA, FACE_FRAMES_KEEP_DAYS, FACE_BLOCK_MINUTES, type FaceCheckMode } from './face-check';
+// Bid again on an ended search, and cash no-shows (30 Nov 2026)
+export { lateBidsEnabled, LATE_BID_FRESH_MS, LATE_BID_MOVED_KM, CASH_NO_SHOW_LIMIT, NO_SHOW_NEAR_KM } from './late-bids';
 export { waitingCharge, waitingTerms, waitingDealTerms, isWaitingRate, WAITING_RATES_NGN, WAITING_MAX_OFFERS, WAITING_FREE_MINUTES, WAITING_NGN_PER_MINUTE, type WaitingCharge, type WaitingTerms } from './waiting';
 export { LAGOS_CNG_STATIONS, nearestCngStations, straightKm, type CngStation, type NearbyCngStation } from './cng-stations';
 export { SAFETY_TIPS, safetyTipsFor, TRIP_RECORDED_LINE, type SafetyMoment } from './safety-tips';
