@@ -292,10 +292,11 @@
   </section>
 
   <!-- 2 · finding drivers, then their offers — as the app's app/matching.tsx -->
-  <section data-view="offers" hidden>
+  <section data-view="offers" id="offers-view" hidden>
     <div class="find-map" id="find-map-wrap" hidden>
       <div id="find-map" class="map" aria-label="Map of your trip"></div>
       <div class="pulse" aria-hidden="true"><span class="ring outer"></span><span class="ring inner"></span><span class="pulse-dot"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg></span></div>
+      <button class="find-handle" type="button" id="find-handle" aria-label="Pull down to see the map" aria-expanded="true" hidden><span class="handle"></span></button>
     </div>
     <button class="rback" type="button" id="offers-back" aria-label="Back to your trip, to change it"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
     <div id="offers-steps-2"><div class="steps" role="progressbar" aria-label="Step 2 of 4: Drivers reply, in progress"><div class="step on"><span class="bar"></span><span class="step-text">Your price</span></div><div class="step on working"><span class="bar"></span><span class="step-text current">Drivers reply</span></div><div class="step"><span class="bar"></span><span class="step-text">You choose</span></div><div class="step"><span class="bar"></span><span class="step-text">Ride</span></div></div></div>
@@ -309,13 +310,18 @@
     </div>
 
     <div class="finding" id="searching">
-      <div class="offer-ink">
+      <div class="offer-ink" id="finding-card">
         <div class="offer-ink-top">
           <div class="offer-ink-text"><span class="offer-ink-label">Your offer</span><span class="offer-ink-route" id="finding-route"></span></div>
-          <strong class="offer-ink-figure" id="finding-offer"></strong>
+          <button class="offer-ink-figure" type="button" id="finding-offer"></button>
         </div>
-        <span class="offer-ink-caption" id="finding-suggested" hidden></span>
-        <span class="offer-ink-caption reason-line" id="finding-reason" hidden></span>
+        <div class="offer-ink-foot">
+          <div class="offer-ink-text">
+            <span class="offer-ink-caption" id="finding-suggested" hidden></span>
+            <span class="offer-ink-caption reason-line" id="finding-reason" hidden></span>
+          </div>
+          <button class="edit-price" type="button" id="edit-price"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l.6-2.8L10.8 3A1.5 1.5 0 0 1 13 5.2L5.8 12.4z M9.6 4.2l2.2 2.2"/></svg>Edit price</button>
+        </div>
       </div>
       <div class="search-stats" id="search-stats" hidden>
         <span class="saw" id="drivers-saw" hidden></span>

@@ -218,6 +218,14 @@ h2 { font-family: var(--display); font-weight: 800; font-size: 20px; line-height
 .offer-ink-label { font-size: 13px; line-height: 19px; color: var(--on-ink-muted); }
 .offer-ink-route { font-size: 13px; line-height: 19px; color: var(--on-ink-soft); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .offer-ink-figure { flex: 0 0 auto; font-family: var(--display); font-weight: 800; font-size: 24px; line-height: 27px; color: var(--orange); font-variant-numeric: tabular-nums; }
+button.offer-ink-figure { min-height: 44px; padding: 0; border: 0; background: transparent; }
+button.offer-ink-figure:active, .edit-price:active { opacity: 0.72; }
+.offer-ink-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.edit-price {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 7px; height: 44px; padding: 0 16px; border: 0; border-radius: 22px;
+  background: var(--page); color: var(--ink); font-size: 14px; line-height: 19px; font-weight: 700; white-space: nowrap;
+}
+.edit-price svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .offer-ink-caption { font-size: 13px; line-height: 17px; font-weight: 600; color: var(--on-ink-muted); font-variant-numeric: tabular-nums; }
 .raise { display: flex; flex-direction: column; gap: 8px; }
 .raise-row { display: flex; gap: 10px; }
@@ -654,6 +662,12 @@ section[data-view="offers"] { position: relative; }
 }
 /* the cream sheet's rounded edge over the map, as the app's */
 .find-map::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 26px; border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--page); z-index: 2; }
+/* pulled down: the map, with the price and the clock still showing */
+.find-map.pulled { max-height: none; }
+.find-map.gliding { transition: height 0.28s ease; }
+.find-handle { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: 44px; padding: 0 0 6px; border: 0; background: transparent; display: flex; align-items: flex-end; justify-content: center; touch-action: none; }
+.find-handle .handle { margin: 0; }
+body.find-down { overflow: hidden; }
 .with-map > .rback { position: absolute; top: 0; left: 0; z-index: 3; }
 .pulse { position: absolute; top: 50%; left: 50%; width: 140px; height: 140px; margin: -83px 0 0 -70px; pointer-events: none; display: flex; align-items: center; justify-content: center; }
 .ring { position: absolute; border-radius: 50%; background: var(--orange); opacity: 0; animation: ring 2.2s ease-out infinite; }
