@@ -879,6 +879,8 @@ model AdminUser {
   name         String
   role         AdminRole @default(STAFF)
   active       Boolean   @default(true)
+  /// May write and publish blog posts (owners always may).
+  canBlog      Boolean   @default(false)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -2286,4 +2288,81 @@ model DriverFaceTemplate {
   descriptor Json
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+}
+
+/// A blog post (Timi, 30 Nov 2026). The columns here are the DRAFT; readers see only its live version, and only
+/// once publishedAt has come, so writing in a live post changes nothing until Update.
+model BlogPost {
+  id              String        @id @default(uuid())
+  title           String        @default("")
+  slug            String        @default("")
+  summary         String        @default("")
+  category        String        @default("news")
+  coverId         String?
+  coverAlt        String        @default("")
+  /// The text as allowed blocks (blog/blog-body.ts), never HTML.
+  body            Json
+  /// Goes up with every save: an older screen cannot save over a newer one.
+  draftNumber     Int           @default(1)
+  updatedById     String?
+  updatedByName   String
+  /// What readers see. Null: not published.
+  liveVersionId   String?       @unique
+  liveSlug        String?       @unique
+  /// The draft's number when it was published: higher now means changes not live yet.
+  liveDraftNumber Int?
+  /// When readers may see it; in the future: scheduled. Kept when unpublished.
+  publishedAt     DateTime?
+  /// Who has it open in the editor.
+  editingById     String?
+  editingByName   String?
+  editingAt       DateTime?
+  deletedAt       DateTime?
+  createdByName   String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  versions        BlogVersion[]
+  slugs           BlogSlug[]
+
+  @@index([deletedAt, updatedAt])
+  @@index([publishedAt])
+}
+
+/// A whole copy of a post: each time it was published, and drafts kept along the way.
+model BlogVersion {
+  id        String   @id @default(uuid())
+  postId    String
+  published Boolean
+  title     String
+  slug      String
+  summary   String
+  category  String
+  coverId   String?
+  coverAlt  String
+  body      Json
+  byName    String
+  createdAt DateTime @default(now())
+  post      BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt])
+}
+
+/// Every link name a post has been published under: an old one sends readers to the new one.
+model BlogSlug {
+  slug      String   @id
+  postId    String
+  createdAt DateTime @default(now())
+  post      BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+}
+
+/// A photo in a post. Its public link (/blog/images/<id>) never changes.
+model BlogImage {
+  id        String   @id @default(uuid())
+  fileKey   String
+  width     Int
+  height    Int
+  byName    String
+  createdAt DateTime @default(now())
 }

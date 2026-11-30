@@ -41,7 +41,7 @@ async function adminNameOf(adminId: string): Promise<string> {
 }
 
 const DETAIL_PAGE = /^\/admin\/(users|drivers|rides|trips|group-rides|alerts|interstate)\/[^/]+$/;
-const QUIET = /^\/admin\/(login|activity|me|security|health|team|create-admin)(\/|$)/;
+const QUIET = /^\/admin\/(login|activity|me|security|health|team|create-admin|blog)(\/|$)/;
 
 /**
  * The API requests worth a line on the timeline, read from what the dashboard

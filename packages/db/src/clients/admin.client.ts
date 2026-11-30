@@ -14,7 +14,7 @@ export const adminClient = {
   list: () =>
     prisma.adminUser.findMany({
       where: { active: true },
-      select: { id: true, username: true, name: true, role: true, createdAt: true },
+      select: { id: true, username: true, name: true, role: true, canBlog: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     }),
 
@@ -30,6 +30,9 @@ export const adminClient = {
       }
       return tx.adminUser.update({ where: { id }, data: { role } });
     }),
+
+  setCanBlog: (id: string, canBlog: boolean) =>
+    prisma.adminUser.update({ where: { id }, data: { canBlog } }),
 
   deactivate: (id: string) =>
     prisma.adminUser.update({ where: { id }, data: { active: false } }),

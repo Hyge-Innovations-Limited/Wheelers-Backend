@@ -85,6 +85,9 @@ import { handleDriverPapersRoute, lagosToday } from "./http/driver-papers.route"
 import { handleAdminDriverPapersRoute } from "./http/admin-driver-papers.route";
 import { handleFeedRoute } from "./http/feed.route";
 import { handleAdminFeedRoute } from "./http/admin-feed.route";
+import { handleAdminBlogRoute } from "./http/admin-blog.route";
+import { handleBlogRoute } from "./http/blog.route";
+import { createBlogImageStore } from "./blog/blog-images";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
 import { handleDriverPhoneRoute } from "./http/driver-phone.route";
@@ -625,6 +628,15 @@ async function bootstrap(): Promise<void> {
         secretAccessKey: gatewayEnv.R2_SECRET_ACCESS_KEY!,
         bucket: gatewayEnv.R2_BUCKET!,
         prefix: 'drivers/feed',
+      })
+    : null;
+  // The blog's photos.
+  const blogImages = r2Configured
+    ? createBlogImageStore({
+        accountId: gatewayEnv.R2_ACCOUNT_ID!,
+        accessKeyId: gatewayEnv.R2_ACCESS_KEY_ID!,
+        secretAccessKey: gatewayEnv.R2_SECRET_ACCESS_KEY!,
+        bucket: gatewayEnv.R2_BUCKET!,
       })
     : null;
   // DRIVER_PHOTO_ENABLED: the driver's face for the rider's avatar. Undefined (flag off) keeps every payload as it was.
@@ -1717,6 +1729,14 @@ async function bootstrap(): Promise<void> {
       prembly: premblyConfigFromEnv(),
       llm: licenceReader,
     }, url)) {
+      return;
+    }
+
+    // The blog: what readers see, and writing it.
+    if (await handleBlogRoute(req, res, { images: blogImages }, url)) {
+      return;
+    }
+    if (await handleAdminBlogRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, images: blogImages }, url)) {
       return;
     }
 
