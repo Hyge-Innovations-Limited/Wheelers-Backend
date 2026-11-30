@@ -120,7 +120,7 @@
     clearTimeout(polling);
     disconnectLive();
     shownView = 'fatal';
-    document.body.classList.remove('on-home');
+    document.body.classList.remove('on-home', 'find-down');
     W.fatal(message);
   }
 
@@ -137,7 +137,7 @@
     disconnectLive();
     hideSheets();
     shownView = 'expired';
-    document.body.classList.remove('on-home');
+    document.body.classList.remove('on-home', 'find-down');
     W.showOnly('expired');
     var back = W.$('expired-back');
     var url = typeof chatUrl === 'string' && /^https:\/\/wa\.me\//.test(chatUrl) ? chatUrl : '';
@@ -470,6 +470,7 @@
   function mapsOff() { return mapsBroken || (mapsFailedAt > 0 && Date.now() - mapsFailedAt < MAPS_RETRY_MS); }
   function hideMaps() {
     ['home-map-wrap', 'find-map-wrap', 'map-card'].forEach(function (id) { W.show(W.$(id), false); });
+    closeFind();
     var offers = document.querySelector('section[data-view="offers"]');
     if (offers) offers.classList.remove('with-map');
   }
@@ -3123,13 +3124,120 @@
 
   var findMap = null, findPins = [], findLine = null, findSig = null;
 
+  /* pulled down to see the map, up for the rest (as Home's sheet): the map grows, the price and the clock stay in view */
+
+  var findDown = false;
+  var findDrag = null;
+  var findNoClick = 0;
+  var findTimer = null;
+
+  /** The map's height with the panel up: .find-map's own, in ride.css. */
+  function findBase() { return Math.min(300, Math.max(220, window.innerHeight * 0.34)); }
+  /** With the panel down: all but the steps, the title, the price card and the clock. 0: nothing to measure yet. */
+  function findFull() {
+    var last = W.$('search-stats').hidden ? W.$('finding-card') : W.$('search-stats');
+    var peek = last.getBoundingClientRect().bottom - W.$('find-map-wrap').getBoundingClientRect().bottom;
+    return peek > 0 ? Math.round(window.innerHeight - peek - 12) : 0;
+  }
+  function canPullFind() { return findFull() - findBase() > 60; }
+  function setFindHeight(px, glide) {
+    var wrap = W.$('find-map-wrap');
+    wrap.classList.toggle('gliding', Boolean(glide));
+    wrap.classList.toggle('pulled', px !== null);
+    wrap.style.height = px === null ? '' : px + 'px';
+  }
+  function layoutFind() {
+    if (findDrag || openSheetId()) return;   // a finger on it, or the keyboard up for a price
+    var can = canPullFind();
+    W.show(W.$('find-handle'), can);
+    if (findDown && can) setFindHeight(findFull(), false);
+    else if (findDown) closeFind();
+  }
+  function setFindDown(down) {
+    findDown = down;
+    // The height it has now, so it glides from there.
+    setFindHeight(Math.round(W.$('find-map-wrap').getBoundingClientRect().height) || findBase(), true);
+    if (down) scrollTo(0, 0);
+    document.body.classList.toggle('find-down', down);
+    var handle = W.$('find-handle');
+    handle.setAttribute('aria-expanded', String(!down));
+    handle.setAttribute('aria-label', down ? 'Pull up' : 'Pull down to see the map');
+    requestAnimationFrame(function () { if (findDown === down) setFindHeight(down ? findFull() : findBase(), true); });
+    clearTimeout(findTimer);
+    findTimer = setTimeout(function () {
+      if (findDown !== down || findDrag) return;
+      if (!down) setFindHeight(null, false);
+      // The trip framed in the space it has now.
+      findSig = null;
+      if (state && state.phase === 'offers' && shownView === 'offers') drawFindMap(state, !W.$('searching').hidden);
+    }, 320);
+  }
+  /** Back as it was, at once: drivers replied, or the search is over. */
+  function closeFind() {
+    findDrag = null;
+    if (!findDown) return;
+    findDown = false;
+    clearTimeout(findTimer);
+    setFindHeight(null, false);
+    findSig = null;
+    document.body.classList.remove('find-down');
+    W.$('find-handle').setAttribute('aria-expanded', 'true');
+    W.$('find-handle').setAttribute('aria-label', 'Pull down to see the map');
+  }
+  var offersView = W.$('offers-view');
+  offersView.addEventListener('touchstart', function (event) {
+    findDrag = null;
+    var wrap = W.$('find-map-wrap');
+    if (event.touches.length !== 1 || wrap.hidden || W.$('find-handle').hidden) return;
+    var handle = W.$('find-handle').contains(event.target);
+    // The map moves as a map; the panel (and its handle) pulls.
+    if (!handle && (wrap.contains(event.target) || W.$('offers-back').contains(event.target))) return;
+    if (!handle && !findDown && window.pageYOffset > 0) return;   // scrolled down: it scrolls back up first
+    findDrag = { y: event.touches[0].clientY, x: event.touches[0].clientX, from: wrap.getBoundingClientRect().height, last: event.touches[0].clientY, t: Date.now(), v: 0, moving: false };
+  }, { passive: true });
+  offersView.addEventListener('touchmove', function (event) {
+    if (!findDrag) return;
+    var touch = event.touches[0];
+    var dy = touch.clientY - findDrag.y;
+    if (!findDrag.moving) {
+      if (Math.abs(touch.clientX - findDrag.x) > 24) { findDrag = null; return; }
+      // Up with the panel up: the page scrolls, as before.
+      if (!findDown && dy < -3 && !W.$('find-handle').contains(event.target)) { findDrag = null; return; }
+      if (Math.abs(dy) > 3 && event.cancelable) event.preventDefault();
+      if (Math.abs(dy) < 10) return;
+      findDrag.moving = true;
+    }
+    if (event.cancelable) event.preventDefault();
+    var now = Date.now();
+    if (now > findDrag.t) findDrag.v = (touch.clientY - findDrag.last) / (now - findDrag.t) * 1000;
+    findDrag.last = touch.clientY;
+    findDrag.t = now;
+    setFindHeight(Math.min(findFull(), Math.max(findBase(), findDrag.from + dy)), false);
+  }, { passive: false });
+  function endFindDrag() {
+    var done = findDrag;
+    findDrag = null;
+    if (!done || !done.moving) return;
+    findNoClick = Date.now() + 400;   // a pull is not a tap on what it started on
+    var height = W.$('find-map-wrap').getBoundingClientRect().height;
+    setFindDown(done.v > 500 || (done.v > -500 && height > (findBase() + findFull()) / 2));
+  }
+  offersView.addEventListener('touchend', endFindDrag);
+  offersView.addEventListener('touchcancel', endFindDrag);
+  offersView.addEventListener('click', function (event) {
+    if (Date.now() < findNoClick) { event.stopPropagation(); event.preventDefault(); }
+  }, true);
+  W.$('find-handle').addEventListener('click', function () { setFindDown(!findDown); });
+  window.addEventListener('resize', function () { if (shownView === 'offers' && !W.$('find-map-wrap').hidden) layoutFind(); });
+
   function drawFindMap(s, searching) {
     var wrap = W.$('find-map-wrap');
     var section = wrap.parentNode;
     var want = searching && Boolean(mapsKey) && !mapsOff();
     W.show(wrap, want);
     section.classList.toggle('with-map', want);
-    if (!want) return;
+    if (!want) return closeFind();
+    layoutFind();
     withMaps(function (g) {
       if (shownView !== 'offers' || wrap.hidden) return;
       var places = placesFor(s);
@@ -3881,6 +3989,9 @@
   });
   W.$('offer-down').addEventListener('click', function () { stepOffer(false); });
   W.$('offer-up').addEventListener('click', function () { stepOffer(true); });
+  ['finding-offer', 'edit-price'].forEach(function (id) {
+    W.$(id).addEventListener('click', function () { track('price_sheet_opened', { from: 'edit_price' }); openChangePrice(0); });
+  });
   W.$('change-offer').addEventListener('click', function () { track('price_sheet_opened', { from: 'change_my_price' }); openChangePrice(0); });
   Array.prototype.forEach.call(document.querySelectorAll('[data-raise]'), function (button) {
     button.addEventListener('click', function () {
@@ -4782,6 +4893,7 @@
       shownView = view;
       W.showOnly(view);
       document.body.classList.toggle('on-home', view === 'idle');
+      if (view !== 'offers') closeFind();
     }
     if (view === 'idle') drawHome(state, changed);
     else if (view === 'plan') drawPlan();
