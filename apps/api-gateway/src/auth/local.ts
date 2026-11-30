@@ -210,6 +210,8 @@ export function createWalletPageToken(
 export function verifyWalletPageToken(
   token: string,
   jwtSecret: string | undefined,
+  /** A genuine link up to this many seconds past its time is read, for one thing only: sending its owner a fresh one. */
+  expiredWithinSeconds = 0,
 ): { userId: string; scope: WalletPageScope; rideId?: string } {
   const secret = requireSecret(jwtSecret);
   const [header, payload, signature] = token.split('.');
@@ -240,7 +242,7 @@ export function verifyWalletPageToken(
   if (typeof exp !== 'number') {
     throw new Error('Page token expiry is invalid.');
   }
-  if (exp <= Math.floor(Date.now() / 1000)) {
+  if (exp + expiredWithinSeconds <= Math.floor(Date.now() / 1000)) {
     throw new PageLinkExpiredError();
   }
   return { userId: sub, scope, ...(scope === 'trip' ? { rideId: rid as string } : {}) };

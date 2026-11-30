@@ -163,6 +163,46 @@ test('nothing to decide: still free, the trip started, no ride; nothing is cance
   assert.equal(forged.screen, 'SUCCESS');
 });
 
+test('with a ride page (30 Nov 2026) the question, the counter and the agreement each open it; refused: the form or the words as before', async () => {
+  const sent = [];
+  const realFetch = global.fetch;
+  let refuse = false;
+  global.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://graph.facebook.com/')) return realFetch(url, init);
+    const body = JSON.parse(init.body);
+    if (refuse && body.interactive?.type === 'cta_url') return new Response('{}', { status: 400 });
+    sent.push(body);
+    return new Response('{}', { status: 200 });
+  };
+  try {
+    const meta = { metaAccessToken: 't', metaPhoneNumberId: 'p', ridePageUrl: (id) => `https://app.test/ride#t=${id}` };
+    await chat.sendWaitingAsk(meta, '+2348000000000', 'rider-1', 5);
+    await chat.sendDriverCounter(meta, '+2348000000000', 'rider-1', 80);
+    await chat.sendWaitingAgreed(meta, '+2348000000000', 'rider-1', 40);
+    assert.deepEqual(sent.map((m) => [m.interactive.type, m.interactive.action.parameters.display_text, m.interactive.action.parameters.url]), [
+      ['cta_url', 'Choose', 'https://app.test/ride#t=rider-1'], ['cta_url', 'Answer', 'https://app.test/ride#t=rider-1'], ['cta_url', 'See waiting time', 'https://app.test/ride#t=rider-1'],
+    ]);
+    assert.equal(sent[2].interactive.body.text, '*Agreed: ₦40/min*\nWaiting time counts from now.');
+    for (const m of sent) assert.ok(m.interactive.action.parameters.display_text.length <= 20);
+    sent.length = 0;
+    refuse = true;
+    await chat.sendWaitingAgreed(meta, '+2348000000000', 'rider-1', 40);
+    assert.equal(sent.at(-1).text.body, 'Agreed: ₦40/min. Waiting time counts from now.');
+    await chat.sendWaitingAsk(meta, '+2348000000000', 'rider-1', 5);
+    assert.equal(sent.at(-1).interactive.type, 'button');
+  } finally { global.fetch = realFetch; }
+});
+
+test('a price agreed inside the form: the chat gets See waiting time (once told, the form is unchanged)', async () => {
+  const trip = await waitingTrip();
+  await send(trip.riderId, 'PRICE', { choice: 'rate:50' });
+  await actOnWaiting(trip.rideId, trip.driverUserId, { action: 'offer', ngn: 80 });
+  const told = [];
+  const note = await handleFlowAction({ action: 'data_exchange', flow_token: token(trip.riderId), screen: 'PRICE', data: { choice: 'accept:80' } }, { ...deps(), onWaitingAgreed: async (id, ngn) => { told.push([id, ngn]); } });
+  assert.equal(note.data.headline, 'Agreed: ₦80/min');
+  assert.deepEqual(told, [[trip.riderId, 80]]);
+});
+
 test('the chat messages: the form when it is published (Choose, Answer), the buttons when it is not or Meta refuses it', async () => {
   const sent = [];
   let refuseForm = false;

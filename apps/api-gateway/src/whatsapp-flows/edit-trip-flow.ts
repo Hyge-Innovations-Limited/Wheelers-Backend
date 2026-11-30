@@ -54,6 +54,8 @@ export interface EditTripFlowDeps {
   publisher: GatewayPublisher;
   /** The bid is in: the chat gets its ONE message, the See driver offers button. */
   onBidPlaced?: (userId: string, rideId: string, offerNgn: number) => Promise<void>;
+  /** Pricing is on the ride page (Timi, 30 Nov 2026), from an old form too: the chat gets one button. False: not sent. */
+  onOpenPage?: (userId: string, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination' }) => Promise<boolean | 'after_reply'>;
 }
 
 type FlowScreen = { screen: string; data: Record<string, unknown> };
@@ -162,6 +164,15 @@ export function priceScreen(trip: PendingRouteData, error = '', prefillNgn?: num
   };
 }
 
+/**
+ * The form is completed (the one ending that does): for a rider whose last message is over 24 h old, so a message from
+ * us would not arrive. The answer WhatsApp sends back opens their window (parse.ts flowCompleted 'open_page'), and the
+ * button goes out on it.
+ */
+export function closeToReply(flowToken: string): FlowScreen {
+  return { screen: 'SUCCESS', data: { extension_message_response: { params: { flow_token: flowToken, flow: 'open_page' } } } };
+}
+
 /** `rearm`: when the form closes, does the chat need a fresh button? Not when the form just sent one. */
 export function doneScreen(headline: string, note: string, rearm = true): FlowScreen {
   return { screen: 'DONE', data: { headline, note, rearm: rearm ? 'true' : 'false' } };
@@ -175,11 +186,36 @@ export const EDIT_TRIP_ACTIONS = { EDIT_TRIP: 'edit_trip', PICK_PLACES: 'pick_pl
 
 /** Every request the Edit-trip flow makes: opening it, going back, and its two Continue buttons. */
 export async function handleEditTripFlow(body: FlowRequestBody, userId: string, deps: EditTripFlowDeps): Promise<FlowScreen> {
-  const screen = await answerEditTrip(body, userId, deps);
+  const screen = (await pricedOnPage(body, userId, deps)) ?? await answerEditTrip(body, userId, deps);
+  if (screen.screen === 'SUCCESS') return screen;
+  // The trip is right: its price is named on the page (PICK_PLACES may only lead to REVIEW_TRIP, so it stays here).
+  if (screen.screen === 'SET_PRICE' && body.screen !== 'PICK_PLACES') {
+    const opened = await tripOnPage(body, userId, deps);
+    if (opened) return opened;
+  }
   // Nothing completes the form: a completion disables the Book now button on its message and
   // posts "Response sent" in the chat. Every ending is a NOTE the rider swipes down from.
   if (screen.screen === 'DONE') return { screen: 'NOTE', data: { headline: screen.data['headline'], note: screen.data['note'] } };
   return screen;
+}
+
+async function tripOnPage(body: FlowRequestBody, userId: string, deps: EditTripFlowDeps): Promise<FlowScreen | null> {
+  if (!deps.onOpenPage) return null;
+  const trip = await getPendingRoute(deps.redisClient, userId);
+  if (!trip) return null;
+  const sent = await deps.onOpenPage(userId, { body: `*${(trip.pickupAddress.split(',')[0] ?? '').trim()} → ${(trip.destAddress.split(',')[0] ?? '').trim()}*`, button: 'Name your price' }).catch(() => false);
+  if (sent === 'after_reply') return closeToReply(body.flow_token);
+  return sent ? { screen: 'NOTE', data: { headline: 'Swipe down to continue', note: 'Tap Name your price in the chat.' } } : null;
+}
+
+/** A price typed in an old form: nothing goes out from here; the page opens with it in its box. */
+async function pricedOnPage(body: FlowRequestBody, userId: string, deps: EditTripFlowDeps): Promise<FlowScreen | null> {
+  if (!deps.onOpenPage || body.action !== 'data_exchange' || actionFor(body, EDIT_TRIP_ACTIONS) !== 'set_price') return null;
+  const [trip, activeRideId] = await Promise.all([getPendingRoute(deps.redisClient, userId), getActiveRide(deps.redisClient, userId)]);
+  if (!trip || activeRideId) return null;
+  const typed = Number(String((body.data ?? {})['price'] ?? '').replace(/[,\s₦]/g, ''));
+  if (typed >= trip.minOfferNgn) await storePendingRoute(deps.redisClient, userId, { ...trip, offerNgn: Math.round(typed) });
+  return tripOnPage(body, userId, deps);
 }
 
 async function answerEditTrip(body: FlowRequestBody, userId: string, deps: EditTripFlowDeps): Promise<FlowScreen> {
@@ -196,7 +232,14 @@ async function answerEditTrip(body: FlowRequestBody, userId: string, deps: EditT
     return editScreen(Object.fromEntries(FIELDS.map((field) => [field, places[field]?.address ?? ''])), '', trip);
   }
 
-  if (deadEnd || !trip) return doneScreen(activeRideId ? 'Already searching' : 'This trip timed out', deadEnd ?? EXPIRED_NOTE);
+  if (deadEnd || !trip) {
+    // An old form: their search, or a new trip, on the page (PICK_PLACES cannot end on a note).
+    const button = activeRideId ? 'See driver offers' : 'Book a ride';
+    const sent = body.screen === 'PICK_PLACES' ? false
+      : await deps.onOpenPage?.(userId, activeRideId ? { body: '*Your search*', button } : { body: 'That trip timed out. Where are you going?', button, step: 'plan' }).catch(() => false);
+    if (sent === 'after_reply') return closeToReply(body.flow_token);
+    return sent ? doneScreen('Swipe down to continue', `Tap ${button} in the chat.`, false) : doneScreen(activeRideId ? 'Already searching' : 'This trip timed out', deadEnd ?? EXPIRED_NOTE);
+  }
   if (action === 'confirm_trip') return confirm(userId, trip, deps);
   if (action === 'set_price') return setPrice(data, userId, trip, deps);
   if (action === 'pick_places') return pickPlaces(data, userId, trip, deps);

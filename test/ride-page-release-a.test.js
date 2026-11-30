@@ -265,6 +265,24 @@ test('an expired link says the whole sentence (a page from before this release s
   assert.equal(gone.body.error, 'This link has expired. Go back to WhatsApp and send any message for a new one.');
 });
 
+test('an expired link sends a fresh one to its OWNER only: once in ten minutes, five a day; a forged, other-page or month-old link sends nothing', async () => {
+  const { deps } = world();
+  const rider = await makeRider();
+  const told = [];
+  deps.sendFreshLink = async (userId) => { told.push(userId); return true; };
+  const ask = (token) => call(deps, rider, 'POST', '/ride-page/fresh-link', {}, token);
+  const expired = local.createWalletPageToken(rider, 'ride', JWT_SECRET, -60);
+  assert.deepEqual((await ask(expired)).body, { sent: true });
+  assert.deepEqual((await ask(expired)).body, { sent: true }, 'said again, not sent again');
+  assert.deepEqual(told, [rider]);
+  for (const bad of [local.createWalletPageToken(rider, 'ride', 'another-secret-that-is-at-least-32-chars', -60), local.createWalletPageToken(rider, 'deposit', JWT_SECRET, -60), local.createWalletPageToken(rider, 'ride', JWT_SECRET, -40 * 24 * 3600), 'nonsense']) {
+    assert.deepEqual((await ask(bad)).body, { sent: false });
+  }
+  assert.deepEqual(told, [rider]);
+  // The expired link itself still opens nothing.
+  assert.equal((await call(deps, rider, 'GET', '/ride-page/state', undefined, expired)).status, 401);
+});
+
 test('the start template\'s button carries a one-time code: it opens the page with a fresh link (in the fragment), once', async () => {
   const { deps, redis } = world();
   const rider = await makeRider();

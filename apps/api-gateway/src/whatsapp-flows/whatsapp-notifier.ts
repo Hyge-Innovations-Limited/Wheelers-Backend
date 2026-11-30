@@ -19,6 +19,8 @@ export interface WhatsappNotifierDeps {
   legacyFlowsEnabled?: boolean;
   /** Live call on (LIVE_CALL_ENABLED): the trip page where the rider chats with or calls the driver. No number is shown then. */
   liveCallPageUrl?: (riderId: string, rideId: string) => string | null;
+  /** The rider's own link to the ride page (trip.ts ridePageUrl): waiting messages open the meter there. */
+  ridePageUrl?: (riderId: string) => string | null;
 }
 
 /* ── offers, in the chat, as things to TAP ─────────────────────────────── */
@@ -701,7 +703,7 @@ export async function sendRideStartedNotification(
   extras: {
     /** What the waiting came to (rides/waiting.ts waitingLineForRider), when there was a fee. */
     waitingLine?: string | null;
-    /** The driver's phone is recording this trip: said only when it is. */
+    /** Trips are recorded on this server (or this one already is): "This trip may be recorded for your safety." */
     recorded?: boolean;
     /** The safety tip for the trip, as one line (safetyCardLine). */
     tipLine?: string | null;
@@ -716,11 +718,6 @@ export async function sendRideStartedNotification(
     ...(extras.recorded ? [``, `🎙 ${TRIP_RECORDED_LINE}`] : []),
     ...(extras.tipLine ? [``, extras.tipLine] : []),
   ].join('\n'));
-}
-
-/** The trip is being recorded, said on its own when the phone started after "Trip started" went. */
-export async function sendTripRecordedNotification(deps: WhatsappNotifierDeps, phone: string): Promise<void> {
-  await sendMetaWhatsappMessage(deps, phone, `🎙 ${TRIP_RECORDED_LINE}`);
 }
 
 export { sendRideCompletedNotification };

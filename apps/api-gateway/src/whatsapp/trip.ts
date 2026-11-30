@@ -91,11 +91,14 @@ export async function buildGroupSuggestionLine(
   return `\n\n${suggestion.count} rider${suggestion.count === 1 ? ' is' : 's are'} already heading your way. Reply *group* to share the car — you set your own seat price, always cheaper than riding alone!`;
 }
 
+/** Where the page opens, past what it would show anyway: editing the trip, or planning a new one. */
+export type RidePageStep = 'plan' | 'edit' | 'pickup' | 'destination';
+
 /** The rider's own link to the bidding page: name a price, watch offers, accept one. */
-export function ridePageUrl(deps: MetaWhatsappRouteDeps, userId: string): string | null {
+export function ridePageUrl(deps: MetaWhatsappRouteDeps, userId: string, step?: RidePageStep): string | null {
   if (!deps.appBaseUrl) return null;
   const token = createWalletPageToken(userId, 'ride', deps.jwtSecret, RIDE_PAGE_TOKEN_TTL_SECONDS);
-  return `${deps.appBaseUrl.replace(/\/+$/, '')}/widget/ride/ride.html#t=${encodeURIComponent(token)}`;
+  return `${deps.appBaseUrl.replace(/\/+$/, '')}/widget/ride/ride.html#t=${encodeURIComponent(token)}${step ? `&go=${step}` : ''}`;
 }
 
 /**
@@ -416,12 +419,30 @@ export async function sendTripConfirmation(
   phone: string,
   trip: PendingRouteData,
   headline?: string,
+  /** Repeat and Reverse: the ride page whenever there is one, with or without the form. */
+  onPage = false,
 ): Promise<string> {
   await setBookingStage(deps.redisClient, user.id, 'awaiting_trip_confirm');
 
   // WhatsApp allows a message reply buttons OR one form button — never both. With
   // the form published, the card is ONE message with ONE button: confirming,
   // editing and stops all happen in the form, and the price step follows it.
+  // Booking is on the ride page (Timi, 30 Nov 2026): the page when there is one, the form for when there is not.
+  if (onPage || deps.whatsappEditTripFlowId) {
+    const url = ridePageUrl(deps, user.id);
+    if (url) {
+      const pageCard = [
+        headline ?? '*Your trip*',
+        ``,
+        ...tripLines(trip),
+        ``,
+        `${trip.distanceKm.toFixed(1)} km · about ${Math.ceil(trip.durationSeconds / 60)} min · suggested ₦${trip.suggestedFareNgn.toLocaleString()}`,
+        ``,
+        `_Page not opening? Reply_ *yes* _to confirm, or type the change, e.g._ add a stop at Yaba market`,
+      ].join('\n');
+      if (await sendInteractive(deps, phone, pageButton(pageCard, NAME_PRICE_CTA, url))) return pageCard;
+    }
+  }
   if (deps.whatsappEditTripFlowId) {
     const formCard = [
       headline ?? '*Check your trip*',
@@ -484,6 +505,12 @@ export async function sendTripEditMenu(deps: MetaWhatsappRouteDeps, phone: strin
   return body;
 }
 
+export const NAME_PRICE_CTA = 'Name your price';
+/** A message with one button that opens the ride page. */
+const pageButton = (body: string, button: string, url: string) => ({
+  type: 'cta_url', body: { text: body.slice(0, 1024) }, action: { name: 'cta_url', parameters: { display_text: button.slice(0, 20), url } },
+});
+
 /** 20 characters — WhatsApp's limit for a form button. */
 export const TRIP_FORM_CTA = 'Confirm or edit trip';
 
@@ -517,6 +544,12 @@ export async function sendTripForm(deps: MetaWhatsappRouteDeps, userId: string, 
  * normal path needs no such message — the trip card's own button is the form.
  */
 export async function sendEditTripForm(deps: MetaWhatsappRouteDeps, userId: string, phone: string, addingStop: boolean): Promise<boolean> {
+  const url = deps.whatsappEditTripFlowId ? ridePageUrl(deps, userId, 'edit') : null;
+  if (url && await sendInteractive(deps, phone, pageButton(
+    addingStop
+      ? '*Add your stop*\n\n_Page not opening? Just type it here, e.g._ add a stop at Yaba market'
+      : '*Edit your trip*\n\n_Page not opening? Just type the change here, e.g._ pick me at Unilag gate',
+    addingStop ? 'Add a stop' : 'Edit trip', url))) return true;
   return sendTripForm(deps, userId, phone,
     addingStop
       ? '*Add your stop* — tap below and type it in a Stop box. You can change the pickup or destination there too.\n\n_Form not opening? Just type it here, e.g._ add a stop at Yaba market'

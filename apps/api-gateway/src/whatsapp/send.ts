@@ -81,10 +81,10 @@ export async function sendMetaReply(
   deps: MetaWhatsappRouteDeps,
   to: string,
   message: string,
-): Promise<void> {
+): Promise<boolean> {
   if (!deps.metaAccessToken || !deps.metaPhoneNumberId) {
     console.warn('[whatsapp] Cannot send reply — META_ACCESS_TOKEN or META_PHONE_NUMBER_ID not configured');
-    return;
+    return false;
   }
 
   const recipient = to.replace(/^\+/, '');
@@ -106,16 +106,17 @@ export async function sendMetaReply(
     const riderId = await lookupUserIdByPhone(deps.redisClient, recipient).catch(() => null);
     if (riderId) {
       const asForm = await post({ type: 'interactive', interactive: withQuickActionsForm(message, deps.whatsappQuickActionsFlowId, riderId, deps.jwtSecret) }).catch(() => null);
-      if (asForm?.ok) return;
+      if (asForm?.ok) return true;
     }
   }
   const asList = await post({ type: 'interactive', interactive: withQuickActions(message) }).catch(() => null);
-  if (asList?.ok) return;
+  if (asList?.ok) return true;
   const response = await post({ type: 'text', text: { body: message } });
   if (!response.ok) {
     const payload = await response.text();
     console.error('[whatsapp] Meta reply failed', { status: response.status, payload });
   }
+  return response.ok;
 }
 
 /**
@@ -219,10 +220,10 @@ export async function sendMetaLinkButton(
   body: string,
   buttonText: string,
   url: string,
-): Promise<void> {
+): Promise<boolean> {
   if (!deps.metaAccessToken || !deps.metaPhoneNumberId) {
     console.warn('[whatsapp] Cannot send link button — Meta credentials not configured');
-    return;
+    return false;
   }
   const response = await fetch(`https://graph.facebook.com/v21.0/${deps.metaPhoneNumberId}/messages`, {
     method: 'POST',
@@ -245,8 +246,9 @@ export async function sendMetaLinkButton(
       status: response?.status ?? null,
       payload: response ? await response.text().catch(() => '') : 'network error',
     });
-    await sendMetaReply(deps, to, `${body}\n\n${url}`);
+    return sendMetaReply(deps, to, `${body}\n\n${url}`).catch(() => false);
   }
+  return true;
 }
 
 export async function replyAndLog(

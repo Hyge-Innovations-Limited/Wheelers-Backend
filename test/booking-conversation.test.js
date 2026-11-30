@@ -1437,10 +1437,10 @@ const { verifyFlowToken } = require('../apps/api-gateway/dist/whatsapp-flows/enc
 const EDIT_TRIP_FLOW = require('../apps/api-gateway/src/whatsapp-flows/edit-trip-flow-definition.json');
 
 /** A rider at the trip card, on a server where the form is published. */
-async function riderWithForm(world = {}) {
+async function riderWithForm(world = {}, { page = true } = {}) {
   const at = await riderAtTripCard(
     { places: (query) => (/sabo/i.test(query) ? SABO : /gate/i.test(query) ? UNILAG_GATE : /market/i.test(query) ? [SABO, TEJUOSHO] : null), ...world },
-    (deps) => { deps.whatsappEditTripFlowId = 'flow-edit-trip-1'; },
+    (deps) => { deps.whatsappEditTripFlowId = 'flow-edit-trip-1'; if (!page) delete deps.appBaseUrl; },
   );
   const formDeps = { redisClient: at.redis, googleMapsApiKey: 'test-key', routePlanner: at.deps.routePlanner, publisher: at.deps.publisher };
   const form = (action, data, screen) => handleEditTripFlow({ version: '3.0', action, flow_token: 'x', data, screen }, at.user.id, formDeps);
@@ -1448,8 +1448,26 @@ async function riderWithForm(world = {}) {
   return { ...at, form, submit };
 }
 
-test('with the form published the trip card is ONE message with ONE button that opens it — no reply buttons, no second message', async () => {
+test('booking is on the ride page (30 Nov 2026): the trip card is ONE message with ONE button that opens it there — no form, no reply buttons', async () => {
   const { redis, deps, sent, who, user } = await riderWithForm();
+  const card = last(sent).interactive;
+  assert.equal(card.type, 'cta_url');
+  assert.equal(card.action.parameters.display_text, 'Name your price');
+  assert.match(card.action.parameters.url, /\/widget\/ride\/ride\.html#t=/);
+  assert.match(card.body.text, /Your trip[\s\S]*Pickup: \*31 Emily Akinola[\s\S]*Destination: \*7 Osaro Isokpan[\s\S]*suggested ₦/);
+  assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm');
+  // Asked to edit in words: the page's edit, one button.
+  const before = sent.length;
+  assert.equal(await require('../apps/api-gateway/dist/whatsapp/trip.js').sendEditTripForm(deps, user.id, who.phone, false), true);
+  assert.equal(sent.length, before + 1);
+  assert.match(last(sent).interactive.action.parameters.url, /&go=edit$/);
+  // A phone that cannot open the page: "yes" still confirms, and the price is typed.
+  await say(deps, who, 'yes');
+  assert.match(textOf(last(sent)), /Trip confirmed[\s\S]*Name your price, e\.g\./);
+});
+
+test('with no ride page the trip card is ONE message with ONE button that opens the form — no reply buttons, no second message', async () => {
+  const { redis, deps, sent, who, user } = await riderWithForm({}, { page: false });
 
   const card = last(sent).interactive;
   assert.equal(card.type, 'flow');
@@ -2158,7 +2176,8 @@ test('HISTORY is the places they have been, newest first, each one repeatable �
 
   await tapButton(deps, who, `qa_again:${newest.id}`, 'Repeat this ride');
   const card = last(sent).interactive;
-  assert.equal(card.type, 'flow', 'the ordinary trip card — Confirm or edit, then the price');
+  assert.equal(card.type, 'cta_url', 'one button, to the ride page with this trip in it');
+  assert.equal(card.action.parameters.display_text, 'Name your price');
   assert.match(card.body.text, /Same trip as before[\s\S]*Pickup: \*31 Emily[\s\S]*Stop 1: \*Sabo Market[\s\S]*Destination: \*7 Osaro/);
   const route = await bidState.getPendingRoute(redis, user.id);
   assert.deepEqual([route.pickupAddress, route.stops.map((s) => s.address), route.destAddress], [AKOKA.address, [SABO.address], YABA.address]);
@@ -2318,7 +2337,7 @@ const QUICK_ACTIONS_FLOW = require('../apps/api-gateway/src/whatsapp-flows/quick
  */
 function menuForm(at, { onPage = false } = {}) {
   const hooks = createQuickActionsChatHooks(at.deps);
-  if (!onPage) delete hooks.onBookOnPage;
+  if (!onPage) { delete hooks.onBookOnPage; delete hooks.onOpenPage; }
   const formDeps = { redisClient: at.redis, publisher: at.deps.publisher, googleMapsApiKey: at.deps.googleMapsApiKey, routePlanner: at.deps.routePlanner, ...hooks };
   return (action, data, screen) => handleQuickActionsFlow({ version: '3.0', action, flow_token: 'x', screen, data }, at.user.id, formDeps);
 }
@@ -2618,12 +2637,113 @@ test('QUICK ACTIONS FORM · with the form published, EVERY plain reply carries i
   assert.deepEqual(sent.map((m) => m.interactive?.type ?? m.type), ['flow', 'list']);
 });
 
+test('OLD FORMS book on the ride page: Repeat, Reverse, a past ride, Continue, a typed price — the form closes on a note, the chat gets one button, nothing goes out to drivers', async () => {
+  const at = await riderWithHistory();
+  const form = menuForm(at, { onPage: true });
+  const button = () => last(at.sent).interactive;
+  const sentBefore = () => at.sent.length;
+
+  let before = sentBefore();
+  let note = await form('data_exchange', { action: 'menu_choice', choice: 'reverse' }, 'MENU');
+  assert.deepEqual([note.screen, note.data.headline, note.data.note], ['NOTE', 'Swipe down to continue', 'Tap Name your price in the chat.']);
+  assert.equal(at.sent.length, before + 1, 'one message');
+  assert.equal(button().type, 'cta_url');
+  assert.equal(button().body.text, '*7 Osaro Isokpan St → 31 Emily Akinola St*');
+  assert.match(button().action.parameters.url, /widget\/ride\/ride\.html#t=/);
+  let trip = await bidState.getPendingRoute(at.redis, at.user.id);
+  assert.deepEqual([trip.pickupAddress, trip.destAddress], [YABA.address, AKOKA.address], 'the page opens on the reversed trip');
+
+  // Tapped twice: still one button.
+  before = sentBefore();
+  await form('data_exchange', { action: 'menu_choice', choice: 'reverse' }, 'MENU');
+  assert.equal(at.sent.length, before);
+
+  note = await form('data_exchange', { action: 'menu_choice', choice: 'repeat' }, 'MENU');
+  assert.equal(note.screen, 'NOTE');
+  assert.equal(button().body.text, '*31 Emily Akinola St → 7 Osaro Isokpan St*');
+  note = await form('data_exchange', { action: 'trip_direction', ride_id: at.older.id, direction: 'repeat' }, 'TRIP');
+  assert.equal(note.screen, 'NOTE');
+  assert.equal((await bidState.getPendingRoute(at.redis, at.user.id)).destAddress, AKOKA.address);
+
+  // A form left open on its price screen: the price is kept for the page, no search starts.
+  const published = at.published.length;
+  note = await form('data_exchange', { action: 'set_price', price: '9,900' }, 'SET_PRICE');
+  assert.equal(note.screen, 'NOTE');
+  assert.equal((await bidState.getPendingRoute(at.redis, at.user.id)).offerNgn, 9900);
+  assert.equal(at.published.length, published, 'nothing went out to drivers');
+  assert.equal(await bidState.getActiveRide(at.redis, at.user.id), null);
+
+  // Change pickup / Change destination open the page on that box, the trip kept.
+  await form('data_exchange', { action: 'menu_choice', choice: 'change_pickup' }, 'MENU');
+  assert.match(button().action.parameters.url, /&go=pickup$/);
+  assert.ok(await bidState.getPendingRoute(at.redis, at.user.id), 'the trip is still there to change');
+  await form('data_exchange', { action: 'menu_choice', choice: 'change_destination' }, 'MENU');
+  assert.match(button().action.parameters.url, /&go=destination$/);
+
+  // Start again: nothing kept, Plan your trip.
+  await form('data_exchange', { action: 'menu_choice', choice: 'start_again' }, 'MENU');
+  assert.match(button().action.parameters.url, /&go=plan$/);
+  assert.equal(await bidState.getPendingRoute(at.redis, at.user.id), null);
+});
+
+test('OLD FORMS: with a search on, every booking row opens that search; when the button cannot be sent, the form carries on itself', async () => {
+  const at = await riderWithHistory();
+  const form = menuForm(at, { onPage: true });
+  await bidState.storeWhatsappRide(at.redis, 'ride-live', { riderId: at.user.id, phone: at.who.phone, pickupAddress: 'A', destinationAddress: 'B', offerNgn: 3000, suggestedFareNgn: 3000, paymentMethod: 'WALLET', createdAt: new Date().toISOString() });
+  await bidState.setActiveRide(at.redis, at.user.id, 'ride-live');
+  const note = await form('data_exchange', { action: 'menu_choice', choice: 'reverse' }, 'MENU');
+  assert.equal(note.screen, 'NOTE');
+  assert.equal(last(at.sent).interactive.body.text, 'You already have a ride.\n*Your search*');
+  assert.equal(last(at.sent).interactive.action.parameters.display_text, 'See driver offers');
+  await bidState.clearActiveRide(at.redis, at.user.id);
+
+  const send = global.fetch;
+  global.fetch = async (url, init) => (String(url).includes('graph.facebook.com') ? { ok: false, status: 400, json: async () => ({}), text: async () => 'outside 24 h' } : send(url, init));
+  try {
+    assert.equal((await form('data_exchange', { action: 'menu_choice', choice: 'repeat' }, 'MENU')).screen, 'REVIEW_TRIP', 'never a dead end');
+  } finally { global.fetch = send; }
+});
+
+test('OLD FORMS, last message over 24 h ago: the form completes (their answer opens the window) and the button goes out on it — never "tap it in the chat" with nothing there', async () => {
+  const at = await riderWithHistory();
+  await at.redis.set(`whatsapp:user:${at.user.id}:last_inbound`, 'x').catch(() => {});
+  await bidState.markWhatsappInbound(at.redis, at.user.id, Date.now() - 25 * 3600e3);
+  const form = menuForm(at, { onPage: true });
+  for (const [choice, button] of [['reverse', 'Name your price'], ['book', 'Book a ride']]) {
+    await bidState.markWhatsappInbound(at.redis, at.user.id, Date.now() - 25 * 3600e3);
+    const before = at.sent.length;
+    const closed = await form('data_exchange', { action: 'menu_choice', choice }, 'MENU');
+    assert.equal(closed.screen, 'SUCCESS', choice);
+    assert.deepEqual(closed.data.extension_message_response.params, { flow_token: 'x', flow: 'open_page' });
+    assert.equal(at.sent.length, before, 'nothing is sent that would be dropped');
+    // Meta's answer to the completed form arrives as a message from the rider.
+    await bidState.markWhatsappInbound(at.redis, at.user.id);
+    const { sendPageAfterReply } = require('../apps/api-gateway/dist/whatsapp/menu.js');
+    await sendPageAfterReply(at.deps, at.user.id, at.who.phone);
+    assert.equal(at.sent.length, before + 1);
+    assert.equal(last(at.sent).interactive.action.parameters.display_text, button);
+    assert.match(last(at.sent).interactive.action.parameters.url, /widget\/ride\/ride\.html#t=/);
+  }
+});
+
+test('OLD TRIP FORM: Confirm goes to the ride page with the trip; with no page it prices it in the form as before', async () => {
+  const at = await riderWithForm();
+  const editForm = (deps) => (action, data, screen) => handleEditTripFlow({ version: '3.0', action, flow_token: 'x', data, screen }, at.user.id, deps);
+  const base = { redisClient: at.redis, googleMapsApiKey: 'test-key', routePlanner: at.deps.routePlanner, publisher: at.deps.publisher };
+  const before = at.sent.length;
+  const note = await editForm({ ...base, ...createQuickActionsChatHooks(at.deps) })('data_exchange', { action: 'confirm_trip' }, 'REVIEW_TRIP');
+  assert.deepEqual([note.screen, note.data.note], ['NOTE', 'Tap Name your price in the chat.']);
+  assert.equal(at.sent.length, before + 1);
+  assert.equal((await editForm(base)('data_exchange', { action: 'confirm_trip' }, 'REVIEW_TRIP')).screen, 'SET_PRICE');
+});
+
 test('BID IS IN · with the offers form, a bid placed in the trip form sends the chat ONE message — the See driver offers button — and the first offer sends nothing', async () => {
   const { announceOffers } = require('../apps/api-gateway/dist/kafka/consumer.js');
   const { handleEditTripFlow: editForm } = require('../apps/api-gateway/dist/whatsapp-flows/edit-trip-flow.js');
   const at = await riderWithForm();
   at.deps.whatsappOffersFormFlowId = 'flow-offers-form-1';
   const formDeps = { redisClient: at.redis, googleMapsApiKey: 'test-key', routePlanner: at.deps.routePlanner, publisher: at.deps.publisher, ...createQuickActionsChatHooks(at.deps) };
+  delete formDeps.onOpenPage; // the form's own pricing: for when there is no ride page
   const form = (action, data, screen) => editForm({ version: '3.0', action, flow_token: 'x', data, screen }, at.user.id, formDeps);
 
   await form('data_exchange', { action: 'confirm_trip' }, 'REVIEW_TRIP');

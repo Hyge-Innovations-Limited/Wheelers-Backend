@@ -14,7 +14,7 @@ import {
 import type { PendingRouteData } from './bid-state';
 import { BOOK_RIDE_ACTIONS, clearBookDraft, handleBookRideAction, isBookRideAction, startBooking } from './book-ride-flow';
 import {
-  confirm, doneScreen, priceScreen, reviewScreen, setPrice,
+  closeToReply, confirm, doneScreen, priceScreen, reviewScreen, setPrice,
   EDIT_TRIP_ACTIONS, SEARCHING_NOTE, type EditTripFlowDeps,
 } from './edit-trip-flow';
 import type { FlowRequestBody } from './encryption';
@@ -85,6 +85,10 @@ export interface QuickActionsFlowDeps {
   onBookInChat?: (userId: string) => Promise<void>;
   /** Book a ride on the ride page (the app's screens): the chat gets its one button. False when the page is not available. */
   onBookOnPage?: (userId: string) => Promise<boolean>;
+  /** Booking is on the ride page (Timi, 30 Nov 2026): the chat gets one button that opens it. False: no page, or it did not go. */
+  onOpenPage?: (userId: string, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination' }) => Promise<boolean | 'after_reply'>;
+  /** The request's own token (a form completed to open the rider's 24 h window names it). */
+  flowToken?: string;
   /** Their own referral code saved here: the chat gets it as a message to forward. */
   onReferralCodeSaved?: (userId: string, code: string) => Promise<void>;
   /** A bid placed here: the chat gets the See driver offers button. */
@@ -150,8 +154,14 @@ const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Every request the Quick Actions form makes: opening it, and every Continue button on every screen. */
-export async function handleQuickActionsFlow(body: FlowRequestBody, userId: string, deps: QuickActionsFlowDeps): Promise<FlowScreen> {
-  const screen = await answerQuickActions(body, userId, deps);
+export async function handleQuickActionsFlow(body: FlowRequestBody, userId: string, given: QuickActionsFlowDeps): Promise<FlowScreen> {
+  const deps: QuickActionsFlowDeps = { ...given, flowToken: body.flow_token };
+  const answered = await answerQuickActions(body, userId, deps);
+  // A trip to check or price (Repeat, Reverse, a past ride, Continue, boxes just filled in): on the ride page, with the
+  // trip in it. The form's own screens only when there is no page or the button did not go.
+  const screen = answered.screen === 'REVIEW_TRIP' || answered.screen === 'SET_PRICE' || answered.screen === 'BOOK_REVIEW'
+    ? (await tripOnPage(userId, deps)) ?? answered
+    : answered;
   // No ending completes the form. Completing disables the button on the message it came
   // from and posts "Response sent" in the chat; the rider wants neither, ever. So every
   // ending is a NOTE the rider swipes down from, and the Quick Actions button stays live.
@@ -192,6 +202,34 @@ export async function referralQrPng(link: string): Promise<string | null> {
   }
 }
 
+const PAGE_HEADLINE = 'Swipe down to continue';
+const PAGE_CTA = { trip: 'Name your price', ride: 'See your ride', search: 'See driver offers', again: 'Search again', plan: 'Book a ride', edit: 'Change trip' } as const;
+
+/** The chat's button to the ride page, and the form's last word; null when it did not go. */
+async function openPage(userId: string, deps: QuickActionsFlowDeps, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination' }): Promise<FlowScreen | null> {
+  const sent = await deps.onOpenPage?.(userId, message).catch(() => false);
+  if (sent === 'after_reply') return closeToReply(deps.flowToken ?? '');
+  return sent ? doneScreen(PAGE_HEADLINE, `Tap ${message.button} in the chat.`, false) : null;
+}
+
+/** The trip being booked, on the page's price step (what they typed as a price already in its box). */
+async function tripOnPage(userId: string, deps: QuickActionsFlowDeps): Promise<FlowScreen | null> {
+  if (!deps.onOpenPage) return null;
+  const trip = await getPendingRoute(deps.redisClient, userId);
+  if (!trip) return null;
+  const opened = await openPage(userId, deps, { body: `*${shortPlace(trip.pickupAddress)} → ${shortPlace(trip.destAddress)}*`, button: PAGE_CTA.trip });
+  if (opened) await clearBookDraft(deps, userId).catch(() => undefined);
+  return opened;
+}
+
+/** The search or the ride they have now, on the page; null for a group seat (booked in the chat) or no page. */
+async function rideOnPage(rideId: string, userId: string, deps: QuickActionsFlowDeps, note = ''): Promise<FlowScreen | null> {
+  if (!deps.onOpenPage || await getGroupSeat(deps.redisClient, rideId).catch(() => null)) return null;
+  const driver = await driverOnRide(deps.redisClient, rideId);
+  if (!driver && !(await getRideMeta(deps.redisClient, rideId))) return null;
+  return openPage(userId, deps, { body: `${note}${driver ? '*Your ride*' : '*Your search*'}`, button: driver ? PAGE_CTA.ride : PAGE_CTA.search });
+}
+
 async function answerQuickActions(body: FlowRequestBody, userId: string, deps: QuickActionsFlowDeps): Promise<FlowScreen> {
   const data = body.data ?? {};
   const action = actionFor(body, QUICK_ACTIONS_ACTIONS);
@@ -207,8 +245,15 @@ async function answerQuickActions(body: FlowRequestBody, userId: string, deps: Q
   // The Edit-trip form's review and price screens, verbatim: a repeated trip is confirmed and priced by the same code.
   if (action === 'confirm_trip' || action === 'set_price') {
     const [trip, activeRideId] = await Promise.all([getPendingRoute(deps.redisClient, userId), getActiveRide(deps.redisClient, userId)]);
-    if (activeRideId) return doneScreen('Already searching', SEARCHING_NOTE);
+    if (activeRideId) return (await rideOnPage(activeRideId, userId, deps)) ?? doneScreen('Already searching', SEARCHING_NOTE);
     if (!trip) return menuScreen(userId, deps, 'That trip has expired. Pick again.');
+    if (action === 'set_price' && deps.onOpenPage) {
+      // A price typed in an old form: nothing goes out from here. The page opens on the trip with that price in its box.
+      const typed = Number(text(data['price']).replace(/[,\s₦]/g, ''));
+      if (typed >= trip.minOfferNgn) await storePendingRoute(deps.redisClient, userId, { ...trip, offerNgn: Math.round(typed) });
+      const opened = await tripOnPage(userId, deps);
+      if (opened) return opened;
+    }
     if (action === 'confirm_trip') return confirm(userId, trip, editDeps(deps));
     const priced = await setPrice(data, userId, trip, editDeps(deps));
     // The search is on: the booking boxes start empty next time.
@@ -365,7 +410,7 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
 
   if (choice === MENU_IDS.current) {
     if (!activeRideId) return menuScreen(userId, deps, 'No ride going right now.');
-    return statusOrOffers(activeRideId, userId, deps, false);
+    return (await rideOnPage(activeRideId, userId, deps)) ?? statusOrOffers(activeRideId, userId, deps, false);
   }
   if (choice === MENU_IDS.deposit) return addMoneyScreen(userId, deps);
   if (choice === MENU_IDS.withdraw) {
@@ -389,8 +434,11 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
   }
 
   // Everything below starts or changes a booking: not while one is live.
-  if (activeRideId) return menuScreen(userId, deps, BUSY_NOTE);
+  if (activeRideId) return (await rideOnPage(activeRideId, userId, deps, 'You already have a ride.\n')) ?? menuScreen(userId, deps, BUSY_NOTE);
   if (choice === MENU_IDS.bookFromPin) {
+    // The page's Plan your trip starts from the shared pin (ride-page state `pinned`).
+    const opened = await openPage(userId, deps, { body: 'Where are you going?', button: PAGE_CTA.plan, step: 'plan' });
+    if (opened) return opened;
     const location = await getPendingLocation(deps.redisClient, userId).catch(() => null);
     if (!location) return startBooking(deps, userId);
     return startBooking(deps, userId, { pin: { lat: location.lat, lng: location.lng, address: location.address }, destination: location.suggestedDestination });
@@ -401,9 +449,16 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
   }
   if (choice === MENU_IDS.startAgain) {
     await clearBooking(deps.redisClient, userId);
+    const opened = await openPage(userId, deps, { body: 'Where are you going?', button: PAGE_CTA.plan, step: 'plan' });
+    if (opened) return opened;
     return startBooking(deps, userId, { fresh: true });
   }
   if (choice === MENU_IDS.changePickup) {
+    // A planned trip: the page opens on it with the pickup box ready to type over.
+    if (await getPendingRoute(deps.redisClient, userId)) {
+      const opened = await openPage(userId, deps, { body: 'Change your pickup', button: PAGE_CTA.edit, step: 'pickup' });
+      if (opened) return opened;
+    }
     // Whatever destination they gave travels on: once the new pickup is found,
     // the chat goes straight to the trip check with it.
     const [trip, location, heldFar] = await Promise.all([
@@ -420,6 +475,9 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
       ? { lat: trip.pickupLat, lng: trip.pickupLng, address: trip.pickupAddress }
       : location ? { lat: location.lat, lng: location.lng, address: location.address } : null;
     if (!pickup) return menuScreen(userId, deps, 'Send your pickup in the chat first.');
+    // A planned trip: its destination box; only a pin so far: Plan your trip, from the pin.
+    const opened = await openPage(userId, deps, trip ? { body: 'Change your destination', button: PAGE_CTA.edit, step: 'destination' } : { body: 'Where are you going?', button: PAGE_CTA.plan, step: 'plan' });
+    if (opened) return opened;
     await clearBooking(deps.redisClient, userId);
     // Typed right here: the booking boxes, the pickup kept as it was found and the destination empty.
     return startBooking(deps, userId, { pin: pickup, destination: '' });
@@ -427,6 +485,8 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
   if (choice === MENU_IDS.searchAgain) {
     const [ended, last] = await Promise.all([getSearchTimedOut(deps.redisClient, userId), getLastRoute(deps.redisClient, userId)]);
     if (!ended || !last) return menuScreen(userId, deps, 'That search is not there any more. Book a ride to start again.');
+    const opened = await openPage(userId, deps, { body: `*${shortPlace(last.pickupAddress)} → ${shortPlace(last.destAddress)}*\nNo driver took ${naira(ended.offerNgn || last.offerNgn)}.`, button: PAGE_CTA.again });
+    if (opened) return opened;
     return republishLastSearch(offersDeps(deps), userId, ended.offerNgn || last.offerNgn, (error) => menuScreen(userId, deps, error));
   }
   if (choice === MENU_IDS.resume) {
@@ -443,6 +503,8 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
     if (deps.onBookOnPage && await deps.onBookOnPage(userId).catch(() => false)) {
       return doneScreen('Swipe down to book', 'Tap Book a ride in the chat.', false);
     }
+    const opened = await openPage(userId, deps, { body: 'Where are you going?', button: PAGE_CTA.plan });
+    if (opened) return opened;
     return startBooking(deps, userId);
   }
   if (choice === MENU_IDS.repeat || choice === MENU_IDS.reverse) {
@@ -622,7 +684,8 @@ async function historyPick(picked: string, userId: string, deps: QuickActionsFlo
 }
 
 async function tripDirection(rideId: string, direction: string, userId: string, deps: QuickActionsFlowDeps): Promise<FlowScreen> {
-  if (await getActiveRide(deps.redisClient, userId)) return doneScreen('Already searching', SEARCHING_NOTE);
+  const busy = await getActiveRide(deps.redisClient, userId);
+  if (busy) return (await rideOnPage(busy, userId, deps, 'You already have a ride.\n')) ?? doneScreen('Already searching', SEARCHING_NOTE);
   const trip = (await recentTrips(userId, 10)).find((candidate) => candidate.rideId === rideId);
   if (!trip) return menuScreen(userId, deps, 'That ride is not in your recent history any more.');
   if (direction !== MENU_IDS.repeat && direction !== MENU_IDS.reverse) return tripScreen(trip, 'Pick Repeat or Reverse to continue.');

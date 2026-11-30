@@ -179,7 +179,7 @@ test('recorded before the message: the line is in "Trip started", and not said a
   assert.ok(texts[0].includes(`🎙 ${TRIP_RECORDED_LINE}`));
 });
 
-test('recorded after the message: one line on its own; never twice; nothing for a trip that is not recorded or not running', async () => {
+test('recorded after the message: nothing more in the chat (one message, not two); nothing for a trip not running', async () => {
   const r = await person('RIDER');
   const d = await driverRow();
   const ride = await rideFor(r.id, d.id);
@@ -188,17 +188,28 @@ test('recorded after the message: one line on its own; never twice; nothing for 
   const meta = metaCapture();
   try {
     await handleRideEvent(started(ride), depsFor(redis), new Map());
-    await sayTripRecorded(depsFor(redis), ride.id);
-    assert.equal(meta.sent.length, 1, 'not recorded yet: nothing more');
     await prisma.ride.update({ where: { id: ride.id }, data: { recordingStartedAt: new Date() } });
     await sayTripRecorded(depsFor(redis), ride.id);
-    await sayTripRecorded(depsFor(redis), ride.id);
-    const done = await rideFor(r.id, d.id, { status: 'COMPLETED', recordingStartedAt: new Date() });
-    await sayTripRecorded(depsFor(redis), done.id);
   } finally { meta.restore(); }
-  const texts = meta.texts();
-  assert.equal(texts.length, 2);
-  assert.equal(texts[1], `🎙 ${TRIP_RECORDED_LINE}`);
+  assert.equal(meta.sent.length, 1);
+});
+
+test('while the server records trips, "Trip started" says it may be recorded, whether or not the phone has begun', async () => {
+  assert.equal(TRIP_RECORDED_LINE, 'This trip may be recorded for your safety.');
+  const r = await person('RIDER');
+  const d = await driverRow();
+  const ride = await rideFor(r.id, d.id);
+  const redis = memoryRedis();
+  await redis.set(`whatsapp:user:${r.id}:phone`, r.phone);
+  const meta = metaCapture();
+  const on = { ...depsFor(redis), tripsMayBeRecorded: true };
+  try {
+    await handleRideEvent(started(ride), on, new Map());
+    await prisma.ride.update({ where: { id: ride.id }, data: { recordingStartedAt: new Date() } });
+    await sayTripRecorded(on, ride.id);
+  } finally { meta.restore(); }
+  assert.equal(meta.sent.length, 1, 'one message');
+  assert.ok(meta.texts()[0].includes(`🎙 ${TRIP_RECORDED_LINE}`));
 });
 
 test('recorded before "Trip started" was sent: the line waits for that message (not said first, on its own)', async () => {

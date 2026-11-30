@@ -2,13 +2,13 @@ import { userClient, virtualAccountClient } from '@wheleers/db';
 import { QUICK_ACTION_IDS, HISTORY_ROW, REPEAT_ROW, REVERSE_ROW, recentTrips, reversed, buildQuickActions, buildHistoryList, buildRepeatButtons, quickActionsBody, type PastTrip } from '../http/quick-actions';
 import { provisionDepositAccount } from '../onboarding/user-onboarding';
 import { appendWhatsappConversation } from '../LLM/conversation-store';
-import { getRideState, getRideMeta, getAcceptedBid, storePendingRoute, storePendingGeoChoices, clearPendingGeoChoices, clearPendingFarPlace, clearBookingMisses } from '../whatsapp-flows/bid-state';
+import { whatsappWindowEnd, getRideState, getRideMeta, getAcceptedBid, storePendingRoute, storePendingGeoChoices, clearPendingGeoChoices, clearPendingFarPlace, clearBookingMisses } from '../whatsapp-flows/bid-state';
 import type { PendingRouteData } from '../whatsapp-flows/bid-state';
 import { signFlowToken } from '../whatsapp-flows/encryption';
 import { MetaWhatsappRouteDeps } from './deps';
 import { createOffersFormChatHooks, sendCurrentOffers } from './ride-card';
 import { replyAndLog, sendInteractive, sendMetaLinkButton, sendMetaReply, sendMetaText } from './send';
-import { BOOKING_START_PROMPT, BUSY_REPLY, planRouteSafe, ridePageUrl, sendSearchStarted, sendTripConfirmation } from './trip';
+import { BOOKING_START_PROMPT, BUSY_REPLY, planRouteSafe, ridePageUrl, sendSearchStarted, sendTripConfirmation, type RidePageStep } from './trip';
 import { referralShareMessage } from './referral';
 import { sendWalletPageButton } from './wallet';
 
@@ -85,7 +85,8 @@ export async function bookFromPastTrip(deps: MetaWhatsappRouteDeps, user: { id: 
     route: planned.geometry,
   };
   await storePendingRoute(deps.redisClient, user.id, route);
-  const said = await sendTripConfirmation(deps, user, phone, route, backwards ? '*Same trip, back the other way*' : '*Same trip as before*');
+  const headline = backwards ? '*Same trip, back the other way*' : '*Same trip as before*';
+  const said = await sendTripConfirmation(deps, user, phone, route, headline, true);
   await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: log }, { role: 'assistant', content: said }]);
 }
 
@@ -164,6 +165,21 @@ export async function handleQuickAction(deps: MetaWhatsappRouteDeps, user: { id:
  */
 export { referralShareMessage } from './referral';
 
+export interface OpenPageMessage { body: string; button: string; step?: RidePageStep }
+const openPageKey = (userId: string) => `whatsapp:user:${userId}:open-page`;
+
+/** A form completed to open their window again (onOpenPage 'after_reply'): the button it was for, once. */
+export async function sendPageAfterReply(deps: MetaWhatsappRouteDeps, userId: string, phone: string): Promise<void> {
+  const raw = await deps.redisClient.get(openPageKey(userId)).catch(() => null);
+  await deps.redisClient.del(openPageKey(userId)).catch(() => undefined);
+  let message: OpenPageMessage | null = null;
+  try { message = raw ? JSON.parse(raw) as OpenPageMessage : null; } catch { message = null; }
+  const url = ridePageUrl(deps, userId, message?.step);
+  if (!url) return sendQuickActions(deps, { id: userId }, phone, null, '[closed a form]');
+  await sendMetaLinkButton(deps, phone, message?.body ?? 'Where are you going?', message?.button ?? 'Book a ride', url);
+  await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: '[chose a trip in an old form]' }, { role: 'assistant', content: '[sent the ride page button]' }]);
+}
+
 export function createQuickActionsChatHooks(deps: MetaWhatsappRouteDeps) {
   return {
     ...createOffersFormChatHooks(deps),
@@ -191,8 +207,31 @@ export function createQuickActionsChatHooks(deps: MetaWhatsappRouteDeps) {
       if (!url) return false;
       const phone = (await userClient.findById(userId).catch(() => null))?.phone;
       if (!phone) return false;
-      await sendMetaLinkButton(deps, phone, 'Where are you going?', 'Book a ride', url);
+      if ((await whatsappWindowEnd(deps.redisClient, userId).catch(() => Date.now())) === null) return false; // onOpenPage has the way
+      if (!(await sendMetaLinkButton(deps, phone, 'Where are you going?', 'Book a ride', url))) return false;
       await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: '[chose Book a ride in Quick Actions]' }, { role: 'assistant', content: '[sent the Book a ride button: the ride page]' }]);
+      return true;
+    },
+    /** A trip, a search or a ride chosen in a form, however old: the chat gets one button, and it opens where they are now. */
+    onOpenPage: async (userId: string, message: OpenPageMessage): Promise<boolean | 'after_reply'> => {
+      const url = ridePageUrl(deps, userId, message.step);
+      if (!url) return false;
+      const phone = (await userClient.findById(userId).catch(() => null))?.phone;
+      if (!phone) return false;
+      // Their last message is over 24 h old (an old form): WhatsApp would drop a message from us. The form is completed
+      // instead: that answer is a message from them, and the button goes out on it (sendPageAfterReply).
+      if ((await whatsappWindowEnd(deps.redisClient, userId).catch(() => Date.now())) === null) {
+        const held = await deps.redisClient.set(openPageKey(userId), JSON.stringify(message), 10 * 60).then(() => true).catch(() => false);
+        return held ? 'after_reply' : false;
+      }
+      // A double tap (or Meta sending the request again): one button.
+      const key = `whatsapp:user:${userId}:page-button:${message.button}:${message.step ?? ''}:${message.body.slice(0, 120)}`;
+      if (!(await deps.redisClient.setIfNotExists(key, '1', 15).catch(() => true))) return true;
+      if (!(await sendMetaLinkButton(deps, phone, message.body, message.button, url))) {
+        await deps.redisClient.del(key).catch(() => undefined);
+        return false;
+      }
+      await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: '[chose a trip in Quick Actions]' }, { role: 'assistant', content: `[sent the ${message.button} button: the ride page]` }]);
       return true;
     },
     onBookInChat: async (userId: string): Promise<void> => {

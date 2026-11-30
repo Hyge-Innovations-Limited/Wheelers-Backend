@@ -85,6 +85,10 @@ export interface WhatsappFlowEndpointDeps {
   onBookInChat?: QuickActionsFlowDeps['onBookInChat'];
   /** Book a ride on the ride page: the chat gets its one Book a ride button (createQuickActionsChatHooks). */
   onBookOnPage?: QuickActionsFlowDeps['onBookOnPage'];
+  /** Booking from any form, however old: the chat gets one button to the ride page (createQuickActionsChatHooks). */
+  onOpenPage?: QuickActionsFlowDeps['onOpenPage'];
+  /** A waiting price agreed in the form: the chat gets See waiting time. */
+  onWaitingAgreed?: (userId: string, ngn: number) => Promise<void>;
   /** A bid placed in the Edit-trip or Quick Actions form: the chat gets the See driver offers button. */
   onBidPlaced?: QuickActionsFlowDeps['onBidPlaced'];
   /** The Welcome form agreed for the first time: the chat says "You're all set." and carries on (createQuickActionsChatHooks). */
@@ -228,6 +232,7 @@ export async function handleFlowAction(
       routePlanner: deps.routePlanner,
       publisher: deps.publisher,
       onBidPlaced: deps.onBidPlaced,
+      onOpenPage: deps.onOpenPage,
     });
   }
 
@@ -254,7 +259,7 @@ export async function handleFlowAction(
 
   // ── The waiting price (token `wait:<userId>`): keep the driver waiting at a price, answer their price, or cancel ──
   if (rideId === 'wait') {
-    return handleWaitingFlow(body, userId, { redisClient: deps.redisClient, publisher: deps.publisher });
+    return handleWaitingFlow(body, userId, { redisClient: deps.redisClient, publisher: deps.publisher, onAgreed: deps.onWaitingAgreed });
   }
 
   // ── Quick Actions (token `menu:<userId>`): the menu and everything behind it ──
@@ -272,6 +277,7 @@ export async function handleFlowAction(
       ensureDepositAccount: deps.ensureDepositAccount,
       onBookInChat: deps.onBookInChat,
       onBookOnPage: deps.onBookOnPage,
+      onOpenPage: deps.onOpenPage,
       onBidPlaced: deps.onBidPlaced,
     });
   }
@@ -305,6 +311,11 @@ export async function handleFlowAction(
   if (body.action === 'data_exchange') {
     const data = body.data ?? {};
     const action = actionFor(body, LEGACY_FLOW_ACTIONS) ?? undefined;
+
+    // The first booking form (months old by now): booking is on the ride page.
+    if ((action === 'estimate_fare' || action === 'find_drivers') && deps.onBookOnPage && await deps.onBookOnPage(userId).catch(() => false)) {
+      return { screen: 'SUCCESS', data: buildNotifyExitData('Booking is on our page now. Tap Book a ride in the chat.') };
+    }
 
     // ── RIDE_SETUP: estimate fare, show FARE_CONFIRM ────────────────────
     if (action === 'estimate_fare') {

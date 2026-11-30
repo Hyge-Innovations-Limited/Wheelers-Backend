@@ -26,6 +26,8 @@ import { cleanupRideKeys, clearActiveRide, clearBookingStage, clearPendingAccept
 export interface WaitingFlowDeps {
   redisClient: RedisClient;
   publisher: GatewayPublisher;
+  /** A price agreed in the form: the chat gets the way to watch the meter. */
+  onAgreed?: (userId: string, ngn: number) => Promise<void>;
 }
 
 type Screen = { screen: string; data: Record<string, unknown> };
@@ -168,7 +170,10 @@ export async function handleWaitingFlow(body: FlowRequestBody, userId: string, d
   try {
     const waiting = await actOnWaiting(found.ride.id, userId, { action: pick[1] === 'accept' ? 'accept' : 'offer', ngn });
     const agreed = waiting?.deal.rateNgn;
-    if (typeof agreed === 'number') return note(`Agreed: ${naira(agreed)}/min`, 'Waiting time counts from now.');
+    if (typeof agreed === 'number') {
+      void deps.onAgreed?.(userId, agreed).catch(() => undefined);
+      return note(`Agreed: ${naira(agreed)}/min`, 'Waiting time counts from now.');
+    }
     return note(`Sent ${naira(ngn)}/min`, "We'll message you when your driver answers.");
   } catch (error) {
     if (error instanceof WaitingDealError) return waitingPriceScreen(userId, error.message);

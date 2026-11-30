@@ -106,6 +106,10 @@
     return;
   }
 
+  // Where the chat's button asked the page to open (read before the address is wiped), once: the trip's edit boxes, or
+  // Plan your trip. Anything else the state says instead (a search, a ride) wins.
+  var goStep = (/(?:^#|&)go=(plan|edit|pickup|destination)(?:&|$)/.exec(window.location.hash) || [])[1] || null;
+
   if (!W.takeToken('wheelers.ride.page.token')) { W.fatal('This link is not valid.'); return; }
 
   /** The link itself is no good here (expired, or made for another page): nothing more to ask. */
@@ -140,6 +144,10 @@
     W.show(back, Boolean(url));
     if (url) back.setAttribute('href', url);
     track('link_expired_shown');
+    // A fresh button to the rider's own WhatsApp (the server's limits apply); said only when it went.
+    api('POST', '/ride-page/fresh-link').then(function (answer) {
+      if (answer && answer.sent === true && W.$('expired-sent')) W.show(W.$('expired-sent'), true);
+    }).catch(function () { /* Back to WhatsApp is still there */ });
   }
 
   /* ── storage: never trusted, never in the way ─────────────────────────── */
@@ -1155,6 +1163,9 @@
     } else {
       plan.destination = options.destination || null;
       plan.stops = [];
+      // A pin shared in the chat is the pickup they meant; else where the phone is.
+      var pinned = state && state.phase === 'idle' ? state.pinned : null;
+      if (pinned && validPoint(pinned) && pinned.address && (!plan.pickup || plan.autoPickup)) { plan.pickup = placeOf(pinned); plan.autoPickup = false; }
       if (!plan.pickup && loc.place) { plan.pickup = loc.place; plan.autoPickup = true; }
     }
     plan.query = '';
@@ -4786,7 +4797,20 @@
     // Back from a search to change the trip: the box holds the price they had out (raised or not).
     if (before === 'offers' && next.phase === 'price' && next.lastOfferNgn) W.$('price-input').value = Number(next.lastOfferNgn).toLocaleString('en-NG');
     render();
+    takeGoStep();
     maybeAskNin();
+  }
+
+  /** The step the chat's button asked for, once, when the state allows it. */
+  function takeGoStep() {
+    if (!goStep || !state) return;
+    var step = goStep;
+    goStep = null;
+    if (step === 'plan') {
+      if (state.phase === 'idle' && !topScreen()) openPlan({});
+    } else if (state.phase === 'price') {
+      editTrip(step === 'edit' ? null : step);
+    }
   }
 
   /* the NIN popup (Timi, 18 Nov 2026): when the server says it is due, once per visit, on Home or the price step,
