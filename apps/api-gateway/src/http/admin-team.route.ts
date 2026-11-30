@@ -41,6 +41,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       username: admin?.username ?? 'api-key',
       name: auth.adminName,
       role: auth.role,
+      // The blog (admin-blog.route.ts): owners, and staff an owner let in.
+      canBlog: auth.role === 'OWNER' || (auth.role === 'STAFF' && admin?.canBlog === true),
       markCode: auth.adminId ? adminMarkCode(auth.adminId, deps.jwtSecret) : null,
     });
     return true;
