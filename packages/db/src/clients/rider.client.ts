@@ -144,7 +144,8 @@ export const rideClient = {
       where: {
         riderId,
         status: { in: ['REQUESTED', 'MATCHING'] },
-        createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) },
+        // (A search run again after a late bid is as old as its reopening.)
+        OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }],
       },
       orderBy: { createdAt: 'desc' },
     }),
@@ -168,7 +169,8 @@ export const rideClient = {
       where: {
         riderId,
         status: { in: ['REQUESTED', 'MATCHING'] },
-        createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) },
+        // (A search run again after a late bid is as old as its reopening.)
+        OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }],
         ...(excludeRideId ? { NOT: { id: excludeRideId } } : {}),
       },
       orderBy: { createdAt: 'desc' },
@@ -191,7 +193,7 @@ export const rideClient = {
       prisma.ride.findMany({
         where: {
           status: { in: ['REQUESTED', 'MATCHING'] },
-          createdAt: { gte: since },
+          OR: [{ createdAt: { gte: since } }, { reopenedAt: { gte: since } }],
           ...(riderId ? { riderId } : {}),
           ...(excludeRideId ? { NOT: { id: excludeRideId } } : {}),
         },
@@ -486,6 +488,23 @@ export const rideClient = {
       });
     }, { maxWait: 10_000, timeout: 10_000 });
   })(),
+
+  /**
+   * The rider said yes to a late bid (Timi, 30 Nov 2026): a search that only timed out runs again. One write decides it:
+   * a ride the rider cancelled, or one already running or booked, is untouched (count 0).
+   */
+  reopenTimedOut: (rideId: string, riderId: string) =>
+    prisma.ride.updateMany({
+      where: { id: rideId, riderId, status: 'CANCELLED', cancelStage: 'BEFORE_MATCH', cancelReason: SEARCH_TIMED_OUT_REASON, groupRole: null },
+      data: { status: 'MATCHING', reopenedAt: new Date(), cancelStage: null, cancelReason: null, cancelledAt: null, cancelledBy: null },
+    }),
+
+  /** "I don't need a ride": closed by the rider, so no late bid opens it (assignDriver never revives it either). */
+  closeTimedOut: (rideId: string, riderId: string, cancelReason = 'Rider no longer needs it') =>
+    prisma.ride.updateMany({
+      where: { id: rideId, riderId, status: 'CANCELLED', cancelStage: 'BEFORE_MATCH', cancelReason: SEARCH_TIMED_OUT_REASON },
+      data: { cancelReason, cancelledBy: 'rider' },
+    }),
 
   markDriverEnRoute: (rideId: string) =>
     prisma.ride.update({

@@ -278,6 +278,12 @@ h2 { font-family: var(--display); font-weight: 800; font-size: 20px; line-height
 .offers-foot { display: flex; gap: 10px; }
 .offers-foot .btn { flex: 1; width: auto; min-height: 44px; height: 44px; padding: 0 10px; border-radius: 14px; font-size: 14px; white-space: nowrap; }
 
+/* a driver can take their ended search: on Home, in an offer's card */
+.late-title { font-size: 16px; line-height: 21px; font-weight: 800; }
+.late-route { font-size: 13px; line-height: 18px; color: var(--muted); }
+.late-card .late-see { min-height: 48px; border-radius: var(--r-md); }
+.late-card .btn.quiet { min-height: 40px; color: var(--muted); }
+
 /* ── 3 · the trip ────────────────────────────────────────────────────── */
 .headline { display: flex; flex-direction: column; gap: 4px; }
 .trip-title { font-size: 22px; line-height: 25px; letter-spacing: -0.4px; }

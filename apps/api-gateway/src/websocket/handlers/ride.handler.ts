@@ -31,6 +31,8 @@ import {
 import type { GatewayAuthContext } from '../../types';
 import { getBoolean, getNumber, getRecord, getString } from '../../utils/object';
 import { estimateEtaSeconds, haversineKm } from '../../utils/geo';
+import { lateOpenRide } from '../../rides/late-bids';
+import { noteCashNoShow } from '../../rides/cash-no-show';
 import { findGroupRideSuggestion } from '../../group-ride/suggestion';
 import type { GatewayPublisher } from '../publisher';
 import type { HandlerResponse } from './types';
@@ -142,10 +144,12 @@ async function assertDriverAtNextStop(rideId: string): Promise<void> {
 /** The ride the caller already read is used as it is (a bid reads it once); otherwise it is read here. */
 type RideRow = Awaited<ReturnType<typeof rideClient.findById>>;
 
-async function assertRideOpenForBids(rideId: string, preloaded?: RideRow) {
+async function assertRideOpenForBids(rideId: string, preloaded?: RideRow, late = false) {
   const ride = preloaded ?? await rideClient.findById(rideId).catch(() => null);
   if (!ride) throw new Error('This request no longer exists.');
   if (ride.status !== 'REQUESTED' && ride.status !== 'MATCHING') {
+    // Bid again on a search that ended (rides/late-bids.ts): only from an app that says so, and only while it is open.
+    if (late && await lateOpenRide(rideId)) return ride;
     throw new Error('This request is no longer open.');
   }
   return ride;
@@ -987,6 +991,12 @@ export async function handleRideMessage(
       timestamp,
     });
 
+    // A cash rider who did not come, as the server can see it (rides/cash-no-show.ts). Read before the ride moves on.
+    const noShow = cancelledBy === 'driver' && getString(payload, 'reason') === 'rider_no_show' && ride
+      ? await noteCashNoShow(ride).catch((error) => { console.warn('[ride] no-show not noted', { rideId, error: error instanceof Error ? error.message : String(error) }); return false; })
+      : false;
+    if (noShow) console.info('[ride] cash no-show', { rideId, riderId });
+
     try {
       await publisher.publishRideEvent(event);
     } catch (error) {
@@ -1158,7 +1168,7 @@ export async function handleRideMessage(
     // The request must still be taking bids, and the bid must sit inside
     // the fare band (₦500/km ceiling, rider floor). The app's +100/+500
     // chips and "change bid" never checked the cap; the server must.
-    await assertRideOpenForBids(acceptRideId, bidRide);
+    await assertRideOpenForBids(acceptRideId, bidRide, payload['late'] === true);
     // A rider in a group is booked only with the group; a group trip only by a driver app that can drive one.
     if (bidRide?.groupRole === 'SEAT') throw new Error('This request is no longer open.');
     if (bidRide?.groupRole === 'TRIP' && (!redis || !(await drivesGroupTrips(redis, auth.userId)))) throw new Error('Update the app to take group rides.');

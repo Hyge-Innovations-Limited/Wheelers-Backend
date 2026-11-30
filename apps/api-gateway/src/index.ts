@@ -174,6 +174,9 @@ import {
 import { sendMetaWhatsappMessage } from "./whatsapp-flows/whatsapp-notifier";
 import { lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
 import { ridePageUrl } from "./whatsapp/trip";
+import { handleLateBidsRoute } from "./http/late-bids.route";
+import { sendFreshRideLink } from "./whatsapp/form-fallback";
+import { sendWaitingAgreed } from "./whatsapp/waiting-deal-chat";
 import {
   handleCreateWalletWithdrawalRoute,
   handleGetWalletWithdrawalRoute,
@@ -256,7 +259,7 @@ import {
 } from "./http/kyc.route";
 import { handleGetRideChatMessagesRoute } from "./http/chat.route";
 import { applyCorsHeaders, sendJson } from "./http/utils";
-import { driverPresence, pricingClient } from "@wheleers/db";
+import { driverPresence, pricingClient, userClient } from "@wheleers/db";
 import { createLeaderLock } from "./cluster/leader";
 import { handleAdminInsightsRoute } from "./http/admin-insights.route";
 import { handleAdminDataRoute } from "./http/admin-data.route";
@@ -799,6 +802,11 @@ async function bootstrap(): Promise<void> {
 
   // The WhatsApp booking page's deps: its routes, and the state its open socket is sent.
   const ridePageDeps = (): RidePageRouteDeps => ({
+    tellDriver: (userId, type, payload) => registry.sendToUser(userId, type, payload),
+    sendFreshLink: async (userId: string) => {
+      const phone = (await userClient.findById(userId).catch(() => null))?.phone;
+      return phone ? sendFreshRideLink(buildMetaWhatsappDeps(), userId, phone) : false;
+    },
     jwtSecret: gatewayEnv.JWT_SECRET,
     liveCallEnabled: gatewayEnv.LIVE_CALL_ENABLED,
     redisClient: redisCommandClient,
@@ -1379,6 +1387,11 @@ async function bootstrap(): Promise<void> {
         kycStorage: driverKycStorage ?? undefined,
         legacyFlowsEnabled: gatewayEnv.WHATSAPP_LEGACY_FLOWS_ENABLED,
         ...createQuickActionsChatHooks(buildMetaWhatsappDeps()),
+        onWaitingAgreed: async (userId: string, ngn: number) => {
+          const meta = buildMetaWhatsappDeps();
+          const phone = (await userClient.findById(userId).catch(() => null))?.phone;
+          if (phone) await sendWaitingAgreed({ ...meta, ridePageUrl: (riderId: string) => ridePageUrl(meta, riderId) }, phone, userId, ngn);
+        },
         notifier:
           gatewayEnv.META_ACCESS_TOKEN && gatewayEnv.META_PHONE_NUMBER_ID
             ? {
@@ -2425,6 +2438,12 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // Bid again on an ended search (LATE_BIDS_ENABLED): a driver's list, the rider's late offers.
+    if (url.pathname === "/drivers/ended-requests" || url.pathname.startsWith("/rides/late-offers")) {
+      const handled = await handleLateBidsRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redisClient: redisCommandClient, publisher, driverPhoto, tellDriver: (userId, type, payload) => registry.sendToUser(userId, type, payload) }, url);
+      if (handled) return;
+    }
+
     if (url.pathname === "/rides/active") {
       if (req.method !== "GET") {
         sendMethodNotAllowed(res);
@@ -2950,6 +2969,8 @@ async function bootstrap(): Promise<void> {
             offersFormFlowId: gatewayEnv.WHATSAPP_OFFERS_FORM_FLOW_ID,
             quickActionsFlowId: gatewayEnv.WHATSAPP_QUICK_ACTIONS_FLOW_ID,
             riderIdFor: (phone: string) => lookupUserIdByPhone(redisCommandClient, phone),
+            // The waiting messages open the meter on the ride page.
+            ridePageUrl: (riderId: string) => ridePageUrl(buildMetaWhatsappDeps(), riderId),
             // Live call on: "driver is here" carries Chat or call (the trip page) instead of the driver's number.
             liveCallPageUrl: gatewayEnv.LIVE_CALL_ENABLED && gatewayEnv.APP_BASE_URL
               ? (riderId: string, rideId: string) => tripPageUrl(gatewayEnv.APP_BASE_URL!, gatewayEnv.JWT_SECRET, riderId, rideId)
@@ -2960,6 +2981,8 @@ async function bootstrap(): Promise<void> {
     // A rider who tapped a driver and went to add money: the deposit confirms the ride.
     onWhatsappDeposit: createWhatsappDepositFinisher(buildMetaWhatsappDeps()),
     stellar,
+    // "Trip started" says the trip may be recorded while the server records trips.
+    tripsMayBeRecorded: Boolean(gatewayEnv.TRIP_RECORDING_ENABLED && tripRecordingStorage),
     ridePageUrlFor: (userId: string) => ridePageUrl(buildMetaWhatsappDeps(), userId),
     // The ride page's news, told to the chat once the rider has left the page.
     ridePageChat: (event) => sayRidePageEventInChat(buildMetaWhatsappDeps(), event),

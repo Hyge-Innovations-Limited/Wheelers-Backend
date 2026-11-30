@@ -25,6 +25,7 @@
   <!-- the link's six hours are up: one line, one way back -->
   <section data-view="expired" class="expired" hidden>
     <h1 class="title center">This link has expired</h1>
+    <p class="sub center" id="expired-sent" hidden>We sent a new one to your WhatsApp.</p>
     <a class="btn primary" id="expired-back" href="#" hidden>Back to WhatsApp</a>
   </section>
 
@@ -52,6 +53,18 @@
         <div class="ink-note" id="not-area" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4zM9 4v13.5M15 6.5V20"/></svg>
           <div class="ink-note-words"><strong>Not in your area yet</strong><span>Wheelers is only in Lagos for now.</span></div>
+        </div>
+        <div class="offer featured late-card" id="home-late" hidden>
+          <strong class="late-title">A driver can take you</strong>
+          <span class="late-route" id="late-route"></span>
+          <div class="offer-top">
+            <div class="avatar" id="late-face"></div>
+            <div class="who"><strong id="late-name"></strong><span id="late-line"></span></div>
+            <div class="price" id="late-price"></div>
+          </div>
+          <div class="notice bad" id="late-err" role="alert" hidden></div>
+          <button class="btn primary late-see" type="button" id="late-see">See offer</button>
+          <button class="btn quiet" type="button" id="late-close">I don't need a ride</button>
         </div>
         <h1 class="title">Where are you going?</h1>
         <div class="search-row">
@@ -546,7 +559,7 @@
 <!-- Rider safety (14 Nov 2026): before the trip, when it starts (recorded), after it. Once each per trip. -->
 <div class="sheet" id="sheet-tips" hidden role="dialog" aria-modal="true" aria-labelledby="tips-title">
   <div class="sheet-head"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.4-3 8.2-7 9.5-4-1.3-7-5.1-7-9.5V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><h2 id="tips-title"></h2></div>
-  <div class="rec-line" id="tips-rec" hidden><svg class="ico mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>This trip is recorded for your safety.</span></div>
+  <div class="rec-line" id="tips-rec" hidden><svg class="ico mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>This trip may be recorded for your safety.</span></div>
   <ol class="tips" id="tips-list"></ol>
   <div class="alltips" id="tips-cards" hidden></div>
   <button class="btn primary" type="button" id="tips-ok">Got it</button>

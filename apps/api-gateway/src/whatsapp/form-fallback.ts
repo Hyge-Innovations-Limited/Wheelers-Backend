@@ -118,6 +118,17 @@ export async function sendFormLink(deps: LinkDeps, userId: string, phone: string
   });
 }
 
+/** The rider opened a link whose time was up: a fresh one, to their own chat. */
+export async function sendFreshRideLink(deps: LinkDeps, userId: string, phone: string): Promise<boolean> {
+  const url = ridePageUrl(deps as MetaWhatsappRouteDeps, userId);
+  if (!url) return false;
+  return sendInteractive(deps as MetaWhatsappRouteDeps, phone, {
+    type: 'cta_url',
+    body: { text: "Your link had expired. Here's a new one." },
+    action: { name: 'cta_url', parameters: { display_text: 'Open Wheelers', url } },
+  });
+}
+
 /** Due checks: each claimed by ZREM (one process sends), then the link when the form is still unopened. */
 export async function sweepFormChecks(
   redis: RedisClient,

@@ -81,5 +81,5 @@ function gcd(a: number, b: number): number {
   return b === 0 ? a : gcd(b, a % b);
 }
 
-/** The rider's line once the driver's phone is recording the trip. */
-export const TRIP_RECORDED_LINE = 'This trip is recorded for your safety.';
+/** The rider's line when a trip starts (Timi, 30 Nov 2026: may be; inside Trip started, never a message of its own). */
+export const TRIP_RECORDED_LINE = 'This trip may be recorded for your safety.';

@@ -1,8 +1,11 @@
+import { cashAllowedFor } from '../rides/cash-no-show';
+import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
+import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { driverBidClient, driverClient, prisma, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
-import { cashRidesEnabled, depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
+import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
 import type { PaymentsClient } from '@wheleers/payments';
 import { driverPhotoFields, type DriverPhotoResolver } from '../drivers/driver-photo';
 import { driverChecksField } from '../drivers/driver-checks';
@@ -20,7 +23,7 @@ import type { GatewayPublisher } from '../websocket/publisher';
 import { provisionDepositAccount } from '../onboarding/user-onboarding';
 import { logActivity } from '../analytics/log-activity';
 import { estimateEtaSeconds, haversineKm } from '../utils/geo';
-import { clearActiveRideIfMatches, clearBookingStage, clearPendingRoute, clearPendingAccept, getPendingAccept, markCancelledOnPage, unmarkCancelledOnPage, wasCancelledOnPage, getAcceptedBid, getActiveRide, getBids, getGroupSeat, getPendingRoute, getRideMeta, getRideState, markRidePageSeen, getLastRoute, getSearchTimedOut, setBookingStage, storePendingRoute, whatsappWindowEnd, MAX_CHAT_STOPS, getPageNotice, clearPageNotice, getTripLine, storeTripLine } from '../whatsapp-flows/bid-state';
+import { clearActiveRideIfMatches, clearBookingStage, clearPendingRoute, clearPendingAccept, getPendingAccept, getPendingLocation, markCancelledOnPage, unmarkCancelledOnPage, wasCancelledOnPage, getAcceptedBid, getActiveRide, getBids, getGroupSeat, getPendingRoute, getRideMeta, getRideState, markRidePageSeen, getLastRoute, getSearchTimedOut, setBookingStage, storePendingRoute, whatsappWindowEnd, MAX_CHAT_STOPS, getPageNotice, clearPageNotice, getTripLine, storeTripLine } from '../whatsapp-flows/bid-state';
 import { getSearchStatus } from '../rides/search-status';
 import { loadSearchSituation } from '../rides/search-situation';
 import { isSearchEnded, releaseBookingLock, takeBookingLock } from '../rides/booking-lock';
@@ -101,6 +104,7 @@ import { firstNameOf } from '../rides/group-people';
  *   POST /ride-page/events        { sessionId, events: [{ seq, event, phase?, rideId?, at, props? }] }
  *                                               what the rider did on the page, step by step, for analytics
  *                                               (RidePageEvent; the ride_page_sessions view)
+ *   POST /ride-page/fresh-link    an expired link: its owner's own WhatsApp gets a fresh button { sent }
  *   GET  /ride-page/topup?amount=            what to send for ₦amount to land
  *   POST /ride-page/keep-looking  { key? }      backed out of adding money for that offer's driver: let go of them
  *
@@ -138,6 +142,10 @@ export interface RidePageRouteDeps {
   stellar?: (XlmPayer & {
     walletSummary(userId: string): Promise<{ balanceXlm: number; spendableXlm: number; rate: { ngnPerXlm: number; at: string } | null } | null>;
   }) | null;
+  /** A driver's app hears something (a search the rider closed). Absent in tests. */
+  tellDriver?: (userId: string, type: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** An expired link: a fresh button to its owner's own WhatsApp (never to whoever holds the link). Absent: only Back to WhatsApp. */
+  sendFreshLink?: (userId: string) => Promise<boolean>;
   /** The group ride selfie (http/group-ride.route.ts takeGroupSelfie). Absent: the page cannot take one. */
   groupSelfie?: (userId: string, imageBase64: string | null, mimeType: string | null) => Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }>;
 }
@@ -471,7 +479,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         // Paying with XLM, when the rider has a Stellar account and there is a price.
         xlm: await xlmFor(deps, userId),
         // Paying the driver in cash (Timi, 18 Nov 2026): the pay sheet offers it while this is true.
-        cash: cashRidesEnabled(),
+        cash: await cashAllowedFor(userId),
         minOfferNgn: validateRiderOffer(0, meta.suggestedFareNgn).minOfferNgn,
         // All the page says about offers: how many are waiting in the chat, and the way back to it.
         offerCount: bids.length,
@@ -541,12 +549,29 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
     // Home's "Later" (a ride for later), and how many stops Plan your trip takes.
     canSchedule: Boolean(deps.scheduling && deps.routePlanner),
     maxStops: MAX_CHAT_STOPS,
+    // A driver can still take their last search (rides/late-bids.ts): its offers, until taken, closed or searched again.
+    ...(await lateField(deps, userId)),
+    // A pin shared in the chat and nowhere to go yet: Plan your trip starts from it.
+    ...(await pinnedPickup(deps, userId)),
     // The latest pickup time Later may offer: the end of the rider's 24 h WhatsApp window
     // (its start message must reach them); null: the usual 7 days (the start template is set).
     scheduleUntil: await scheduleUntilFor(deps, userId),
     // One line the chat could not say (a ride for later that could not start): shown until seen (POST /ride-page/notice/seen).
     notice: await getPageNotice(deps.redisClient, userId).catch(() => null),
   };
+}
+
+async function lateField(deps: RidePageRouteDeps, userId: string): Promise<{ late?: unknown }> {
+  const late = await lateViewFor(userId).catch(() => null);
+  if (!late) return {};
+  await lateSeen(deps.redisClient, late.rideId);
+  return { late: { ...late, offers: await Promise.all(late.offers.map(async (o) => ({ ...o, ...(await driverPhotoFields(deps.driverPhoto, o.driverId, { riderId: userId })), ...(await driverChecksField(o.driverId)) }))) } };
+}
+
+/** The location pin waiting in the chat for a destination, as Plan your trip's From. */
+async function pinnedPickup(deps: RidePageRouteDeps, userId: string): Promise<{ pinned?: { lat: number; lng: number; address: string } }> {
+  const pin = await getPendingLocation(deps.redisClient, userId).catch(() => null);
+  return pin ? { pinned: { lat: pin.lat, lng: pin.lng, address: pin.address } } : {};
 }
 
 /** A search's places from its saved trip; null when it was saved without them. */
@@ -1701,6 +1726,60 @@ async function handleNoticeSeen(req: IncomingMessage, res: ServerResponse, deps:
   sendJson(res, 200, await buildRidePageState(deps, userId));
 }
 
+/* ── POST /ride-page/fresh-link ───────────────────────────────────────── */
+
+const FRESH_LINK_WITHIN_SECONDS = 30 * 24 * 60 * 60;
+const FRESH_LINK_EVERY_SECONDS = 10 * 60;
+const FRESH_LINKS_A_DAY = 5;
+
+/**
+ * This link's time is up (Timi, 30 Nov 2026): a fresh button goes to the WhatsApp of the rider it was made for, so a
+ * forwarded or old link lets nobody in. Once in ten minutes, five a day; a link older than 30 days, or never ours: nothing.
+ */
+async function handleFreshLink(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
+  const token = extractBearerToken(req.headers.authorization);
+  let userId: string | null = null;
+  try {
+    const session = token ? verifyWalletPageToken(token, deps.jwtSecret, FRESH_LINK_WITHIN_SECONDS) : null;
+    userId = session?.scope === 'ride' ? session.userId : null;
+  } catch {
+    userId = null;
+  }
+  if (!userId || !deps.sendFreshLink) return sendJson(res, 200, { sent: false });
+  const recent = `ride-page:fresh-link:${userId}`;
+  if (!(await deps.redisClient.setIfNotExists(recent, '1', FRESH_LINK_EVERY_SECONDS).catch(() => false))) return sendJson(res, 200, { sent: true });
+  const day = `ride-page:fresh-links:${userId}:${new Date().toISOString().slice(0, 10)}`;
+  const used = Number(await deps.redisClient.get(day).catch(() => null)) || 0;
+  if (used >= FRESH_LINKS_A_DAY) return sendJson(res, 200, { sent: false });
+  await deps.redisClient.set(day, String(used + 1), 2 * 24 * 60 * 60).catch(() => undefined);
+  const sent = await deps.sendFreshLink(userId).catch(() => false);
+  // Not sent (no WhatsApp, or their 24 h are up): the next open may try again.
+  if (!sent) await deps.redisClient.del(recent).catch(() => undefined);
+  sendJson(res, 200, { sent });
+}
+
+/* ── POST /ride-page/late/reopen, /late/close ─────────────────────────── */
+
+async function handleLateReopen(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
+  const userId = authenticate(req, deps);
+  await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
+  const body = await readJsonBody(req).catch(() => null);
+  const rideId = isRecord(body) && typeof body.rideId === 'string' ? body.rideId : '';
+  const result = rideId ? await reopenLate(deps, userId, rideId, 'page') : { ok: false as const, code: 'GONE' as const };
+  if (!result.ok) throw new PageError(LATE_REFUSALS[result.code], 409, result.code);
+  logActivity({ userId, eventType: 'late_offer_opened', source: 'ride_page', rideId });
+  sendJson(res, 200, await buildRidePageState(deps, userId));
+}
+
+async function handleLateClose(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
+  const userId = authenticate(req, deps);
+  await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
+  const body = await readJsonBody(req).catch(() => null);
+  const rideId = isRecord(body) && typeof body.rideId === 'string' ? body.rideId : '';
+  if (rideId) await closeLate(deps, userId, rideId);
+  sendJson(res, 200, await buildRidePageState(deps, userId));
+}
+
 /* ── POST /ride-page/edit-trip ────────────────────────────────────────── */
 
 /**
@@ -1898,6 +1977,9 @@ const ROUTES: Record<string, { method: 'GET' | 'POST'; run: Handler }> = {
   '/ride-page/trip-route': { method: 'POST', run: handleTripRoute },
   '/ride-page/trip-route/cancel': { method: 'POST', run: handleTripRouteCancel },
   '/ride-page/trip-route/quote': { method: 'POST', run: handleTripRouteQuote },
+  '/ride-page/late/reopen': { method: 'POST', run: handleLateReopen },
+  '/ride-page/late/close': { method: 'POST', run: handleLateClose },
+  '/ride-page/fresh-link': { method: 'POST', run: handleFreshLink },
   '/ride-page/notice/seen': { method: 'POST', run: handleNoticeSeen },
   '/ride-page/sos': { method: 'POST', run: handleSos },
   '/ride-page/sos/cancel': { method: 'POST', run: handleSosCancel },

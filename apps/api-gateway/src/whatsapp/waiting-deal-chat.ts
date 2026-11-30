@@ -10,7 +10,10 @@ import { signFlowToken } from '../whatsapp-flows/encryption';
  *   free minutes over   "Your driver has waited 5 min."   [Keep driver waiting] [Cancel ride]
  *   Keep driver waiting  a list: ₦40/min … ₦100/min
  *   the driver counters  "Your driver asks ₦80/min."      [Accept ₦80/min] [Other price] [Cancel ride]
- *   agreed               "Agreed: ₦60/min. Waiting time counts from now."
+ *   agreed               "Agreed: ₦60/min. Waiting time counts from now."   [See waiting time], the meter on the ride page
+ *
+ * The question and the counter open the ride page too (Timi, 30 Nov 2026: the webview, not a form): its sheet asks the
+ * same and its meter runs. The form and the buttons below are for when there is no page or Meta refuses the link.
  *
  * Cancel ride is the usual cancel (its reasons), free.
  *
@@ -25,7 +28,7 @@ export const WAIT_CANCEL_ID = 'wait_cancel';
 const RATE_ID = /^wait_rate:(\d+)$/;
 const OK_ID = /^wait_ok:(\d+)$/;
 
-type Meta = { metaAccessToken?: string; metaPhoneNumberId?: string };
+type Meta = { metaAccessToken?: string; metaPhoneNumberId?: string; /** The rider's own link to the ride page. */ ridePageUrl?: (riderId: string) => string | null };
 /** What a form message needs too: the secret that signs its token. */
 type FormMeta = Meta & { flowTokenSecret?: string };
 
@@ -138,7 +141,8 @@ export async function handleWaitingDealTap(
     }
     const waiting = await actOnWaiting(ride.id, userId, { action: ok ? 'accept' : 'offer', ngn });
     const agreed = waiting?.deal.rateNgn;
-    await sendWaitingText(meta, phone, typeof agreed === 'number' ? agreedLine(agreed) : sentLine(ngn));
+    if (typeof agreed === 'number') await sendWaitingAgreed(meta, phone, userId, agreed);
+    else await sendWaitingText(meta, phone, sentLine(ngn));
   } catch (error) {
     if (error instanceof WaitingDealError) {
       await sendWaitingText(meta, phone, error.message);
@@ -183,14 +187,34 @@ async function sendForm(meta: FormMeta, to: string, riderId: string, text: strin
   return post(meta, to, { type: 'interactive', interactive: waitingFormMessage(text, cta, riderId, flowId, meta.flowTokenSecret) });
 }
 
-/** The free minutes are over: the form ("Choose"), or the buttons. */
+/** A message whose button opens the ride page on this trip (its waiting meter and sheet); false: not sent. */
+async function sendPage(meta: Meta, to: string, riderId: string, text: string, button: string): Promise<boolean> {
+  const url = meta.ridePageUrl?.(riderId) ?? null;
+  if (!url) return false;
+  return sendPageButton(meta, to, text, button, url);
+}
+
+/** One message with a button to a page. False: not sent. */
+export async function sendPageButton(meta: Meta, to: string, text: string, button: string, url: string): Promise<boolean> {
+  return post(meta, to, { type: 'interactive', interactive: { type: 'cta_url', body: { text }, action: { name: 'cta_url', parameters: { display_text: button, url } } } });
+}
+
+/** A price is agreed: what it is, and the way to watch it run. */
+export async function sendWaitingAgreed(meta: Meta, to: string, riderId: string, ngn: number): Promise<void> {
+  if (await sendPage(meta, to, riderId, `*Agreed: ${naira(ngn)}/min*\nWaiting time counts from now.`, 'See waiting time')) return;
+  await sendWaitingText(meta, to, agreedLine(ngn));
+}
+
+/** The free minutes are over: the ride page ("Choose"), else the form, else the buttons. */
 export async function sendWaitingAsk(meta: FormMeta, to: string, riderId: string, freeMinutes: number): Promise<void> {
+  if (await sendPage(meta, to, riderId, askFormText(freeMinutes), 'Choose')) return;
   if (await sendForm(meta, to, riderId, askFormText(freeMinutes), 'Choose')) return;
   await sendWaitingInteractive(meta, to, waitingAskMessage(freeMinutes));
 }
 
-/** The driver asked another price: the form ("Answer"), or the buttons. */
+/** The driver asked another price: the ride page ("Answer"), else the form, else the buttons. */
 export async function sendDriverCounter(meta: FormMeta, to: string, riderId: string, ngn: number): Promise<void> {
+  if (await sendPage(meta, to, riderId, counterFormText(ngn), 'Answer')) return;
   if (await sendForm(meta, to, riderId, counterFormText(ngn), 'Answer')) return;
   await sendWaitingInteractive(meta, to, driverCounterMessage(ngn));
 }

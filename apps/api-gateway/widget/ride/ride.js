@@ -106,6 +106,10 @@
     return;
   }
 
+  // Where the chat's button asked the page to open (read before the address is wiped), once: the trip's edit boxes, or
+  // Plan your trip. Anything else the state says instead (a search, a ride) wins.
+  var goStep = (/(?:^#|&)go=(plan|edit|pickup|destination)(?:&|$)/.exec(window.location.hash) || [])[1] || null;
+
   if (!W.takeToken('wheelers.ride.page.token')) { W.fatal('This link is not valid.'); return; }
 
   /** The link itself is no good here (expired, or made for another page): nothing more to ask. */
@@ -140,6 +144,10 @@
     W.show(back, Boolean(url));
     if (url) back.setAttribute('href', url);
     track('link_expired_shown');
+    // A fresh button to the rider's own WhatsApp (the server's limits apply); said only when it went.
+    api('POST', '/ride-page/fresh-link').then(function (answer) {
+      if (answer && answer.sent === true && W.$('expired-sent')) W.show(W.$('expired-sent'), true);
+    }).catch(function () { /* Back to WhatsApp is still there */ });
   }
 
   /* ── storage: never trusted, never in the way ─────────────────────────── */
@@ -926,6 +934,7 @@
     W.show(back, Boolean(s.chatUrl));
     if (s.chatUrl) back.setAttribute('href', s.chatUrl);
 
+    drawLate(s);
     drawNotice(s);
     W.show(W.$('loc-off'), loc.state === 'denied');
     W.show(W.$('not-area'), loc.state !== 'denied' && loc.inArea === false);
@@ -956,6 +965,57 @@
     }
     layoutSheet();
   }
+
+  /**
+   * A driver can take their last search (state.late; rides/late-bids.ts): See offer runs the same search
+   * again with that offer in it; I don't need a ride closes it for every driver.
+   */
+  function lateOf(s) {
+    var late = s && s.late;
+    return late && late.rideId && Array.isArray(late.offers) && late.offers.length ? late : null;
+  }
+  var lateSeenId = null;
+  function drawLate(s) {
+    var late = lateOf(s);
+    W.show(W.$('home-late'), Boolean(late));
+    if (!late) return;
+    var first = late.offers[0];
+    var more = late.offers.length - 1;
+    var name = first.driverName || 'Driver';
+    if (lateSeenId !== late.rideId) { lateSeenId = late.rideId; W.show(W.$('late-err'), false); track('late_offer_shown', { offers: late.offers.length }); }
+    var at = new Date(late.searchedAt);
+    W.$('late-route').textContent = [
+      shortPlace(late.pickupAddress) + ' to ' + shortPlace(late.destAddress),
+      isFinite(at.getTime()) ? 'you searched ' + (dayOffset(at, new Date()) === 0 ? 'at ' + timeWords(at) : dayWords(at, new Date()) + ', ' + timeWords(at)) : ''
+    ].filter(Boolean).join(' · ');
+    setAvatar(W.$('late-face'), initials(name), first.driverPhotoUrl, first.driverPhotoKey, name);
+    W.$('late-name').textContent = [firstName(name), Number(first.driverRating) > 0 ? Number(first.driverRating).toFixed(1) : ''].filter(Boolean).join(' · ');
+    W.$('late-line').textContent = [first.vehicle || '', first.etaMin ? minutes(first.etaMin) + ' away' : '', more > 0 ? more + ' more' : ''].filter(Boolean).join(' · ');
+    W.$('late-price').textContent = W.naira(first.priceNgn);
+    W.$('late-see').textContent = more > 0 ? 'See offers' : 'See offer';
+  }
+  function answerLate(kind) {
+    var late = lateOf(state);
+    if (!late || busy) return;
+    busy = true;
+    W.show(W.$('late-err'), false);
+    var button = W.$(kind === 'reopen' ? 'late-see' : 'late-close');
+    button.classList.add('busy');
+    track(kind === 'reopen' ? 'late_offer_opened' : 'late_offer_closed');
+    api('POST', '/ride-page/late/' + kind, { rideId: late.rideId }).then(function (next) {
+      if (kind === 'reopen') seenOffers = null;
+      apply(next);
+    }).catch(function (error) {
+      if (linkDead(error)) return dead(error);
+      // Taken, or the driver has left: said, and what is true now shows (the card may go).
+      if (error.status === 409) { say(error.message, 'bad'); refresh(); return; }
+      W.$('late-err').textContent = error.message;
+      W.show(W.$('late-err'), true);
+      layoutSheet();
+    }).then(function () { busy = false; button.classList.remove('busy'); });
+  }
+  W.$('late-see').addEventListener('click', function () { answerLate('reopen'); });
+  W.$('late-close').addEventListener('click', function () { answerLate('close'); });
 
   /**
    * A note from the server for Home (state.notice: { id, text }, e.g. a ride for later that could not
@@ -1155,6 +1215,9 @@
     } else {
       plan.destination = options.destination || null;
       plan.stops = [];
+      // A pin shared in the chat is the pickup they meant; else where the phone is.
+      var pinned = state && state.phase === 'idle' ? state.pinned : null;
+      if (pinned && validPoint(pinned) && pinned.address && (!plan.pickup || plan.autoPickup)) { plan.pickup = placeOf(pinned); plan.autoPickup = false; }
       if (!plan.pickup && loc.place) { plan.pickup = loc.place; plan.autoPickup = true; }
     }
     plan.query = '';
@@ -4700,6 +4763,8 @@
       // A screen over Home: Plan your trip, Later, saved places.
       if (topScreen()) return topScreen();
       var last = lastSearchOf(s);
+      // A driver can take it after all: Home has the card.
+      if (lateOf(s)) return 'idle';
       if (last && noDriverClosed !== noDriverSig(last)) return 'nodriver';
       return 'idle';
     }
@@ -4786,7 +4851,20 @@
     // Back from a search to change the trip: the box holds the price they had out (raised or not).
     if (before === 'offers' && next.phase === 'price' && next.lastOfferNgn) W.$('price-input').value = Number(next.lastOfferNgn).toLocaleString('en-NG');
     render();
+    takeGoStep();
     maybeAskNin();
+  }
+
+  /** The step the chat's button asked for, once, when the state allows it. */
+  function takeGoStep() {
+    if (!goStep || !state) return;
+    var step = goStep;
+    goStep = null;
+    if (step === 'plan') {
+      if (state.phase === 'idle' && !topScreen()) openPlan({});
+    } else if (state.phase === 'price') {
+      editTrip(step === 'edit' ? null : step);
+    }
   }
 
   /* the NIN popup (Timi, 18 Nov 2026): when the server says it is due, once per visit, on Home or the price step,

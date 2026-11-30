@@ -44,9 +44,9 @@ import { recordInboundWhatsapp } from '../whatsapp/transcript';
 import { getHeaderValue, isValidMetaSignature, replyAndLog, sendMetaFlowMessage, sendMetaReply, sendTypingIndicator, sendWhatsappText } from '../whatsapp/send';
 import { CANCELLATION_REASON_PROMPT, MetaMessageInfo, NONE_OF_THESE, extractMetaFailures, extractMetaMessages, extractMetaStatuses, isAffirmativeReply, isBookingOpener, isCancelCommand, isWholeNewTrip, isGroupCancelCommand, isGroupStatusCommand, isWithdrawalStage, isWithdrawalStatusCommand, parseCancellationReason, stripDirectionPrefix } from '../whatsapp/parse';
 import { askIfFarPlaceIsMeant, bookingIntentGroq, sendPlaceChoices, takePickedPlace } from '../whatsapp/places';
-import { BOOKING_START_PROMPT, ROUTE_PLAN_FAILED_REPLY, TIMED_OUT_REPLY, buildGroupSuggestionLine, forgetBookingInProgress, handleTripTap, planRouteSafe, replanPendingRoute, samePlacePair, sendQuoteWithPriceButton, startBookingOver } from '../whatsapp/trip';
+import { BOOKING_START_PROMPT, ROUTE_PLAN_FAILED_REPLY, TIMED_OUT_REPLY, buildGroupSuggestionLine, forgetBookingInProgress, handleTripTap, planRouteSafe, replanPendingRoute, ridePageUrl, samePlacePair, sendQuoteWithPriceButton, startBookingOver } from '../whatsapp/trip';
 import { CHAT_REPLY_ID, SOS_CANCEL_REPLY_ID, SOS_REPLY_ID, TRACK_REPLY_ID, handleRideCardTap } from '../whatsapp/ride-card';
-import { handleQuickAction, sendQuickActions } from '../whatsapp/menu';
+import { sendPageAfterReply, handleQuickAction, sendQuickActions } from '../whatsapp/menu';
 import { sendWalletPageButton } from '../whatsapp/wallet';
 import { requirePrivacyConsent } from '../whatsapp/consent';
 import { cancelGroupRide, convertGroupToNormalRide, handleGroupSelfie, handleGroupStageText, sendGroupStatus, startGroupRideFlow } from '../whatsapp/group';
@@ -216,7 +216,11 @@ export async function handleIncomingMetaMessage(
 
     // ── A form completed. Nothing goes out: a form only completes when it has already put a
     // message with a fresh button in the chat, and every other ending keeps the old button alive.
-    if (msgInfo.flowCompleted) return;
+    // (Except one completed to open a rider's 24 h window again: the button it was for goes out now.)
+    if (msgInfo.flowCompleted) {
+      if (msgInfo.flowCompleted.flow === 'open_page') await sendPageAfterReply(deps, user.id, phone);
+      return;
+    }
 
     // ── "OK" on a ride for later's start template: it opened their window (above); nothing to answer.
     // What waited for them is said by the page catch-up now the chat can reach them.
@@ -241,7 +245,7 @@ export async function handleIncomingMetaMessage(
 
     // ── The waiting price: keep the driver waiting, a price, the driver's counter, or cancel ──
     if (isWaitingDealReply(msgInfo.replyId)) {
-      await handleWaitingDealTap(deps, user.id, phone, msgInfo.replyId!, () =>
+      await handleWaitingDealTap({ ...deps, ridePageUrl: (riderId: string) => ridePageUrl(deps, riderId) }, user.id, phone, msgInfo.replyId!, () =>
         handleIncomingMetaMessage(deps, { ...msgInfo, messageId: '', replyId: undefined, messageBody: 'cancel ride' }));
       return;
     }
