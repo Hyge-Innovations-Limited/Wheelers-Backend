@@ -1,0 +1,78 @@
+import { createHash } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../prisma';
+
+/** Fares in the trip escrow contract (Stellar Testnet). */
+
+export const ESCROW_OPEN = ['LOCKING', 'LOCKED', 'ARRIVED', 'STARTED', 'FROZEN'] as const;
+export type EscrowTripRow = Prisma.EscrowTripGetPayload<Record<string, never>>;
+
+export const escrowTripKey = (rideId: string, attempt: number) => createHash('sha256').update(`${rideId}:${attempt}`).digest('hex');
+
+const isUnique = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
+
+export const escrowClient = {
+  /** Wheelers' own accounts beside operations: 'escrow-operator', 'escrow-admin', 'escrow-treasury'. */
+  async ownAccount(role: string, derive: (index: number) => string) {
+    for (let i = 0; i < 5; i += 1) {
+      const known = await prisma.stellarAccount.findFirst({ where: { role } });
+      if (known) return known;
+      const top = await prisma.stellarAccount.aggregate({ _max: { derivationIndex: true } });
+      const index = (top._max.derivationIndex ?? 0) + 1;
+      try {
+        return await prisma.stellarAccount.create({ data: { userId: null, role, derivationIndex: index, publicKey: derive(index) } });
+      } catch (error) {
+        if (!isUnique(error)) throw error;
+      }
+    }
+    throw new Error(`No index for the ${role} account`);
+  },
+
+  openForRide: (rideId: string) => prisma.escrowTrip.findFirst({ where: { rideId, status: { in: [...ESCROW_OPEN] } } }),
+  latestForRide: (rideId: string) => prisma.escrowTrip.findFirst({ where: { rideId, status: { not: 'FAILED' } }, orderBy: { attempt: 'desc' } }),
+  anyForRide: async (rideId: string) => (await prisma.escrowTrip.count({ where: { rideId, status: { not: 'FAILED' } } })) > 0,
+  find: (id: string) => prisma.escrowTrip.findUnique({ where: { id } }),
+
+  /** A fare about to be locked; null when the ride has one open already (another accept got there first). */
+  async begin(input: Omit<Prisma.EscrowTripUncheckedCreateInput, 'tripKey' | 'attempt'>): Promise<EscrowTripRow | null> {
+    for (let i = 0; i < 5; i += 1) {
+      if (await this.openForRide(input.rideId)) return null;
+      const attempt = (await prisma.escrowTrip.count({ where: { rideId: input.rideId } })) + 1;
+      try {
+        return await prisma.escrowTrip.create({ data: { ...input, attempt, tripKey: escrowTripKey(input.rideId, attempt) } });
+      } catch (error) {
+        if (!isUnique(error)) throw error;
+      }
+    }
+    return null;
+  },
+
+  due: (now: Date, take = 25) =>
+    prisma.escrowTrip.findMany({ where: { status: { in: [...ESCROW_OPEN] }, OR: [{ nextTryAt: null }, { nextTryAt: { lte: now } }] }, orderBy: { updatedAt: 'asc' }, take }),
+
+  update: (id: string, data: Prisma.EscrowTripUncheckedUpdateInput) => prisma.escrowTrip.update({ where: { id }, data }),
+
+  /** Only while it still stands as it was read (another process may have moved it). */
+  updateIf: async (id: string, where: Prisma.EscrowTripWhereInput, data: Prisma.EscrowTripUncheckedUpdateManyInput) =>
+    (await prisma.escrowTrip.updateMany({ where: { id, ...where }, data })).count === 1,
+
+  payoutByKey: (tripKey: string, data: { toRiderUnits: bigint; toDriverUnits: bigint; toTreasuryUnits: bigint; cancelledBy?: string }) =>
+    prisma.escrowTrip.updateMany({ where: { tripKey }, data }),
+
+  addTx: (input: { escrowTripId: string; call: string; hash: string; ledger: number | null; feeStroops: bigint | null }) =>
+    prisma.escrowTx.upsert({ where: { hash: input.hash }, create: input, update: {} }),
+
+  addEvents: async (events: Prisma.EscrowEventCreateManyInput[]) =>
+    events.length ? (await prisma.escrowEvent.createMany({ data: events, skipDuplicates: true })).count : 0,
+  lastEventId: async (contractId: string) => (await prisma.escrowEvent.findFirst({ where: { contractId }, orderBy: { id: 'desc' }, select: { id: true } }))?.id ?? null,
+
+  list: (take: number, status: string | null) =>
+    prisma.escrowTrip.findMany({ where: status ? { status } : {}, orderBy: { createdAt: 'desc' }, take, include: { txs: { orderBy: { createdAt: 'asc' } } } }),
+  eventsFor: (tripKeys: string[]) => prisma.escrowEvent.findMany({ where: { tripKey: { in: tripKeys } }, orderBy: { id: 'asc' } }),
+  counts: async () => Object.fromEntries((await prisma.escrowTrip.groupBy({ by: ['status'], _count: true })).map((r) => [r.status, r._count])) as Record<string, number>,
+  /** What the contract should be holding for us, in units. */
+  async held(contractId: string): Promise<bigint> {
+    const sum = await prisma.escrowTrip.aggregate({ where: { contractId, status: { in: ['LOCKED', 'ARRIVED', 'STARTED', 'FROZEN'] } }, _sum: { amountUnits: true } });
+    return sum._sum.amountUnits ?? 0n;
+  },
+};

@@ -282,7 +282,8 @@ export interface ConfirmedRide {
   destAddress: string;
   stopAddresses: string[];
   /** Paid from the rider's XLM balance: the fare in XLM and the rate it was accepted at. */
-  paidWithXlm?: { amountXlm: string; ngnPerXlm: number };
+  /** `unit`: what the amount is in, when it is not XLM (a tester's fare in the trip escrow: USDC). */
+  paidWithXlm?: { amountXlm: string; ngnPerXlm: number; unit?: string };
   /** The rider pays the driver in cash at the end (nothing held). */
   paidInCash?: true;
 }
@@ -311,7 +312,14 @@ export type ConfirmResult =
   | { ok: false; code: 'XLM_UNAVAILABLE' }
   /** Cash is switched off (CASH_RIDES_ENABLED=false): pay from the wallet instead. */
   | { ok: false; code: 'CASH_UNAVAILABLE' }
-  | { ok: false; code: 'XLM_SHORT'; fareNgn: number; amountXlm: string; spendableXlm: number };
+  | { ok: false; code: 'XLM_SHORT'; fareNgn: number; amountXlm: string; spendableXlm: number; unit?: string };
+
+/** The part of the trip escrow (Stellar Testnet, listed testers only) accepting with it needs. */
+export interface EscrowPayer {
+  isTester(userId: string): Promise<boolean>;
+  lockFor(input: { rideId: string; riderId: string; driverId: string; driverUserId: string; fareNgn: number }): Promise<
+    { ok: true; amountUsdc: string; ngnPerUsdc: number } | { ok: false; code: 'UNAVAILABLE' | 'SHORT' | 'BUSY' | 'PENDING'; amountUsdc?: string; haveUsdc?: string }>;
+}
 
 /**
  * Accept one driver's offer: hold the fare, then tell everyone.
@@ -345,6 +353,8 @@ export async function confirmRideWithOffer(
 export interface ConfirmOptions {
   method?: PayMethod;
   xlm?: XlmPayer | null;
+  /** The trip escrow: a listed tester paying on Stellar locks test USDC in it instead. Absent or not listed: as always. */
+  escrow?: EscrowPayer | null;
   /**
    * Auto-accept, not a person: nobody tapped Accept, so the driver is not
    * pinged "A rider wants to book you", their card never says "Rider is
@@ -391,7 +401,9 @@ async function confirmOnce(
   // fit the rider's spendable XLM. No naira is touched. Checked first, like the
   // wallet: a rider who cannot pay hears that, not "driver unavailable".
   let xlmQuote: Awaited<ReturnType<XlmPayer['quoteRidePayment']>> = null;
-  if (payWithXlm) {
+  const inEscrow = payWithXlm && !options.auto && options.escrow ? await options.escrow.isTester(riderId).catch(() => false) : false;
+  let locked: { amountUsdc: string; ngnPerUsdc: number } | null = null;
+  if (payWithXlm && !inEscrow) {
     xlmQuote = options.xlm ? await options.xlm.quoteRidePayment(riderId, fareNgn).catch(() => null) : null;
     if (!xlmQuote) return { ok: false, code: 'XLM_UNAVAILABLE' };
     if (!xlmQuote.enough) return { ok: false, code: 'XLM_SHORT', fareNgn, amountXlm: xlmQuote.amountXlm, spendableXlm: xlmQuote.spendableXlm };
@@ -463,6 +475,19 @@ async function confirmOnce(
     if (leftover?.status === 'ACTIVE') await walletClient.cancelRideHold(rideId, bid.driverUserId).catch(() => undefined);
   }
 
+  // A tester's fare goes into the escrow contract first: nothing is booked on a fare that is not locked.
+  if (inEscrow) {
+    const lock = await options.escrow!.lockFor({ rideId, riderId, driverId: bid.driverId, driverUserId: bid.driverUserId, fareNgn })
+      .catch((error) => { console.error('[ride-service] escrow lock failed', { rideId, error: error instanceof Error ? error.message : String(error) }); return { ok: false as const, code: 'PENDING' as const }; });
+    if (!lock.ok) {
+      await deps.redisClient.del(driverClaimKey).catch(() => undefined);
+      if (lock.code === 'SHORT') return { ok: false, code: 'XLM_SHORT', fareNgn, amountXlm: lock.amountUsdc!, spendableXlm: Number(lock.haveUsdc), unit: 'USDC' };
+      if (lock.code === 'UNAVAILABLE') return { ok: false, code: 'XLM_UNAVAILABLE' };
+      return { ok: false, code: lock.code === 'BUSY' ? 'ALREADY_CONFIRMING' : 'CONFIRM_FAILED' };
+    }
+    locked = lock;
+  }
+
   if (wallet) try {
     const hold = await walletClient.createRideHold({
       rideId,
@@ -493,7 +518,9 @@ async function confirmOnce(
   await notePublishing(deps.redisClient, rideId, bid.driverUserId);
   try {
     // How this ride is paid, on the ride itself: settlement and receipts read it.
-    await rideClient.setPayment(rideId, payWithXlm && xlmQuote
+    await rideClient.setPayment(rideId, locked
+      ? { method: 'XLM' }
+      : payWithXlm && xlmQuote
       ? { method: 'XLM', xlmRateNgn: xlmQuote.rate.ngnPerXlm, fareXlm: xlmQuote.amountXlm }
       : { method: payWithCash ? 'CASH' : 'WALLET' });
     await deps.publisher.publishRideEvent(RideOfferAcceptedEvent.parse({
@@ -536,6 +563,7 @@ async function confirmOnce(
     pickupAddress: meta.pickupAddress,
     destAddress: meta.destinationAddress,
     stopAddresses: (meta.stops ?? []).map((stop) => stop.address),
+    ...(locked ? { paidWithXlm: { amountXlm: locked.amountUsdc, ngnPerXlm: locked.ngnPerUsdc, unit: 'USDC' } } : {}),
     ...(payWithXlm && xlmQuote ? { paidWithXlm: { amountXlm: xlmQuote.amountXlm, ngnPerXlm: xlmQuote.rate.ngnPerXlm } } : {}),
     ...(payWithCash ? { paidInCash: true as const } : {}),
   };

@@ -2366,3 +2366,83 @@ model BlogImage {
   byName    String
   createdAt DateTime @default(now())
 }
+
+/// A ride's fare in the trip escrow contract on Stellar TESTNET (contracts/trip-escrow): test USDC, testers only. The
+/// contract is the truth; this follows it. Amounts are in the token's units (7 decimals). A driver who backs out and the
+/// next one are two of these (attempt). At most one is open per ride (a partial unique index).
+model EscrowTrip {
+  id              String     @id @default(uuid())
+  /// The trip's key in the contract, hex: sha256("rideId:attempt").
+  tripKey         String     @unique
+  rideId          String
+  attempt         Int
+  riderId         String
+  driverId        String
+  driverUserId    String
+  riderKey        String
+  driverKey       String
+  contractId      String
+  amountUnits     BigInt
+  commissionUnits BigInt
+  fareNgn         Decimal    @db.Decimal(18, 2)
+  ngnPerUsdc      Decimal    @db.Decimal(18, 4)
+  /// LOCKING, LOCKED, ARRIVED, STARTED, RELEASED, CANCELLED, FROZEN, RESOLVED; FAILED: never locked, nothing moved.
+  status          String     @default("LOCKING")
+  /// The ride was seen booked with this driver.
+  bookedAt        DateTime?
+  lockedAt        DateTime?
+  expiresAt       DateTime?
+  endedAt         DateTime?
+  cancelledBy     String?
+  toRiderUnits    BigInt?
+  toDriverUnits   BigInt?
+  toTreasuryUnits BigInt?
+  /// A frozen trip, as an owner decided: REFUND_RIDER or PAY_DRIVER.
+  resolveOutcome  String?
+  resolvedBy      String?
+  resolveReason   String?
+  /// The call on its way, its hash saved before it is sent.
+  pendingCall     String?
+  pendingHash     String?
+  pendingAt       DateTime?
+  attempts        Int        @default(0)
+  nextTryAt       DateTime?
+  lastError       String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  txs             EscrowTx[]
+
+  @@unique([rideId, attempt])
+  @@index([status, nextTryAt])
+  @@index([createdAt])
+}
+
+/// A confirmed transaction of an escrowed trip, and what it cost.
+model EscrowTx {
+  id           String     @id @default(uuid())
+  escrowTripId String
+  call         String
+  hash         String     @unique
+  ledger       Int?
+  feeStroops   BigInt?
+  createdAt    DateTime   @default(now())
+  trip         EscrowTrip @relation(fields: [escrowTripId], references: [id], onDelete: Cascade)
+
+  @@index([escrowTripId])
+}
+
+/// Every event the contract published (Stellar keeps them about a week).
+model EscrowEvent {
+  /// Stellar's own event ID.
+  id         String   @id
+  contractId String
+  name       String
+  tripKey    String
+  ledger     Int
+  txHash     String
+  data       Json
+  at         DateTime
+
+  @@index([tripKey])
+  @@index([contractId, ledger])
+}

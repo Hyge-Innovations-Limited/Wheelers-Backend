@@ -109,6 +109,8 @@ import { tripCodeStillNeeded } from '../rides/trip-code';
 import { SCHEDULED_START_HELD_REASON, startScheduledWhatsappSearch } from '../rides/scheduled-whatsapp';
 import { ChatUnreachableError } from '../whatsapp/scheduled-template';
 import type { StellarService } from '../stellar/service';
+import { usdcText } from '../stellar/escrow/service';
+import { escrowClient } from '@wheleers/db';
 import { createPageCatchup, deferUntilPageLeft, deliverCatchup, pendingCatchup } from '../whatsapp-flows/page-catchup';
 import type { CatchupItem } from '../whatsapp-flows/page-catchup';
 import type { RidePageChatEvent } from '../http/ride-page.route';
@@ -2009,7 +2011,9 @@ export async function handleRideEvent(
     const settledReferralUsages = await referralClient.settleRideCashback(event.rideId);
     // An XLM ride: the XLM and the rate it was accepted at, for the receipt and the payment on Stellar.
     const xlmRide = event.paymentMethod === 'XLM' ? await rideClient.findById(event.rideId).catch(() => null) : null;
-    const paidXlm = xlmRide?.fareXlm != null ? String(Number(xlmRide.fareXlm)) : null;
+    // A tester's fare in the trip escrow (test USDC): released by its own job, never paid again below.
+    const escrowed = event.paymentMethod === 'XLM' ? await escrowClient.latestForRide(event.rideId).catch(() => null) : null;
+    const paidXlm = escrowed ? `${usdcText(escrowed.amountUnits)} USDC` : xlmRide?.fareXlm != null ? String(Number(xlmRide.fareXlm)) : null;
     // Waiting time written at the start: a line on both receipts, and the driver's earnings when it was paid.
     const waitingRow = await waitingClient.state(event.rideId).catch(() => null);
     const waiting = waitingRow?.waitingFeeNgn != null && Number(waitingRow.waitingFeeNgn) > 0
@@ -2114,7 +2118,7 @@ export async function handleRideEvent(
 
     // On Stellar Testnet, its own ledger: the fare rider → driver, then the commission
     // driver → operations, in XLM at the live rate, memo the trip ID. Not for a group seat.
-    if (deps.stellar && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
+    if (deps.stellar && !escrowed && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
       const fees = calculateRideFees(event.fareNgn, await rideClient.pricingVersionOf(event.rideId));
       const tripId = formatTripId(await rideClient.tripNumberOf(event.rideId).catch(() => null));
       await deps.stellar.settleRide({

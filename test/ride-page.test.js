@@ -396,6 +396,66 @@ async function searchWithOffer(deps, redis, rider, priceNgn) {
   return { rideId: body.rideId, bid };
 }
 
+function fakeEscrow(testers, lock = { ok: true, amountUsdc: '4.14', ngnPerUsdc: 1500 }) {
+  const asked = [];
+  return { asked, isTester: async (id) => testers.includes(id), summary: async (id) => (testers.includes(id) ? { balanceUsdc: 20, ngnPerUsdc: 1500, at: new Date().toISOString() } : null), lockFor: async (input) => { asked.push(input); return typeof lock === 'function' ? lock() : lock; } };
+}
+
+test('a tester of the trip escrow: the fare is locked in USDC before anything is booked; no naira, no XLM', async () => {
+  const { deps, redis, events, chat } = world();
+  deps.stellar = fakeStellar(100);
+  const rider = await makeRider(0);
+  deps.escrow = fakeEscrow([rider]);
+  const { rideId, bid } = await searchWithOffer(deps, redis, rider, 6200);
+  const offers = await call(deps, rider, 'GET', '/ride-page/state');
+  assert.deepEqual([offers.body.xlm.unit, offers.body.xlm.spendableXlm, offers.body.xlm.ngnPerXlm], ['USDC', 20, 1500]);
+  const accepted = await call(deps, rider, 'POST', '/ride-page/accept', { key: bid.bidId, method: 'xlm' });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.deepEqual(deps.escrow.asked, [{ rideId, riderId: rider, driverId: bid.driverId, driverUserId: bid.driverUserId, fareNgn: 6200 }]);
+  assert.equal(events.find((e) => e.eventType === 'RIDE_OFFER_ACCEPTED').paymentMethod, 'XLM');
+  const row = await prisma.ride.findUnique({ where: { id: rideId } });
+  assert.deepEqual([row.paymentMethod, row.fareXlm, row.xlmRateNgn], ['XLM', null, null], 'not an XLM fare');
+  assert.equal(await prisma.rideHold.count({ where: { rideId } }), 0);
+  assert.deepEqual(chat.at(-1).ride.paidWithXlm, { amountXlm: '4.14', ngnPerXlm: 1500, unit: 'USDC' });
+});
+
+test('a tester whose lock did not land, is short, or cannot be had: nothing is booked, and the driver is free again', async () => {
+  for (const [lock, status, code] of [[{ ok: false, code: 'PENDING' }, 503, 'CONFIRM_FAILED'], [{ ok: false, code: 'BUSY' }, 409, 'ALREADY_CONFIRMING'], [{ ok: false, code: 'UNAVAILABLE' }, 409, 'XLM_UNAVAILABLE'], [{ ok: false, code: 'SHORT', amountUsdc: '4.14', haveUsdc: '1.00' }, 402, 'XLM_SHORT'], [() => { throw new Error('rpc down'); }, 503, 'CONFIRM_FAILED']]) {
+    const { deps, redis, events } = world();
+    const rider = await makeRider(0);
+    deps.escrow = fakeEscrow([rider], lock);
+    const { rideId, bid } = await searchWithOffer(deps, redis, rider, 6200);
+    const r = await call(deps, rider, 'POST', '/ride-page/accept', { key: bid.bidId, method: 'xlm' });
+    assert.deepEqual([r.status, r.body.code], [status, code]);
+    if (code === 'XLM_SHORT') assert.match(r.body.error, /4\.14 USDC and you can spend 1 USDC/);
+    assert.equal(events.some((e) => e.eventType === 'RIDE_OFFER_ACCEPTED'), false);
+    assert.equal(await redis.get(`whatsapp:driver:${bid.driverId}:accepting`), null);
+    assert.notEqual((await prisma.ride.findUnique({ where: { id: rideId } })).paymentMethod, 'XLM');
+  }
+});
+
+test('everyone else, with the escrow on: naira, cash and XLM exactly as before; it is never asked to lock', async () => {
+  for (const method of ['ngn', 'cash', 'xlm']) {
+    const { deps, redis } = world();
+    deps.stellar = fakeStellar(100);
+    const rider = await makeRider(10_000);
+    deps.escrow = fakeEscrow([]);
+    const { rideId, bid } = await searchWithOffer(deps, redis, rider, 6200);
+    assert.equal((await call(deps, rider, 'GET', '/ride-page/state')).body.xlm.unit, undefined);
+    const r = await call(deps, rider, 'POST', '/ride-page/accept', { key: bid.bidId, method });
+    assert.equal(r.status, 200, `${method} ${JSON.stringify(r.body)}`);
+    assert.equal(deps.escrow.asked.length, 0);
+    assert.equal((await prisma.ride.findUnique({ where: { id: rideId } })).paymentMethod, { ngn: 'WALLET', cash: 'CASH', xlm: 'XLM' }[method]);
+  }
+  // A tester paying in naira: naira.
+  const { deps, redis } = world();
+  const rider = await makeRider(10_000);
+  deps.escrow = fakeEscrow([rider]);
+  const { bid } = await searchWithOffer(deps, redis, rider, 6200);
+  assert.equal((await call(deps, rider, 'POST', '/ride-page/accept', { key: bid.bidId, method: 'ngn' })).status, 200);
+  assert.equal(deps.escrow.asked.length, 0);
+});
+
 test('pay with XLM: no naira needed or held; the ride records XLM, the rate and the fare in XLM', async () => {
   const { deps, redis, events, chat } = world();
   deps.stellar = fakeStellar(100);

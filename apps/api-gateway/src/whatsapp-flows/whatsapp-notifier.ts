@@ -731,7 +731,7 @@ async function sendRideCompletedNotification(
   /** The trip just finished (kept for callers; the receipt's one button is Quick Actions, where repeat and reverse are). */
   _rideId?: string,
   tripId?: string | null,
-  /** Paid from the rider's Stellar (testnet) balance: the XLM it cost. Their naira wallet was not touched. */
+  /** Paid from the rider's Stellar (testnet) balance: the XLM it cost, or "3.10 USDC" from the trip escrow. Their naira wallet was not touched. */
   paidXlm?: string | null,
   /** Waiting time past the free minutes, written when the trip started. */
   waiting?: { minutes: number; feeNgn: number; paid: boolean } | null,
@@ -743,7 +743,7 @@ async function sendRideCompletedNotification(
     `*You've arrived*`,
     ``,
     paidXlm
-      ? `${distanceKm.toFixed(1)} km · *${paidXlm} XLM* (₦${fees.totalNgn.toLocaleString()}) paid from your Stellar wallet`
+      ? `${distanceKm.toFixed(1)} km · *${/[A-Z]/.test(paidXlm) ? paidXlm : `${paidXlm} XLM`}* (₦${fees.totalNgn.toLocaleString()}) paid from your Stellar wallet`
       : paidInCash
         ? `${distanceKm.toFixed(1)} km · *pay your driver ₦${fees.totalNgn.toLocaleString()} in cash*`
         : `${distanceKm.toFixed(1)} km · ₦${fees.totalNgn.toLocaleString()} paid from your wallet`,

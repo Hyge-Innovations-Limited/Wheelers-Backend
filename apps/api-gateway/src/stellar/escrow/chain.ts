@@ -1,0 +1,205 @@
+import { createHash } from 'node:crypto';
+import { Account, Address, Asset, authorizeEntry, Contract, Keypair, nativeToScVal, Operation, scValToNative, TransactionBuilder, xdr } from '@stellar/stellar-sdk';
+import type { ContractState, EscrowCall } from './decide';
+
+/**
+ * The trip escrow contract on Stellar TESTNET, over Stellar RPC. The calls are made by hand: the SDK here reads only the
+ * older network's answers, and only these few are needed. Every transaction's source is Wheelers' escrow operator,
+ * which pays every fee; a rider, driver or admin signs only their own yes, to that exact call.
+ */
+
+export interface EscrowChainConfig { rpcUrl: string; contractId: string; usdcIssuer: string; networkPassphrase: string }
+export interface ChainTrip { state: ContractState; amount: bigint; commission: bigint; cancelFeeBps: number; lockedAt: Date; expiresAt: Date }
+export interface ChainEvent { id: string; name: string; tripKey: string; ledger: number; txHash: string; at: Date; data: Record<string, unknown> }
+export interface Prepared { hash: string; envelope: string }
+
+/** The contract (or the network, on a dry run) said no: trying the same again will not help. */
+export class EscrowRefused extends Error {
+  constructor(message: string, readonly code: number | null) { super(message); }
+}
+
+const STATES: ContractState[] = ['Locked', 'Arrived', 'Started', 'Released', 'Cancelled', 'Frozen', 'Resolved'];
+export const ESCROW_ERRORS: Record<number, string> = {
+  1: 'already locked', 2: 'no such trip', 3: 'bad amount', 4: 'bad rules', 5: 'not in that state', 6: 'its time is up', 7: 'its time is not up', 8: 'paused',
+  9: 'someone cannot receive USDC', 10: 'two parties are the same',
+};
+
+export interface EscrowChain {
+  trip(tripKey: string): Promise<ChainTrip | null>;
+  /** Built, dry-run and signed, not sent: its hash is known first. Throws EscrowRefused. */
+  prepare(call: EscrowCall, args: xdr.ScVal[], signers: Keypair[]): Promise<Prepared>;
+  /** The USDC line, opened by `who`, paid by the operator. */
+  prepareTrust(who: Keypair): Promise<Prepared>;
+  prepareUsdc(from: Keypair, to: string, units: bigint): Promise<Prepared>;
+  /** Uploading and creating the contract (the deploy script): signed by the operator alone; what it will return. */
+  prepareHost(operation: xdr.Operation): Promise<Prepared & { returns: string | null }>;
+  send(prepared: Prepared): Promise<void>;
+  /** null: the network has never seen it. */
+  result(hash: string): Promise<{ ok: boolean; ledger: number | null; feeStroops: bigint | null } | null>;
+  /** Units of USDC; null: the account has no line for it. */
+  usdc(publicKey: string): Promise<bigint | null>;
+  contractUsdc(): Promise<bigint>;
+  exists(publicKey: string): Promise<boolean>;
+  events(after: string | null): Promise<ChainEvent[]>;
+}
+
+export const tripArg = (tripKey: string) => xdr.ScVal.scvBytes(Buffer.from(tripKey, 'hex'));
+export const addressArg = (publicKey: string) => new Address(publicKey).toScVal();
+export const unitsArg = (units: bigint) => nativeToScVal(units, { type: 'i128' });
+
+const plain = (value: unknown): Record<string, unknown> =>
+  JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v instanceof Uint8Array || Buffer.isBuffer(v) ? Buffer.from(v).toString('hex') : v)) ?? '{}') as Record<string, unknown>;
+
+/** The most one transaction may cost (a first use that renews the contract's storage costs more than a trip ever does). */
+const MAX_FEE_STROOPS = 300_000_000;
+
+export function createEscrowChain(config: EscrowChainConfig, operator: () => Promise<Keypair>, fetcher: typeof fetch = fetch): EscrowChain {
+  const contract = new Contract(config.contractId);
+  const usdc = new Asset('USDC', config.usdcIssuer);
+
+  async function rpc<T>(method: string, params?: unknown): Promise<T> {
+    const response = await fetcher(config.rpcUrl, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }), signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Stellar RPC ${method}: HTTP ${response.status}`);
+    const body = (await response.json()) as { result?: T; error?: { message?: string } };
+    if (body.error) throw new Error(`Stellar RPC ${method}: ${body.error.message ?? 'error'}`);
+    return body.result as T;
+  }
+  const entry = async (key: xdr.LedgerKey): Promise<xdr.LedgerEntryData | null> => {
+    const r = await rpc<{ entries?: Array<{ xdr: string }> }>('getLedgerEntries', { keys: [key.toXDR('base64')] });
+    const found = r.entries?.[0]?.xdr;
+    return found ? xdr.LedgerEntryData.fromXDR(found, 'base64') : null;
+  };
+  const accountEntry = (publicKey: string) => entry(xdr.LedgerKey.account(new xdr.LedgerKeyAccount({ accountId: Keypair.fromPublicKey(publicKey).xdrAccountId() })));
+
+  async function build(operation: xdr.Operation, fee: number, sorobanData?: string) {
+    const source = (await operator()).publicKey();
+    const account = await accountEntry(source);
+    if (!account) throw new Error('The escrow operator account is not open yet');
+    const builder = new TransactionBuilder(new Account(source, account.account().seqNum().toString()), { fee: String(fee), networkPassphrase: config.networkPassphrase })
+      .addOperation(operation).setTimeout(60);
+    if (sorobanData) builder.setSorobanData(sorobanData);
+    return builder.build();
+  }
+  type Simulated = { error?: string; transactionData?: string; minResourceFee?: string; latestLedger: number; results?: Array<{ auth?: string[]; xdr: string }> };
+  const simulate = async (operation: xdr.Operation): Promise<Simulated> => {
+    const sim = await rpc<Simulated>('simulateTransaction', { transaction: (await build(operation, 100)).toXDR() });
+    if (sim.error) {
+      const code = /Error\(Contract, #(\d+)\)/.exec(sim.error);
+      const number = code ? Number(code[1]) : null;
+      throw new EscrowRefused(number !== null ? ESCROW_ERRORS[number] ?? `contract error ${number}` : sim.error.split('\n')[0]!.slice(0, 200), number);
+    }
+    return sim;
+  };
+
+  return {
+    async trip(tripKey) {
+      const sim = await simulate(contract.call('trip', tripArg(tripKey)));
+      const t = scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as { state: number; amount: bigint; commission: bigint; cancel_fee_bps: number; locked_at: bigint; expires_at: bigint } | null | undefined;
+      if (!t) return null;
+      return { state: STATES[t.state]!, amount: t.amount, commission: t.commission, cancelFeeBps: t.cancel_fee_bps, lockedAt: new Date(Number(t.locked_at) * 1000), expiresAt: new Date(Number(t.expires_at) * 1000) };
+    },
+
+    async prepare(call, args, signers) {
+      const plainCall = contract.call(call, ...args);
+      const first = await simulate(plainCall);
+      const auth: xdr.SorobanAuthorizationEntry[] = [];
+      for (const raw of first.results?.[0]?.auth ?? []) {
+        const e = xdr.SorobanAuthorizationEntry.fromXDR(raw, 'base64');
+        if (e.credentials().switch().name === 'sorobanCredentialsSourceAccount') { auth.push(e); continue; }
+        const who = Address.fromScAddress(e.credentials().address().address()).toString();
+        const signer = signers.find((k) => k.publicKey() === who);
+        // Never sign for anyone this call was not given: a changed contract asking for more is refused here.
+        if (!signer) throw new EscrowRefused(`${call} asks for a signature that was not expected`, null);
+        auth.push(await authorizeEntry(e, signer, first.latestLedger + 24, config.networkPassphrase));
+      }
+      const operation = Operation.invokeHostFunction({ func: plainCall.body().invokeHostFunctionOp().hostFunction(), auth });
+      const sim = await simulate(operation);
+      const fee = 1_000 + Number(sim.minResourceFee ?? 0);
+      if (!(fee > 0) || fee > MAX_FEE_STROOPS) throw new EscrowRefused(`the fee is too high (${fee} stroops)`, null);
+      const tx = await build(operation, fee, sim.transactionData);
+      tx.sign(await operator());
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+    },
+
+    async prepareTrust(who) {
+      const tx = await build(Operation.changeTrust({ asset: usdc, source: who.publicKey() }), 1_000);
+      tx.sign(await operator(), who);
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+    },
+
+    async prepareUsdc(from, to, units) {
+      const amount = `${units / 10_000_000n}.${(units % 10_000_000n).toString().padStart(7, '0')}`;
+      const tx = await build(Operation.payment({ asset: usdc, destination: to, amount, source: from.publicKey() }), 1_000);
+      const op = await operator();
+      if (from.publicKey() === op.publicKey()) tx.sign(op); else tx.sign(op, from);
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+    },
+
+    async prepareHost(operation) {
+      const sim = await simulate(operation);
+      const raw = operation.body().invokeHostFunctionOp();
+      const auth = (sim.results?.[0]?.auth ?? []).map((a) => xdr.SorobanAuthorizationEntry.fromXDR(a, 'base64'));
+      if (auth.some((a) => a.credentials().switch().name !== 'sorobanCredentialsSourceAccount')) throw new EscrowRefused('a signature that was not expected', null);
+      const tx = await build(Operation.invokeHostFunction({ func: raw.hostFunction(), auth }), 1_000 + Number(sim.minResourceFee ?? 0), sim.transactionData);
+      tx.sign(await operator());
+      const value = sim.results?.[0]?.xdr ? (scValToNative(xdr.ScVal.fromXDR(sim.results[0].xdr, 'base64')) as unknown) : null;
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), returns: typeof value === 'string' ? value : value instanceof Uint8Array ? Buffer.from(value).toString('hex') : null };
+    },
+
+    async send(prepared) {
+      const r = await rpc<{ status: string; errorResultXdr?: string }>('sendTransaction', { transaction: prepared.envelope });
+      if (r.status === 'PENDING' || r.status === 'DUPLICATE') return;
+      throw new Error(`Stellar would not take it: ${r.status}`);
+    },
+
+    async result(hash) {
+      const r = await rpc<{ status: string; ledger?: number; resultXdr?: string }>('getTransaction', { hash });
+      if (r.status === 'NOT_FOUND') return null;
+      let feeStroops: bigint | null = null;
+      try { feeStroops = r.resultXdr ? BigInt(xdr.TransactionResult.fromXDR(r.resultXdr, 'base64').feeCharged().toString()) : null; } catch { /* a newer result shape: the fee is only a note */ }
+      return { ok: r.status === 'SUCCESS', ledger: r.ledger ?? null, feeStroops };
+    },
+
+    async usdc(publicKey) {
+      const line = await entry(xdr.LedgerKey.trustline(new xdr.LedgerKeyTrustLine({ accountId: Keypair.fromPublicKey(publicKey).xdrAccountId(), asset: usdc.toTrustLineXDRObject() })));
+      return line ? BigInt(line.trustLine().balance().toString()) : null;
+    },
+
+    async contractUsdc() {
+      const sac = new Contract(usdc.contractId(config.networkPassphrase));
+      const sim = await simulate(sac.call('balance', new Address(config.contractId).toScVal()));
+      return BigInt(scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as bigint);
+    },
+
+    exists: async (publicKey) => (await accountEntry(publicKey)) !== null,
+
+    async events(after) {
+      const out: ChainEvent[] = [];
+      const health = await rpc<{ latestLedger: number; oldestLedger: number }>('getHealth');
+      // From just after the last one kept; the first time (or after a long stop), all the network still has.
+      const ledgerOf = (id: string) => Number(BigInt(id.split('-')[0]!) >> 32n);
+      let startLedger: number | undefined = Math.max(health.oldestLedger + 10, after ? ledgerOf(after) : 0);
+      let cursor: string | undefined;
+      if (after && ledgerOf(after) > health.oldestLedger + 10) { cursor = after; startLedger = undefined; }
+      if (startLedger !== undefined && startLedger > health.latestLedger) return out;
+      for (let page = 0; page < 40; page += 1) {
+        const r: { events: Array<{ id: string; ledger: number; ledgerClosedAt: string; txHash: string; topic: string[]; value: string }>; cursor?: string; latestLedger: number } = await rpc('getEvents', {
+          ...(cursor ? {} : { startLedger }), filters: [{ type: 'contract', contractIds: [config.contractId] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) },
+        });
+        for (const e of r.events) {
+          const [name, trip] = e.topic.map((t) => scValToNative(xdr.ScVal.fromXDR(t, 'base64')) as unknown);
+          if (typeof name !== 'string' || !(trip instanceof Uint8Array)) continue;
+          out.push({ id: e.id, name, tripKey: Buffer.from(trip).toString('hex'), ledger: e.ledger, txHash: e.txHash, at: new Date(e.ledgerClosedAt), data: plain(scValToNative(xdr.ScVal.fromXDR(e.value, 'base64'))) });
+        }
+        if (!r.cursor || r.cursor === cursor) break;
+        cursor = r.cursor;
+        if (ledgerOf(cursor) >= r.latestLedger) break;
+      }
+      return out;
+    },
+  };
+}
+
+export const wasmHash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');

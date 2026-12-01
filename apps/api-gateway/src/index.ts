@@ -162,6 +162,7 @@ import { createHorizonNetwork } from "./stellar/network";
 import { createStellarService, startStellarJob } from "./stellar/service";
 import { startHoldSweeper } from "./payments/hold-sweeper";
 import { createRateProvider } from "./stellar/rates";
+import { buildEscrow, startEscrowJob } from "./stellar/escrow/service";
 import { handleStellarRoute } from "./stellar/routes";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
@@ -742,6 +743,8 @@ async function bootstrap(): Promise<void> {
         rates: createRateProvider({ redis: redisCommandClient, fallbackNgnPerXlm: stellarConfig.fallbackNgnPerXlm }),
       })
     : null;
+  // The trip escrow (grant deliverable 1): its settings wrong, it is off and says so; nothing else waits on it.
+  const escrow = buildEscrow(stellarConfig, (publicKey) => createHorizonNetwork(stellarConfig!).fund(publicKey));
   // Our own pages' address: the Trip chat page's socket comes from there.
   const pageOrigins = new Set<string>();
   try {
@@ -835,6 +838,8 @@ async function bootstrap(): Promise<void> {
     scheduling: { dispatcherQueue, leadTimeMs },
     // Paying with XLM (testnet): only when Stellar is on.
     stellar: stellar ?? null,
+    // The trip escrow (testnet, listed testers only): off unless ESCROW_ENABLED=true.
+    escrow,
     // The group ride selfie from the page: the same check and store as the app's.
     groupSelfie: (userId, imageBase64, mimeType) => takeGroupSelfie(groupRideDeps, userId, imageBase64, mimeType),
   });
@@ -1324,8 +1329,8 @@ async function bootstrap(): Promise<void> {
       if (handled) return;
     }
 
-    if (url.pathname.startsWith("/stellar/") || url.pathname === "/admin/stellar") {
-      const handled = await handleStellarRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? '', stellar }, url);
+    if (url.pathname.startsWith("/stellar/") || url.pathname === "/admin/stellar" || url.pathname.startsWith("/admin/stellar/")) {
+      const handled = await handleStellarRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? '', stellar, escrow }, url);
       if (handled) return;
     }
 
@@ -2942,6 +2947,7 @@ async function bootstrap(): Promise<void> {
 
   const referralJobs = startReferralJobs(leader.isLeader);
   const stopStellarJob = stellar ? startStellarJob(stellar, leader.isLeader) : () => undefined;
+  const stopEscrowJob = escrow ? startEscrowJob(escrow, leader.isLeader) : () => undefined;
   const stopHoldSweeper = startHoldSweeper(leader.isLeader);
   const stopBusynessJob = startBusynessJob(redisCommandClient, leader.isLeader);
   const stopSurgeJob = startSurgeJob(redisCommandClient, leader.isLeader);
@@ -3042,6 +3048,7 @@ async function bootstrap(): Promise<void> {
     await walletLive?.stop();
     tripChat.stop();
     stopStellarJob();
+    stopEscrowJob();
     stopHoldSweeper();
     stopBusynessJob();
     stopSurgeJob();

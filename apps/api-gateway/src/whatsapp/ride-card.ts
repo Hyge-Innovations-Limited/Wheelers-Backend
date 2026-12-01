@@ -28,7 +28,7 @@ export interface ConfirmedRideForChat {
   /** The 4 digits the rider gives the driver to start the trip. */
   tripCode?: string | null;
   /** Paid from the rider's Stellar (testnet) balance, not their naira wallet. */
-  paidWithXlm?: { amountXlm: string; ngnPerXlm: number };
+  paidWithXlm?: { amountXlm: string; ngnPerXlm: number; unit?: string };
   /** Paid to the driver in cash in the car (nothing held). */
   paidInCash?: true;
 }
@@ -85,7 +85,7 @@ export function rideDetailsText(ride: ConfirmedRideForChat, options: { chat?: 'c
       : []),
     ``,
     ride.paidWithXlm
-      ? `Fare ₦${ride.fareNgn.toLocaleString()} · *${ride.paidWithXlm.amountXlm} XLM* from your Stellar wallet, paid when you arrive`
+      ? `Fare ₦${ride.fareNgn.toLocaleString()} · *${ride.paidWithXlm.amountXlm} ${ride.paidWithXlm.unit ?? 'XLM'}* from your Stellar wallet, paid when you arrive`
       : ride.paidInCash
         ? `Fare ₦${ride.fareNgn.toLocaleString()} · *pay your driver in cash* when you arrive`
         : `Fare ₦${ride.fareNgn.toLocaleString()} · held in your wallet, paid when you arrive`,

@@ -41,6 +41,7 @@ export { feedClient, FEED_REPORTS_TO_HIDE, type FeedFilter, type FeedCursor, typ
 export { tripRecordingClient, TRIP_RECORDING_KEEP_DAYS } from './clients/trip-recording.client';
 export { adminChatClient } from './clients/admin-chat.client';
 export type { ChatItem, ChatWho, ChatSource } from './clients/admin-chat.client';
+export { escrowClient, escrowTripKey, ESCROW_OPEN, type EscrowTripRow } from './clients/escrow.client';
 export { stellarClient }        from './clients/stellar.client';
 export { tripActivityClient }   from './clients/trip-activity.client';
 export type { TripActivity }     from './clients/trip-activity.client';

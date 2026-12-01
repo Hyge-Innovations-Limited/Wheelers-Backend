@@ -3744,7 +3744,9 @@
 
   /** XLM for a naira price at the page's rate — what the rider is shown (the server sizes the real payment). */
   function xlmFor(priceNgn, xlm) { return priceNgn / xlm.ngnPerXlm; }
-  function xlmText(amount) { return (Math.ceil(amount * 100) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' XLM'; }
+  /** What the Stellar balance is in: XLM, or USDC for a tester of the trip escrow (the server says). */
+  function xlmUnit() { return (state && state.xlm && state.xlm.unit) || 'XLM'; }
+  function xlmText(amount) { return (Math.ceil(amount * 100) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + xlmUnit(); }
 
   var payWith = null;   // { offer, method, amountXlm }
 
@@ -3771,7 +3773,7 @@
       W.$('pw-xlm-balance').textContent = xlmCovers ? 'Balance ' + xlmText(xlm.balanceXlm) : 'You can spend ' + xlmText(xlm.spendableXlm);
       W.$('pw-xlm-amount').textContent = xlmText(payWith.amountXlm);
       W.$('pw-xlm').disabled = !xlmCovers;
-      W.$('pw-rate').textContent = '1 XLM ≈ ' + W.naira(xlm.ngnPerXlm);
+      W.$('pw-rate').textContent = '1 ' + xlmUnit() + ' ≈ ' + W.naira(xlm.ngnPerXlm);
     }
     pickMethod('ngn');
     showPayPart('ask');
@@ -4208,7 +4210,7 @@
     var fare = driver.fareNgn || s.offerNgn;
     W.show(W.$('fd-price'), fare > 0);
     W.$('fd-fare').textContent = W.naira(fare);
-    W.$('fd-paid').textContent = s.paidWithXlm ? 'Paid with XLM' : s.paidInCash ? 'Pay your driver in cash' : 'Paid from your wallet';
+    W.$('fd-paid').textContent = s.paidWithXlm ? 'Paid with ' + (s.paidWithXlm.unit || 'XLM') : s.paidInCash ? 'Pay your driver in cash' : 'Paid from your wallet';
 
     var eta = driver.etaMin || (s.trip && s.trip.etaMin) || null;
     var rows = [];
@@ -4405,7 +4407,7 @@
     W.show(W.$('d-plate'), Boolean(driver.plate));
     W.show(W.$('d-foot'), Boolean(s.paidWithXlm) || Boolean(s.paidInCash));
     W.$('d-foot').textContent = s.paidWithXlm
-      ? 'Paying ' + Number(s.paidWithXlm.amountXlm).toLocaleString('en-NG', { maximumFractionDigits: 2 }) + ' XLM from your Stellar wallet (testnet). It goes to your driver when the trip ends.'
+      ? 'Paying ' + Number(s.paidWithXlm.amountXlm).toLocaleString('en-NG', { maximumFractionDigits: 2 }) + ' ' + (s.paidWithXlm.unit || 'XLM') + ' from your Stellar wallet (testnet). It goes to your driver when the trip ends.'
       : s.paidInCash ? 'Cash · pay your driver ' + W.naira(driver.fareNgn || s.offerNgn) + ' at the end.' : '';
     // Call: a Live call through Wheelers when the server has calls on (the trip page, dialling at once);
     // the phone's dialler only when it does not.

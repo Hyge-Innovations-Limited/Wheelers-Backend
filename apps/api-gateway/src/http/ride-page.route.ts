@@ -2,7 +2,7 @@ import { cashAllowedFor } from '../rides/cash-no-show';
 import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
 import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverBidClient, driverClient, prisma, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { driverBidClient, driverClient, escrowClient, prisma, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
@@ -53,7 +53,8 @@ import {
   type ConfirmedRide,
 } from '../rides/whatsapp-ride.service';
 import { rememberChosenOffer } from '../whatsapp/ride-card';
-import type { XlmPayer } from '../rides/whatsapp-ride.service';
+import type { EscrowPayer, XlmPayer } from '../rides/whatsapp-ride.service';
+import { usdcText } from '../stellar/escrow/service';
 import { closePayingUnlessBooking, openPaying, payingStatusEnabled, readPaying, withinPayingRate } from '../rides/paying-status';
 import { handleRideMessage } from '../websocket/handlers/ride.handler';
 import type { GatewayAuthContext } from '../types';
@@ -142,6 +143,8 @@ export interface RidePageRouteDeps {
   stellar?: (XlmPayer & {
     walletSummary(userId: string): Promise<{ balanceXlm: number; spendableXlm: number; rate: { ngnPerXlm: number; at: string } | null } | null>;
   }) | null;
+  /** The trip escrow (Stellar Testnet): a listed tester pays test USDC into it. Absent: nobody does. */
+  escrow?: (EscrowPayer & { summary(userId: string): Promise<{ balanceUsdc: number; ngnPerUsdc: number; at: string } | null> }) | null;
   /** A driver's app hears something (a search the rider closed). Absent in tests. */
   tellDriver?: (userId: string, type: string, payload: Record<string, unknown>) => Promise<unknown>;
   /** An expired link: a fresh button to its owner's own WhatsApp (never to whoever holds the link). Absent: only Back to WhatsApp. */
@@ -152,11 +155,13 @@ export interface RidePageRouteDeps {
 
 /** What the page needs to offer "Pay with XLM": the spendable balance and the rate (refreshed every 30 minutes). */
 async function xlmFor(deps: RidePageRouteDeps, userId: string): Promise<XlmSummary> {
-  if (!deps.stellar) return null;
+  if (!deps.stellar && !deps.escrow) return null;
   const known = xlmSummaries.get(userId);
   if (known && known.until > Date.now()) return known.value;
-  const summary = await deps.stellar.walletSummary(userId).catch(() => null);
-  const value: XlmSummary = summary?.rate ? { balanceXlm: summary.balanceXlm, spendableXlm: summary.spendableXlm, ngnPerXlm: summary.rate.ngnPerXlm, rateAt: summary.rate.at } : null;
+  // A tester: their test USDC in its place (the page shows the unit it is given).
+  const tester = deps.escrow ? await deps.escrow.summary(userId).catch(() => null) : null;
+  const summary = tester ? null : await deps.stellar?.walletSummary(userId).catch(() => null);
+  const value: XlmSummary = tester ? { balanceXlm: tester.balanceUsdc, spendableXlm: tester.balanceUsdc, ngnPerXlm: tester.ngnPerUsdc, rateAt: tester.at, unit: 'USDC' } : summary?.rate ? { balanceXlm: summary.balanceXlm, spendableXlm: summary.spendableXlm, ngnPerXlm: summary.rate.ngnPerXlm, rateAt: summary.rate.at } : null;
   if (xlmSummaries.size > 500) xlmSummaries.clear();
   xlmSummaries.set(userId, { value, until: Date.now() + XLM_SUMMARY_MS });
   return value;
@@ -166,7 +171,7 @@ async function xlmFor(deps: RidePageRouteDeps, userId: string): Promise<XlmSumma
  * event, and Stellar's network is slow; a slow Stellar slowed every offer.
  */
 const XLM_SUMMARY_MS = 30_000;
-type XlmSummary = { balanceXlm: number; spendableXlm: number; ngnPerXlm: number; rateAt: string } | null;
+type XlmSummary = { balanceXlm: number; spendableXlm: number; ngnPerXlm: number; rateAt: string; unit?: string } | null;
 const xlmSummaries = new Map<string, { value: XlmSummary; until: number }>();
 
 export type RidePageChatEvent =
@@ -364,7 +369,10 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
     const groupSeat = beforeStart ? await getGroupSeat(deps.redisClient, trip.rideId).catch(() => null) : null;
     const tripCode = beforeStart && !groupSeat ? await tripCodeClient.ensure(trip.rideId).catch(() => null) : null;
     const payment = await rideClient.findById(trip.rideId).catch(() => null);
-    const paidWithXlm = payment?.paymentMethod === 'XLM' && payment.fareXlm != null
+    const escrowed = payment?.paymentMethod === 'XLM' && payment.fareXlm == null ? await escrowClient.latestForRide(trip.rideId).catch(() => null) : null;
+    const paidWithXlm = escrowed
+      ? { amountXlm: usdcText(escrowed.amountUnits), ngnPerXlm: Number(escrowed.ngnPerUsdc), unit: 'USDC' }
+      : payment?.paymentMethod === 'XLM' && payment.fareXlm != null
       ? { amountXlm: String(Number(payment.fareXlm)), ngnPerXlm: Number(payment.xlmRateNgn ?? 0) }
       : null;
     return {
@@ -830,11 +838,11 @@ async function handleAccept(req: IncomingMessage, res: ServerResponse, deps: Rid
   // The price the page showed for this offer (optional; older pages send none): a driver who
   // changed it since is not booked at the new one.
   const shownNgn = isRecord(body) && typeof body.priceNgn === 'number' && Number.isFinite(body.priceNgn) ? body.priceNgn : undefined;
-  const result = await confirmRideWithOffer(deps, userId, rideId, key, { method, xlm: deps.stellar ?? null, ...(shownNgn !== undefined ? { expectedFareNgn: shownNgn } : {}) });
+  const result = await confirmRideWithOffer(deps, userId, rideId, key, { method, xlm: deps.stellar ?? null, escrow: deps.escrow ?? null, ...(shownNgn !== undefined ? { expectedFareNgn: shownNgn } : {}) });
   if (!result.ok) {
     if (result.code === 'XLM_SHORT') {
       throw new PageError(
-        `This ride is ${result.amountXlm} XLM and you can spend ${result.spendableXlm} XLM. Pay in naira instead — your XLM has not moved.`,
+        `This ride is ${result.amountXlm} ${result.unit ?? 'XLM'} and you can spend ${result.spendableXlm} ${result.unit ?? 'XLM'}. Pay in naira instead — your ${result.unit ?? 'XLM'} has not moved.`,
         402, 'XLM_SHORT', { amountXlm: result.amountXlm, spendableXlm: result.spendableXlm },
       );
     }
