@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { escrowClient, stellarClient } from '@wheleers/db';
+import { escrowClient, prisma, stellarClient } from '@wheleers/db';
 import { clientIp, recordAdminActivity } from '../admin/activity';
 import { explorerAccount, explorerTx } from './config';
 import { usdcText, type EscrowService } from './escrow/service';
@@ -18,6 +18,8 @@ import { RESERVE_XLM, StellarUserError, type StellarService } from './service';
  *   GET  /admin/stellar/escrow?status        the trip escrow: its fares, what it holds, its testers
  *   GET  /admin/stellar/escrow/evidence      the same as one file: every fare, transaction, event and the summary
  *   POST /admin/stellar/escrow/:id/resolve   owners: a frozen fare, { outcome: REFUND_RIDER | PAY_DRIVER, reason }
+ *   POST /admin/stellar/escrow/partners      owners: a fleet owner or an agent, { name, phone?, kind: FLEET_OWNER | AGENT }
+ *   POST /admin/stellar/escrow/splits        owners: a driver's shares, { driverPhone, fleetPartnerId?, fleetPercent?, agentPartnerId?, agentPercent? }
  */
 
 export interface StellarRouteDeps {
@@ -105,6 +107,11 @@ function escrowView(t: Awaited<ReturnType<typeof escrowClient.list>>[number]) {
     id: t.id, rideId: t.rideId, attempt: t.attempt, tripKey: t.tripKey, status: t.status, fareNgn: Number(t.fareNgn), ngnPerUsdc: Number(t.ngnPerUsdc),
     amountUsdc: usdcText(t.amountUnits), commissionUsdc: usdcText(t.commissionUnits), toRider: units(t.toRiderUnits), toDriver: units(t.toDriverUnits), toWheelers: units(t.toTreasuryUnits),
     rider: { key: t.riderKey, url: explorerAccount(EXPLORER, t.riderKey) }, driver: { key: t.driverKey, url: explorerAccount(EXPLORER, t.driverKey) },
+    // Locked through the split contract: who shares the driver's part, and what each was paid.
+    split: t.splitContractId ? {
+      fleet: t.fleetKey ? { key: t.fleetKey, url: explorerAccount(EXPLORER, t.fleetKey), percent: (t.fleetBps ?? 0) / 100, paid: units(t.toFleetUnits) } : null,
+      agent: t.agentKey ? { key: t.agentKey, url: explorerAccount(EXPLORER, t.agentKey), percent: (t.agentBps ?? 0) / 100, paid: units(t.toAgentUnits) } : null,
+    } : null,
     lockedAt: t.lockedAt?.toISOString() ?? null, expiresAt: t.expiresAt?.toISOString() ?? null, endedAt: t.endedAt?.toISOString() ?? null, cancelledBy: t.cancelledBy,
     resolve: t.resolveOutcome ? { outcome: t.resolveOutcome, by: t.resolvedBy, reason: t.resolveReason } : null, pending: t.pendingCall, note: t.lastError, createdAt: t.createdAt.toISOString(),
     txs: t.txs.map((x) => ({ call: x.call, hash: x.hash, url: explorerTx(EXPLORER, x.hash), ledger: x.ledger, feeXlm: x.feeStroops === null ? null : Number(x.feeStroops) / 1e7 })),
@@ -130,6 +137,28 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
     recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'action', page: '/admin/dashboard/stellar', detail: { what: outcome === 'PAY_DRIVER' ? 'paid a frozen escrow fare to the driver' : 'refunded a frozen escrow fare', escrowId: act[1], reason }, ip: clientIp(req) });
     return sendJson(res, 200, { ok: true });
   }
+  if (url.pathname === '/admin/stellar/escrow/partners' || url.pathname === '/admin/stellar/escrow/splits') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+    if (auth.role !== 'OWNER') return sendJson(res, 404, { error: 'Not found' });
+    if (!escrow.config.splitContractId) return sendJson(res, 409, { error: 'The split contract is not set up.' });
+    const body = await readJsonBody(req).catch(() => null);
+    if (!isRecord(body)) return sendJson(res, 400, { error: 'Nothing was sent.' });
+    const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+    if (url.pathname.endsWith('/partners')) {
+      const kind = body.kind === 'FLEET_OWNER' || body.kind === 'AGENT' ? body.kind : null;
+      if (!text(body.name)) return sendJson(res, 400, { error: 'Give a name.' });
+      if (!kind) return sendJson(res, 400, { error: 'Choose fleet owner or agent.' });
+      const partner = await escrow.addPartner({ name: text(body.name), phone: text(body.phone) || null, kind, by: auth.adminName });
+      recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'action', page: '/admin/dashboard/stellar', detail: { what: kind === 'AGENT' ? 'added an agent for fare shares' : 'added a fleet owner for fare shares', partnerId: partner.id, name: partner.name }, ip: clientIp(req) });
+      return sendJson(res, 200, { ok: true, id: partner.id });
+    }
+    // Percent with up to two decimals, as a person types it; the contract counts hundredths of a percent.
+    const bps = (v: unknown) => (v === undefined || v === null || v === '' ? 0 : Math.round(Number(v) * 100));
+    const asked = await escrow.askSplit({ driverPhone: text(body.driverPhone), driverId: text(body.driverId) || undefined, fleetPartnerId: text(body.fleetPartnerId) || null, fleetBps: bps(body.fleetPercent), agentPartnerId: text(body.agentPartnerId) || null, agentBps: bps(body.agentPercent) }, auth.adminName);
+    if (typeof asked === 'string') return sendJson(res, 400, { error: asked });
+    recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'action', page: '/admin/dashboard/stellar', detail: { what: 'set a driver\'s fare shares', splitId: asked.id, fleetPercent: bps(body.fleetPercent) / 100, agentPercent: bps(body.agentPercent) / 100 }, ip: clientIp(req) });
+    return sendJson(res, 200, { ok: true });
+  }
   if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
 
   const evidence = url.pathname === '/admin/stellar/escrow/evidence';
@@ -138,6 +167,27 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
     escrowClient.counts(), escrowClient.held(escrow.config.contractId), escrow.chain.contractUsdc().catch(() => null), escrow.testers().catch(() => []),
     escrow.accounts.operator(), escrow.accounts.admin(), escrow.accounts.treasury(),
   ]);
+  const splitId = escrow.config.splitContractId ?? null;
+  const [partners, splits] = splitId ? await Promise.all([escrowClient.partners(), escrowClient.splits()]) : [[], []];
+  const partnerOf = new Map(partners.map((p) => [p.id, p]));
+  const drivers = splits.length ? await prisma.driver.findMany({ where: { id: { in: splits.map((x) => x.driverId) } }, select: { id: true, user: { select: { name: true, phone: true } } } }) : [];
+  const driverOf = new Map(drivers.map((d) => [d.id, d.user]));
+  const keyed = (key: string) => ({ key, url: explorerAccount(EXPLORER, key) });
+  /** `named`: with names and phones (the admin page); without, public keys only (the reviewer's file). */
+  const sharesView = (named: boolean) => ({
+    contract: splitId ? { id: splitId, url: explorerContract(splitId) } : null,
+    partners: partners.map((p) => ({ id: p.id, kind: p.kind, ...keyed(p.publicKey), ...(named ? { name: p.name, phone: auth.role === 'OWNER' ? p.phone : null } : {}) })),
+    drivers: splits.map((x) => {
+      const fleet = x.fleetPartnerId ? partnerOf.get(x.fleetPartnerId) : null; const agent = x.agentPartnerId ? partnerOf.get(x.agentPartnerId) : null;
+      return {
+        driver: { ...keyed(x.driverKey), ...(named ? { name: driverOf.get(x.driverId)?.name ?? null, phone: auth.role === 'OWNER' ? driverOf.get(x.driverId)?.phone ?? null : null } : {}) },
+        driverPercent: (10_000 - x.fleetBps - x.agentBps) / 100,
+        fleet: fleet ? { ...keyed(fleet.publicKey), percent: x.fleetBps / 100, ...(named ? { name: fleet.name } : {}) } : null,
+        agent: agent ? { ...keyed(agent.publicKey), percent: x.agentBps / 100, ...(named ? { name: agent.name } : {}) } : null,
+        status: x.status, tx: x.txHash ? { hash: x.txHash, url: explorerTx(EXPLORER, x.txHash) } : null, ...(named ? { note: x.lastError } : {}), at: x.updatedAt.toISOString(),
+      };
+    }),
+  });
   const base = {
     enabled: true, network: 'testnet',
     contract: { id: escrow.config.contractId, url: explorerContract(escrow.config.contractId) },
@@ -148,20 +198,21 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
   };
   if (!evidence) {
     // The phones of the testers are for owners.
-    return sendJson(res, 200, { ...base, testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc) })), trips: rows.map(escrowView) });
+    return sendJson(res, 200, { ...base, shares: sharesView(true), testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc) })), trips: rows.map(escrowView) });
   }
   const done = rows.filter((t) => t.status !== 'FAILED');
   const fees = done.filter((t) => ['RELEASED', 'CANCELLED', 'RESOLVED'].includes(t.status)).map((t) => t.txs.reduce((sum, x) => sum + Number(x.feeStroops ?? 0n), 0) / 1e7);
   const events = await escrowClient.eventsFor(done.map((t) => t.tripKey));
   // No names, phones or ride IDs: this file goes to the reviewer.
   return sendJson(res, 200, {
-    ...base, madeAt: new Date().toISOString(),
+    ...base, shares: sharesView(false), madeAt: new Date().toISOString(),
     summary: {
       trips: done.length, completed: counts.RELEASED ?? 0, cancelled: counts.CANCELLED ?? 0,
       cancelledByRider: done.filter((t) => t.status === 'CANCELLED' && t.cancelledBy === 'rider').length, cancelledByDriver: done.filter((t) => t.status === 'CANCELLED' && t.cancelledBy !== 'rider').length,
       refundedInFull: done.filter((t) => t.status === 'CANCELLED' && t.toDriverUnits === 0n).length, withCancellationFee: done.filter((t) => t.status === 'CANCELLED' && (t.toDriverUnits ?? 0n) > 0n).length,
       frozen: counts.FROZEN ?? 0, resolved: counts.RESOLVED ?? 0, stillOpen: (counts.LOCKED ?? 0) + (counts.ARRIVED ?? 0) + (counts.STARTED ?? 0) + (counts.LOCKING ?? 0),
       averageFeeXlm: fees.length ? Math.round((fees.reduce((a, b) => a + b, 0) / fees.length) * 1e7) / 1e7 : null,
+      sharedWithAPartner: done.filter((t) => t.status === 'RELEASED' && ((t.toFleetUnits ?? 0n) > 0n || (t.toAgentUnits ?? 0n) > 0n)).length,
     },
     trips: done.map((t) => { const { rideId: _r, note: _n, resolve: r, ...v } = escrowView(t); return { ...v, resolve: r ? { outcome: r.outcome, reason: r.reason } : null }; }),
     events: events.map((e) => ({ id: e.id, name: e.name, tripKey: e.tripKey, ledger: e.ledger, txHash: e.txHash, url: explorerTx(EXPLORER, e.txHash), at: e.at.toISOString(), data: e.data })),

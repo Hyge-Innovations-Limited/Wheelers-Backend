@@ -56,8 +56,9 @@ export const escrowClient = {
   updateIf: async (id: string, where: Prisma.EscrowTripWhereInput, data: Prisma.EscrowTripUncheckedUpdateManyInput) =>
     (await prisma.escrowTrip.updateMany({ where: { id, ...where }, data })).count === 1,
 
-  payoutByKey: (tripKey: string, data: { toRiderUnits: bigint; toDriverUnits: bigint; toTreasuryUnits: bigint; cancelledBy?: string }) =>
-    prisma.escrowTrip.updateMany({ where: { tripKey }, data }),
+  /** `direct`: only a fare paid straight from the escrow (one locked through the split contract is written from that contract's own event). */
+  payoutByKey: (tripKey: string, data: { toRiderUnits?: bigint; toDriverUnits: bigint; toTreasuryUnits?: bigint; toFleetUnits?: bigint; toAgentUnits?: bigint; cancelledBy?: string }, only: { direct?: boolean } = {}) =>
+    prisma.escrowTrip.updateMany({ where: { tripKey, ...(only.direct ? { splitContractId: null } : {}) }, data }),
 
   addTx: (input: { escrowTripId: string; call: string; hash: string; ledger: number | null; feeStroops: bigint | null }) =>
     prisma.escrowTx.upsert({ where: { hash: input.hash }, create: input, update: {} }),
@@ -70,6 +71,23 @@ export const escrowClient = {
     prisma.escrowTrip.findMany({ where: status ? { status } : {}, orderBy: { createdAt: 'desc' }, take, include: { txs: { orderBy: { createdAt: 'asc' } } } }),
   eventsFor: (tripKeys: string[]) => prisma.escrowEvent.findMany({ where: { tripKey: { in: tripKeys } }, orderBy: { id: 'asc' } }),
   counts: async () => Object.fromEntries((await prisma.escrowTrip.groupBy({ by: ['status'], _count: true })).map((r) => [r.status, r._count])) as Record<string, number>,
+  /* ── fleet owners, agents and drivers' shares ── */
+
+  partners: () => prisma.stellarPartner.findMany({ orderBy: { createdAt: 'asc' } }),
+  partner: (id: string) => prisma.stellarPartner.findUnique({ where: { id } }),
+  addPartner: (data: { id: string; name: string; phone: string | null; kind: 'FLEET_OWNER' | 'AGENT'; publicKey: string; createdBy: string }) => prisma.stellarPartner.create({ data }),
+  splits: () => prisma.driverSplit.findMany({ orderBy: { updatedAt: 'desc' } }),
+  splitFor: (driverId: string) => prisma.driverSplit.findUnique({ where: { driverId } }),
+  /** What an owner asked for: sent by the job. Asking again before it went replaces it. */
+  askSplit: (data: { driverId: string; driverKey: string; contractId: string; fleetPartnerId: string | null; fleetBps: number; agentPartnerId: string | null; agentBps: number; setBy: string }) =>
+    prisma.driverSplit.upsert({
+      where: { driverId: data.driverId },
+      create: data,
+      update: { ...data, status: 'PENDING', pendingHash: null, pendingAt: null, lastError: null },
+    }),
+  pendingSplit: (contractId: string) => prisma.driverSplit.findFirst({ where: { status: 'PENDING', contractId }, orderBy: { updatedAt: 'asc' } }),
+  updateSplit: (id: string, data: Prisma.DriverSplitUncheckedUpdateInput) => prisma.driverSplit.update({ where: { id }, data }),
+
   /** What the contract should be holding for us, in units. */
   async held(contractId: string): Promise<bigint> {
     const sum = await prisma.escrowTrip.aggregate({ where: { contractId, status: { in: ['LOCKED', 'ARRIVED', 'STARTED', 'FROZEN'] } }, _sum: { amountUnits: true } });

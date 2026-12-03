@@ -118,17 +118,45 @@ test('the rate: believed only inside a sane band, the last good one for a day', 
 
 const seed = randomBytes(32);
 const CONTRACT = sdk.StrKey.encodeContract(randomBytes(32));
+const SPLIT = sdk.StrKey.encodeContract(randomBytes(32));
 let clock = Date.now();
 const now = () => new Date(clock);
-const made = { users: [], drivers: [], rides: [], accounts: [], admins: [] };
+const made = { users: [], drivers: [], rides: [], accounts: [], admins: [], partners: [] };
+/** The calls that go through the split contract for a fare locked through it; the rest stay on the escrow. */
+const THROUGH = ['lock', 'release', 'cancel_by_rider', 'cancel_by_driver', 'resolve'];
 let index = 800_000_000 + Math.floor(Math.random() * 1_000_000);
 
 function fakeChain() {
   const trips = new Map(); const purse = new Map(); const results = new Map(); const waiting = new Map();
+  // The split contract: drivers' shares, copied into a trip when it is locked through it.
+  const registry = new Map(); const eventsOf = new Map();
+  const add = (who, units) => { if (units > 0n) purse.set(who, (purse.get(who) ?? 0n) + units); };
+  /** What the escrow pays for the driver: straight to them, or shared as the split contract shares it. */
+  const payDriver = (t, net) => {
+    if (!t.via) return add(t.driver, net);
+    const fleet = (net * BigInt(t.shares.fleetBps)) / 10_000n; const agent = (net * BigInt(t.shares.agentBps)) / 10_000n;
+    if (t.shares.fleet) add(t.shares.fleet, fleet);
+    if (t.shares.agent) add(t.shares.agent, agent);
+    add(t.driver, net - fleet - agent);
+  };
   const c = {
-    trips, purse, sent: [], refuse: null, lose: 0, hold: false,
+    trips, purse, registry, eventsOf, sent: [], targets: [], splitReads: 0, refuse: null, lose: 0, hold: false,
     trip: async (k) => { const t = trips.get(k); return t ? { ...t } : null; },
-    async prepare(call, args, signers) {
+    splitTrip: async (id, k) => { c.splitReads += 1; const t = trips.get(k); return t && t.via === id ? { driver: t.driver, ...t.shares } : null; },
+    async prepare(call, args, signers, target) {
+      c.targets.push([call, target?.contractId ?? null]);
+      if (call === 'set_split') {
+        if (c.refuse?.call === call) { const r = c.refuse; if (r.once) c.refuse = null; throw r.error; }
+        assert.equal(target?.contractId, SPLIT);
+        const who = (v) => (v.switch().name === 'scvVoid' ? null : sdk.Address.fromScVal(v).toString());
+        const [driver, driverBps, fleet, fleetBps, agent, agentBps] = [who(args[0]), args[1].u32(), who(args[2]), args[3].u32(), who(args[4]), args[5].u32()];
+        if (driverBps + fleetBps + agentBps !== 10_000 || Boolean(fleet) !== fleetBps > 0 || Boolean(agent) !== agentBps > 0) throw new EscrowRefused('refused by the contracts (error 3)', 3);
+        assert.equal(signers.length, 2, 'the admin and the driver');
+        assert.equal(signers[1].publicKey(), driver);
+        const hash = randomBytes(32).toString('hex');
+        waiting.set(hash, { call, apply: () => registry.set(driver, { fleet, fleetBps, agent, agentBps }) });
+        return { hash, envelope: hash };
+      }
       const k = Buffer.from(args[0].bytes()).toString('hex');
       const t = trips.get(k);
       const err = (n) => { throw new EscrowRefused(`contract error ${n}`, n); };
@@ -137,6 +165,8 @@ function fakeChain() {
       if (call !== 'lock' && !t) err(2);
       if (open && clock >= t.expiresAt.getTime() && call !== 'expire') err(6);
       const signed = signers.map((s) => s.publicKey());
+      // A fare locked through the split contract is ended through it, and only moved along on the escrow itself.
+      if (t) assert.equal(target?.contractId ?? null, THROUGH.includes(call) ? t.via : null, `${call} went to the wrong contract`);
       const apply = {
         lock: () => {
           if (t) err(1);
@@ -144,15 +174,18 @@ function fakeChain() {
           const amount = sdk.scValToNative(a); const commission = sdk.scValToNative(f);
           assert.deepEqual(signed, [rider]);
           if ((purse.get(rider) ?? 0n) < amount) throw new EscrowRefused('balance', null);
-          return () => { purse.set(rider, purse.get(rider) - amount); trips.set(k, { state: 'Locked', rider, driver, amount, commission, cancelFeeBps: 2000, lockedAt: now(), expiresAt: new Date(clock + 3 * HOUR) }); };
+          const via = target?.contractId ?? null;
+          const shares = via ? { ...(registry.get(driver) ?? { fleet: null, fleetBps: 0, agent: null, agentBps: 0 }) } : null;
+          for (const payee of via ? [shares.fleet, shares.agent] : []) if (payee && !purse.has(payee)) throw new EscrowRefused('refused by the contracts (error 5)', 5);
+          return () => { purse.set(rider, purse.get(rider) - amount); trips.set(k, { state: 'Locked', rider, driver, amount, commission, cancelFeeBps: 2000, lockedAt: now(), expiresAt: new Date(clock + 3 * HOUR), via, shares }); };
         },
         arrive: () => { if (t.state !== 'Locked') err(5); return () => { t.state = 'Arrived'; }; },
         start: () => { if (t.state !== 'Locked' && t.state !== 'Arrived') err(5); return () => { t.state = 'Started'; }; },
-        release: () => { if (t.state !== 'Started') err(5); assert.deepEqual(signed, [t.driver]); return () => { t.state = 'Released'; purse.set(t.driver, (purse.get(t.driver) ?? 0n) + t.amount - t.commission); }; },
+        release: () => { if (t.state !== 'Started') err(5); assert.deepEqual(signed, [t.driver]); return () => { t.state = 'Released'; payDriver(t, t.amount - t.commission); }; },
         cancel_by_rider: () => { if (!['Locked', 'Arrived'].includes(t.state)) err(5); assert.deepEqual(signed, [t.rider]); return () => { const fee = t.state === 'Arrived' ? t.amount / 5n : 0n; t.state = 'Cancelled'; purse.set(t.rider, purse.get(t.rider) + t.amount - fee); purse.set(t.driver, (purse.get(t.driver) ?? 0n) + fee); }; },
         cancel_by_driver: () => { if (!['Locked', 'Arrived'].includes(t.state)) err(5); assert.deepEqual(signed, [t.driver]); return () => { t.state = 'Cancelled'; purse.set(t.rider, purse.get(t.rider) + t.amount); }; },
         expire: () => { if (!open) err(5); if (clock < t.expiresAt.getTime()) err(7); return () => { t.state = 'Frozen'; }; },
-        resolve: () => { if (t.state !== 'Frozen') err(5); return () => { t.state = 'Resolved'; if (args[1].u32() === 1) purse.set(t.driver, (purse.get(t.driver) ?? 0n) + t.amount - t.commission); else purse.set(t.rider, purse.get(t.rider) + t.amount); }; },
+        resolve: () => { if (t.state !== 'Frozen') err(5); return () => { t.state = 'Resolved'; if (args[1].u32() === 1) payDriver(t, t.amount - t.commission); else purse.set(t.rider, purse.get(t.rider) + t.amount); }; },
       }[call]();
       const hash = randomBytes(32).toString('hex');
       waiting.set(hash, { call, apply });
@@ -168,7 +201,7 @@ function fakeChain() {
     result: async (hash) => (c.hold ? null : results.get(hash) ?? null),
     usdc: async (k) => (purse.has(k) ? purse.get(k) : null),
     contractUsdc: async () => [...trips.values()].filter((t) => ['Locked', 'Arrived', 'Started', 'Frozen'].includes(t.state)).reduce((s, t) => s + t.amount, 0n),
-    exists: async () => true, events: async () => [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
+    exists: async () => true, events: async (_after, contractId) => eventsOf.get(contractId ?? CONTRACT) ?? [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
   };
   return c;
 }
@@ -183,7 +216,7 @@ async function person(role, name) {
   made.accounts.push(a.id);
   return { id: u.id, phone, key: publicKey };
 }
-async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs = 1500 } = {}) {
+async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs = 1500, split = false } = {}) {
   clock = Date.now();
   const rider = await person('RIDER', 'Ada'); const driverUser = await person('DRIVER', 'Tunde');
   const d = await prisma.driver.create({ data: { userId: driverUser.id, kycStatus: 'APPROVED' } });
@@ -192,18 +225,22 @@ async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs =
   made.rides.push(r.id);
   const chain = fakeChain();
   chain.purse.set(rider.key, usdc * 10_000_000n); chain.purse.set(driverUser.key, 0n);
-  const service = S.createEscrowService({ config: { contractId: CONTRACT, usdcIssuer: 'x', rpcUrl: 'x', testers: new Set(testers ? [rider.phone.slice(1), driverUser.phone.slice(1)] : []) }, masterSeed: seed, chain, rate: async () => ({ ngnPerUsdc: 1500, at: now().toISOString() }), fund: async () => {}, now, lockWaitMs });
+  const deps = { config: { contractId: CONTRACT, usdcIssuer: 'x', rpcUrl: 'x', testers: new Set(testers ? [rider.phone.slice(1), driverUser.phone.slice(1)] : []), ...(split ? { splitContractId: SPLIT } : {}) }, masterSeed: seed, chain, rate: async () => ({ ngnPerUsdc: 1500, at: now().toISOString() }), fund: async () => {}, now, lockWaitMs };
+  const service = S.createEscrowService(deps);
   const input = { rideId: r.id, riderId: rider.id, driverId: d.id, driverUserId: driverUser.id, fareNgn };
   const tick = async (n = 1) => { for (let i = 0; i < n; i += 1) { const row = await escrowClient.latestForRide(r.id) ?? (await prisma.escrowTrip.findFirst({ where: { rideId: r.id } })); if (row) await service.step(row.id); } };
   const set = (data) => prisma.ride.update({ where: { id: r.id }, data });
   const row = () => prisma.escrowTrip.findFirst({ where: { rideId: r.id }, orderBy: { attempt: 'desc' }, include: { txs: true } });
   const lock = async () => { const done = service.lockFor(input); for (let i = 0; i < 6; i += 1) { await new Promise((x) => setTimeout(x, 40)); await tick(); } return done; };
   const book = async () => { const l = await lock(); await set({ status: 'DRIVER_ASSIGNED', driverId: d.id }); await tick(); return l; };
-  return { rider, driver: { ...driverUser, driverId: d.id }, ride: r, chain, service, input, tick, set, row, lock, book, has: (k) => Number(chain.purse.get(k)) / 1e7 };
+  return { rider, driver: { ...driverUser, driverId: d.id }, ride: r, chain, service, deps, input, tick, set, row, lock, book, has: (k) => Number(chain.purse.get(k)) / 1e7 };
 }
 
 test.after(async () => {
   await prisma.escrowTrip.deleteMany({ where: { rideId: { in: made.rides } } });
+  await prisma.driverSplit.deleteMany({ where: { driverId: { in: made.drivers } } });
+  await prisma.stellarPartner.deleteMany({ where: { id: { in: made.partners } } });
+  await prisma.stellarAccount.deleteMany({ where: { role: { in: made.partners.map((id) => `partner:${id}`) } } });
   await prisma.ride.deleteMany({ where: { id: { in: made.rides } } });
   await prisma.driver.deleteMany({ where: { id: { in: made.drivers } } });
   await prisma.stellarAccount.deleteMany({ where: { id: { in: made.accounts } } });
@@ -365,6 +402,246 @@ test('three hours: frozen; only an owner decides, once, with a reason; the fare 
     assert.ok(!file.includes(s.rider.phone) && !file.includes(s.ride.id) && !file.includes('"Ada"'), 'no person in the evidence');
     server.close();
   }
+});
+
+/* ── the split contract (grant deliverable 2) ── */
+
+/** A fleet owner and an agent the fake contract can pay, and the driver's shares already on it. */
+function linked(s, fleetBps = 2000, agentBps = 500) {
+  const [fleet, agent] = [sdk.Keypair.random().publicKey(), sdk.Keypair.random().publicKey()];
+  s.chain.purse.set(fleet, 0n); s.chain.purse.set(agent, 0n);
+  s.chain.registry.set(s.driver.key, { fleet: fleetBps ? fleet : null, fleetBps, agent: agentBps ? agent : null, agentBps });
+  return { fleet, agent };
+}
+const sharesOf = (t) => { const net = t.amountUnits - t.commissionUnits; const fleet = (net * BigInt(t.fleetBps ?? 0)) / 10_000n; const agent = (net * BigInt(t.agentBps ?? 0)) / 10_000n; return { net, fleet, agent, driver: net - fleet - agent }; };
+
+test('locked through the split contract: one release pays the fleet owner, the agent and the driver, and all of it is written', async () => {
+  const s = await scene({ split: true });
+  const { fleet, agent } = linked(s);
+  assert.deepEqual(await s.book(), { ok: true, amountUsdc: '3.00', ngnPerUsdc: 1500 });
+  let t = await s.row();
+  assert.equal(t.splitContractId, SPLIT);
+  assert.deepEqual([t.fleetKey, t.fleetBps, t.agentKey, t.agentBps], [fleet, 2000, agent, 500], 'the shares it was locked with, as the contract has them');
+  // The driver's shares change mid-trip: this fare keeps the ones it was locked with.
+  s.chain.registry.set(s.driver.key, { fleet, fleetBps: 9000, agent: null, agentBps: 0 });
+  for (const status of ['ARRIVED', 'IN_PROGRESS', 'COMPLETED']) { await s.set({ status, ...(status === 'ARRIVED' ? { arrivedAt: now() } : {}) }); await s.tick(6); }
+  t = await s.row();
+  const want = sharesOf(t);
+  assert.equal(t.status, 'RELEASED');
+  assert.ok(want.fleet > 0n && want.agent > 0n && want.driver > want.fleet);
+  assert.deepEqual([t.toRiderUnits, t.toDriverUnits, t.toFleetUnits, t.toAgentUnits, t.toTreasuryUnits], [0n, want.driver, want.fleet, want.agent, t.commissionUnits]);
+  assert.deepEqual([s.chain.purse.get(s.driver.key), s.chain.purse.get(fleet), s.chain.purse.get(agent)], [want.driver, want.fleet, want.agent]);
+  assert.equal(want.driver + want.fleet + want.agent + t.commissionUnits, t.amountUnits, 'nothing made or lost');
+  // Lock and release through the split contract; arrive and start on the escrow itself.
+  assert.deepEqual(s.chain.targets, [['lock', SPLIT], ['arrive', null], ['start', null], ['release', SPLIT]]);
+  assert.equal(s.chain.splitReads, 1, 'the shares are read once');
+  await s.tick(5);
+  assert.equal(s.chain.sent.length, 4, 'nothing more is ever sent');
+});
+
+test('through the split contract with nobody to share with: the driver gets all but the commission', async () => {
+  const s = await scene({ split: true });
+  await s.book();
+  for (const status of ['IN_PROGRESS', 'COMPLETED']) { await s.set({ status }); await s.tick(6); }
+  const t = await s.row();
+  assert.deepEqual([t.status, t.fleetKey, t.fleetBps, t.agentKey, t.agentBps], ['RELEASED', null, 0, null, 0]);
+  assert.deepEqual([t.toDriverUnits, t.toFleetUnits, t.toAgentUnits], [t.amountUnits - t.commissionUnits, 0n, 0n]);
+  assert.equal(s.chain.splitReads, 1);
+});
+
+test('through the split contract: a cancellation fee is the driver\'s alone, a driver\'s cancel sends all of it back, a frozen fare paid out is shared', async () => {
+  // The rider cancels after the driver arrived.
+  let s = await scene({ split: true }); let p = linked(s);
+  await s.book(); await s.set({ status: 'ARRIVED', arrivedAt: now() }); await s.tick(3);
+  await s.set({ status: 'CANCELLED', cancelledBy: 'rider' }); await s.tick(4);
+  let t = await s.row();
+  assert.deepEqual([t.status, t.toDriverUnits, t.toFleetUnits, t.toAgentUnits, t.toTreasuryUnits], ['CANCELLED', t.amountUnits / 5n, 0n, 0n, 0n]);
+  assert.deepEqual([s.chain.purse.get(s.driver.key), s.chain.purse.get(p.fleet), s.chain.purse.get(p.agent)], [t.amountUnits / 5n, 0n, 0n]);
+  assert.deepEqual(s.chain.targets.slice(-1), [['cancel_by_rider', SPLIT]]);
+  // The driver cancels.
+  s = await scene({ split: true }); p = linked(s);
+  await s.book(); await s.set({ status: 'CANCELLED', cancelledBy: 'driver' }); await s.tick(4);
+  t = await s.row();
+  assert.deepEqual([t.status, t.toRiderUnits, t.toDriverUnits, t.toFleetUnits], ['CANCELLED', t.amountUnits, 0n, 0n]);
+  assert.equal(s.has(s.rider.key), 100);
+  assert.deepEqual(s.chain.targets.slice(-1), [['cancel_by_driver', SPLIT]]);
+  // Out of time, and an owner pays the driver.
+  s = await scene({ split: true }); p = linked(s);
+  await s.book(); await s.set({ status: 'IN_PROGRESS' }); await s.tick(3);
+  clock += 3 * HOUR + 1000;
+  await s.tick(4);
+  t = await s.row();
+  assert.equal(t.status, 'FROZEN');
+  assert.ok(await s.service.resolve(t.id, 'PAY_DRIVER', 'Owner', 'the trip was done'));
+  await s.tick(4);
+  t = await s.row();
+  const want = sharesOf(t);
+  assert.deepEqual([t.status, t.toDriverUnits, t.toFleetUnits, t.toAgentUnits, t.toTreasuryUnits], ['RESOLVED', want.driver, want.fleet, want.agent, t.commissionUnits]);
+  assert.deepEqual([s.chain.purse.get(p.fleet), s.chain.purse.get(p.agent)], [want.fleet, want.agent]);
+  assert.deepEqual(s.chain.targets.slice(-2), [['expire', null], ['resolve', SPLIT]]);
+});
+
+test('a fare locked before the split contract was set ends on the escrow, as it began; the next one goes through it', async () => {
+  const s = await scene();
+  await s.book();
+  assert.equal((await s.row()).splitContractId, null);
+  // The setting is turned on mid-trip.
+  const later = S.createEscrowService({ ...s.deps, config: { ...s.deps.config, splitContractId: SPLIT } });
+  linked(s);
+  const go = async (n) => { for (let i = 0; i < n; i += 1) await later.step((await s.row()).id); };
+  for (const status of ['IN_PROGRESS', 'COMPLETED']) { await s.set({ status }); await go(6); }
+  const t = await s.row();
+  assert.deepEqual([t.status, t.toDriverUnits, t.toFleetUnits], ['RELEASED', t.amountUnits - t.commissionUnits, null]);
+  assert.equal(s.chain.purse.get(s.driver.key), t.amountUnits - t.commissionUnits, 'the driver was paid directly, all of it');
+  assert.ok(s.chain.targets.every(([, target]) => target === null));
+  assert.equal(s.chain.splitReads, 0);
+});
+
+test('the split contract\'s own event is what is written; the escrow\'s "to the driver" for such a fare is not', async () => {
+  const s = await scene({ split: true }); linked(s);
+  await s.book();
+  for (const status of ['IN_PROGRESS', 'COMPLETED']) { await s.set({ status }); await s.tick(6); }
+  const t = await s.row(); const want = sharesOf(t);
+  const event = (id, name, data) => ({ id, name, tripKey: t.tripKey, ledger: 9, txHash: 'aa', at: now(), data });
+  // The escrow says it paid "the driver" everything: that was the split contract.
+  s.chain.eventsOf.set(CONTRACT, [event(`0000000000000000001-${randomUUID().slice(0, 8)}`, 'released', { to_driver: String(want.net), to_treasury: String(t.commissionUnits) })]);
+  await s.service.readEvents();
+  assert.equal((await s.row()).toDriverUnits, want.driver, 'not overwritten');
+  // A unit different from our own sum, to show whose word stands.
+  s.chain.eventsOf.set(CONTRACT, []);
+  s.chain.eventsOf.set(SPLIT, [event(`0000000000000000002-${randomUUID().slice(0, 8)}`, 'shared', { driver: s.driver.key, to_driver: String(want.driver - 1n), to_fleet: String(want.fleet + 1n), to_agent: String(want.agent), to_treasury: String(t.commissionUnits) })]);
+  assert.equal(await s.service.readEvents(), 1);
+  const after = await s.row();
+  assert.deepEqual([after.toDriverUnits, after.toFleetUnits, after.toAgentUnits, after.toTreasuryUnits], [want.driver - 1n, want.fleet + 1n, want.agent, t.commissionUnits]);
+  await prisma.escrowEvent.deleteMany({ where: { tripKey: t.tripKey } });
+});
+
+test('an owner sets a driver\'s shares: sent once by the job, signed by the admin and the driver; refusals say why; then a ride pays them', async () => {
+  const SECRET = 'escrow-split-test-secret-3-dec-2026';
+  const s = await scene({ split: true });
+  const server = http.createServer((req, res) => void handleStellarRoute(req, res, { jwtSecret: SECRET, adminApiKey: 'no', stellar: null, escrow: s.service }, new URL(req.url, 'http://x')));
+  await new Promise((r) => server.listen(0, r));
+  const call = async (role, method, path, body) => {
+    const a = role ? await prisma.adminUser.create({ data: { username: `esc-${randomUUID().slice(0, 8)}`, passwordHash: 'x', name: 'Owner', role } }) : null;
+    if (a) made.admins.push(a.id);
+    const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method, headers: { 'content-type': 'application/json', ...(a ? { authorization: `Bearer ${local.createLocalAccessToken(a.id, SECRET, 600)}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() };
+  };
+  // Partners: owners only.
+  assert.equal((await call(null, 'POST', '/admin/stellar/escrow/partners', { name: 'X', kind: 'AGENT' })).status, 401);
+  assert.equal((await call('STAFF', 'POST', '/admin/stellar/escrow/partners', { name: 'X', kind: 'AGENT' })).status, 404);
+  assert.equal((await call('OWNER', 'POST', '/admin/stellar/escrow/partners', { name: ' ', kind: 'AGENT' })).status, 400);
+  assert.equal((await call('OWNER', 'POST', '/admin/stellar/escrow/partners', { name: 'X', kind: 'BOSS' })).status, 400);
+  const fleetId = (await call('OWNER', 'POST', '/admin/stellar/escrow/partners', { name: 'Mainland Fleet', phone: '08030000001', kind: 'FLEET_OWNER' })).body.id;
+  const agentId = (await call('OWNER', 'POST', '/admin/stellar/escrow/partners', { name: 'Bayo Agent', kind: 'AGENT' })).body.id;
+  made.partners.push(fleetId, agentId);
+  const [fleet, agent] = await Promise.all([escrowClient.partner(fleetId), escrowClient.partner(agentId)]);
+  assert.notEqual(fleet.publicKey, agent.publicKey);
+  assert.equal((await s.service.signerFor(fleet.publicKey)).publicKey(), fleet.publicKey, 'their account is one of ours');
+
+  // Shares that make no sense never reach the contract.
+  const ask = (body, role = 'OWNER') => call(role, 'POST', '/admin/stellar/escrow/splits', body);
+  const phone = s.driver.phone;
+  assert.equal((await ask({ driverPhone: phone, fleetPartnerId: fleetId, fleetPercent: 20 }, 'STAFF')).status, 404);
+  for (const [bad, why] of [
+    [{ driverPhone: phone, fleetPartnerId: fleetId }, /share/], [{ driverPhone: phone, fleetPercent: 20 }, /share/],
+    [{ driverPhone: phone, fleetPartnerId: fleetId, fleetPercent: 90, agentPartnerId: agentId, agentPercent: 20 }, /100%/],
+    [{ driverPhone: phone, fleetPartnerId: fleetId, fleetPercent: -5 }, /100%/],
+    [{ driverPhone: phone, fleetPartnerId: agentId, fleetPercent: 20 }, /fleet owner/], [{ driverPhone: phone, agentPartnerId: fleetId, agentPercent: 5 }, /agent/],
+    [{ driverPhone: '+2348000000000', fleetPartnerId: fleetId, fleetPercent: 20 }, /No driver/], [{ driverPhone: s.rider.phone, fleetPartnerId: fleetId, fleetPercent: 20 }, /No driver/],
+  ]) { const r = await ask(bad); assert.equal(r.status, 400, JSON.stringify(bad)); assert.match(r.body.error, why); }
+  assert.equal(await prisma.driverSplit.count({ where: { driverId: s.driver.driverId } }), 0);
+
+  // Asked for; the partners' accounts cannot hold USDC yet: it waits, and says so.
+  assert.equal((await ask({ driverPhone: phone.replace('+234', '0'), fleetPartnerId: fleetId, fleetPercent: 20, agentPartnerId: agentId, agentPercent: 5 })).status, 200);
+  const mine = () => prisma.driverSplit.findUnique({ where: { driverId: s.driver.driverId } });
+  assert.equal(await s.service.splitStep(), 'idle');
+  assert.match((await mine()).lastError, /not ready/);
+  assert.deepEqual(s.chain.sent, []);
+  s.chain.purse.set(fleet.publicKey, 0n); s.chain.purse.set(agent.publicKey, 0n);
+  // Sent once; not seen yet: waited for, never sent again.
+  s.chain.hold = true;
+  assert.equal(await s.service.splitStep(), 'waiting');
+  assert.equal(await s.service.splitStep(), 'waiting');
+  assert.deepEqual(s.chain.sent, ['set_split']);
+  s.chain.hold = false;
+  await s.service.splitStep();
+  let row = await mine();
+  assert.deepEqual([row.status, row.fleetBps, row.agentBps, Boolean(row.txHash), row.pendingHash], ['SET', 2000, 500, true, null]);
+  assert.deepEqual(s.chain.registry.get(s.driver.key), { fleet: fleet.publicKey, fleetBps: 2000, agent: agent.publicKey, agentBps: 500 });
+  assert.equal(await s.service.splitStep(), 'idle');
+  assert.deepEqual(s.chain.sent, ['set_split']);
+
+  // The contract will not take it: it says why and is not tried again.
+  assert.equal((await ask({ driverPhone: phone, agentPartnerId: agentId, agentPercent: 2.5 })).status, 200);
+  s.chain.refuse = { call: 'set_split', once: true, error: new EscrowRefused('refused by the contracts (error 3)', 3) };
+  await s.service.splitStep();
+  row = await mine();
+  assert.deepEqual([row.status, row.agentBps], ['FAILED', 250]);
+  assert.match(row.lastError, /refused/);
+  assert.equal(await s.service.splitStep(), 'idle');
+  assert.equal(s.chain.registry.get(s.driver.key).fleetBps, 2000, 'what the contract has is what it had');
+
+  // Asked again, as it was: the job's own pass sends it before any fare, and a whole ride pays all three.
+  assert.equal((await ask({ driverPhone: phone, fleetPartnerId: fleetId, fleetPercent: 20, agentPartnerId: agentId, agentPercent: 5 })).status, 200);
+  await s.service.pass();
+  assert.equal((await mine()).status, 'SET');
+  await s.book();
+  for (const status of ['IN_PROGRESS', 'COMPLETED']) { await s.set({ status }); await s.tick(6); }
+  const t = await s.row(); const want = sharesOf(t);
+  assert.deepEqual([t.status, t.fleetKey, t.agentKey], ['RELEASED', fleet.publicKey, agent.publicKey]);
+  assert.deepEqual([s.chain.purse.get(fleet.publicKey), s.chain.purse.get(agent.publicKey), s.chain.purse.get(s.driver.key)], [want.fleet, want.agent, want.driver]);
+
+  // The admin page: the shares, the partners, what each was paid; phones for owners only. The reviewer's file: no person.
+  const staff = (await call('STAFF', 'GET', '/admin/stellar/escrow')).body;
+  assert.equal(staff.shares.contract.id, SPLIT);
+  assert.deepEqual(staff.shares.partners.map((x) => [x.name, x.kind, x.phone]).sort(), [['Bayo Agent', 'AGENT', null], ['Mainland Fleet', 'FLEET_OWNER', null]]);
+  const link = staff.shares.drivers.find((x) => x.driver.key === s.driver.key);
+  assert.deepEqual([link.driver.name, link.driver.phone, link.driverPercent, link.fleet.name, link.fleet.percent, link.agent.percent, link.status, Boolean(link.tx.url)], ['Tunde', null, 75, 'Mainland Fleet', 20, 5, 'SET', true]);
+  const seen = staff.trips.find((x) => x.id === t.id);
+  assert.deepEqual([seen.split.fleet.key, seen.split.fleet.percent, seen.split.fleet.paid, seen.split.agent.percent], [fleet.publicKey, 20, S.usdcText(want.fleet), 5]);
+  const owner = (await call('OWNER', 'GET', '/admin/stellar/escrow')).body;
+  assert.equal(owner.shares.partners.find((x) => x.kind === 'FLEET_OWNER').phone, '08030000001');
+  const file = JSON.stringify((await call('OWNER', 'GET', '/admin/stellar/escrow/evidence')).body);
+  for (const person of ['Mainland Fleet', 'Bayo Agent', '08030000001', phone, '"Tunde"']) assert.ok(!file.includes(person), `${person} is in the evidence`);
+  assert.ok(file.includes(fleet.publicKey) && file.includes(SPLIT));
+  assert.equal(JSON.parse(file).summary.sharedWithAPartner >= 1, true);
+  server.close();
+});
+
+test('no split contract set: no partner or shares can be added, and the page says there is none', async () => {
+  const s = await scene();
+  assert.equal(await s.service.askSplit({ driverId: s.driver.driverId }, 'Owner'), 'The split contract is not set up.');
+  assert.equal(await s.service.splitStep(), 'idle');
+  const server = http.createServer((req, res) => void handleStellarRoute(req, res, { jwtSecret: 'escrow-split-off-test-secret-3-dec-2026', adminApiKey: 'no', stellar: null, escrow: s.service }, new URL(req.url, 'http://x')));
+  await new Promise((r) => server.listen(0, r));
+  const a = await prisma.adminUser.create({ data: { username: `esc-${randomUUID().slice(0, 8)}`, passwordHash: 'x', name: 'Owner', role: 'OWNER' } });
+  made.admins.push(a.id);
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${local.createLocalAccessToken(a.id, 'escrow-split-off-test-secret-3-dec-2026', 600)}` };
+  const base = `http://127.0.0.1:${server.address().port}/admin/stellar/escrow`;
+  assert.equal((await fetch(`${base}/partners`, { method: 'POST', headers, body: JSON.stringify({ name: 'X', kind: 'AGENT' }) })).status, 409);
+  assert.equal((await fetch(`${base}/splits`, { method: 'POST', headers, body: JSON.stringify({ driverPhone: s.driver.phone }) })).status, 409);
+  const page = await (await fetch(base, { headers })).json();
+  assert.deepEqual(page.shares, { contract: null, partners: [], drivers: [] });
+  server.close();
+});
+
+test('settings: the split contract is optional, must be a contract, and never the escrow itself', () => {
+  const stellar = { masterSeed: randomBytes(32), networkPassphrase: sdk.Networks.TESTNET };
+  const on = { ESCROW_ENABLED: 'true', ESCROW_CONTRACT_ID: CONTRACT };
+  assert.equal(S.escrowConfigFromEnv(stellar, on).splitContractId, null);
+  assert.equal(S.escrowConfigFromEnv(stellar, { ...on, ESCROW_SPLIT_CONTRACT_ID: ` ${SPLIT} ` }).splitContractId, SPLIT);
+  for (const bad of ['nope', CONTRACT, sdk.Keypair.random().publicKey()]) {
+    assert.throws(() => S.escrowConfigFromEnv(stellar, { ...on, ESCROW_SPLIT_CONTRACT_ID: bad }), /ESCROW_SPLIT_CONTRACT_ID/);
+    assert.equal(S.buildEscrow(stellar, async () => {}, { ...on, ESCROW_SPLIT_CONTRACT_ID: bad }), null, 'wrong: the escrow is off and says so, the gateway still starts');
+  }
+});
+
+test('shares are worked out as the contract does: partners rounded down, the rest the driver\'s', () => {
+  assert.deepEqual(S.sharesOf(10n, 3333, 3333), { toDriverUnits: 4n, toFleetUnits: 3n, toAgentUnits: 3n });
+  assert.deepEqual(S.sharesOf(1n, 9999, 0), { toDriverUnits: 1n, toFleetUnits: 0n, toAgentUnits: 0n });
+  assert.deepEqual(S.sharesOf(80_000_000n, 2000, 500), { toDriverUnits: 60_000_000n, toFleetUnits: 16_000_000n, toAgentUnits: 4_000_000n });
+  assert.deepEqual(S.sharesOf(7n, null, null), { toDriverUnits: 7n, toFleetUnits: 0n, toAgentUnits: 0n });
 });
 
 test('off: the admin page says so, and the other Stellar paths are as they were', async () => {

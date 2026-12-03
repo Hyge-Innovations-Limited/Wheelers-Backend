@@ -11,6 +11,10 @@ import type { ContractState, EscrowCall } from './decide';
 export interface EscrowChainConfig { rpcUrl: string; contractId: string; usdcIssuer: string; networkPassphrase: string }
 export interface ChainTrip { state: ContractState; amount: bigint; commission: bigint; cancelFeeBps: number; lockedAt: Date; expiresAt: Date }
 export interface ChainEvent { id: string; name: string; tripKey: string; ledger: number; txHash: string; at: Date; data: Record<string, unknown> }
+/** A trip as the split contract has it: who really drives it, and the shares it was locked with (null: nobody). */
+export interface ChainSplit { driver: string; fleet: string | null; fleetBps: number; agent: string | null; agentBps: number }
+/** Another of our contracts a call is for (the split contract, the reputation contract), and how it names its refusals. */
+export interface ChainTarget { contractId: string; errors: Record<number, string> }
 export interface Prepared { hash: string; envelope: string }
 
 /** The contract (or the network, on a dry run) said no: trying the same again will not help. */
@@ -24,10 +28,17 @@ export const ESCROW_ERRORS: Record<number, string> = {
   9: 'someone cannot receive USDC', 10: 'two parties are the same',
 };
 
+/** What the split contract says when it refuses. A call through it can also be refused by the escrow beneath it. */
+export const SPLIT_ERRORS: Record<number, string> = {
+  1: 'already locked', 2: 'no such trip', 3: 'the shares do not add up', 4: 'not in that state', 5: 'someone cannot receive USDC', 6: 'two parties are the same', 7: 'bad amount',
+};
+
 export interface EscrowChain {
   trip(tripKey: string): Promise<ChainTrip | null>;
-  /** Built, dry-run and signed, not sent: its hash is known first. Throws EscrowRefused. */
-  prepare(call: EscrowCall, args: xdr.ScVal[], signers: Keypair[]): Promise<Prepared>;
+  /** The same trip in the split contract. Null: not locked through it. */
+  splitTrip(splitContractId: string, tripKey: string): Promise<ChainSplit | null>;
+  /** Built, dry-run and signed, not sent: its hash is known first. Throws EscrowRefused. `target`: another of our contracts; the escrow when left out. */
+  prepare(call: EscrowCall | string, args: xdr.ScVal[], signers: Keypair[], target?: ChainTarget): Promise<Prepared>;
   /** The USDC line, opened by `who`, paid by the operator. */
   prepareTrust(who: Keypair): Promise<Prepared>;
   prepareUsdc(from: Keypair, to: string, units: bigint): Promise<Prepared>;
@@ -40,7 +51,8 @@ export interface EscrowChain {
   usdc(publicKey: string): Promise<bigint | null>;
   contractUsdc(): Promise<bigint>;
   exists(publicKey: string): Promise<boolean>;
-  events(after: string | null): Promise<ChainEvent[]>;
+  /** `contractId`: another of our contracts; the escrow when left out. */
+  events(after: string | null, contractId?: string): Promise<ChainEvent[]>;
 }
 
 export const tripArg = (tripKey: string) => xdr.ScVal.scvBytes(Buffer.from(tripKey, 'hex'));
@@ -83,12 +95,12 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
     return builder.build();
   }
   type Simulated = { error?: string; transactionData?: string; minResourceFee?: string; latestLedger: number; results?: Array<{ auth?: string[]; xdr: string }> };
-  const simulate = async (operation: xdr.Operation): Promise<Simulated> => {
+  const simulate = async (operation: xdr.Operation, errors: Record<number, string> = ESCROW_ERRORS): Promise<Simulated> => {
     const sim = await rpc<Simulated>('simulateTransaction', { transaction: (await build(operation, 100)).toXDR() });
     if (sim.error) {
       const code = /Error\(Contract, #(\d+)\)/.exec(sim.error);
       const number = code ? Number(code[1]) : null;
-      throw new EscrowRefused(number !== null ? ESCROW_ERRORS[number] ?? `contract error ${number}` : sim.error.split('\n')[0]!.slice(0, 200), number);
+      throw new EscrowRefused(number !== null ? errors[number] ?? `contract error ${number}` : sim.error.split('\n')[0]!.slice(0, 200), number);
     }
     return sim;
   };
@@ -101,9 +113,18 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       return { state: STATES[t.state]!, amount: t.amount, commission: t.commission, cancelFeeBps: t.cancel_fee_bps, lockedAt: new Date(Number(t.locked_at) * 1000), expiresAt: new Date(Number(t.expires_at) * 1000) };
     },
 
-    async prepare(call, args, signers) {
-      const plainCall = contract.call(call, ...args);
-      const first = await simulate(plainCall);
+    async splitTrip(splitContractId, tripKey) {
+      const sim = await simulate(new Contract(splitContractId).call('trip', tripArg(tripKey)), SPLIT_ERRORS);
+      const t = scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as { driver: string; split: { fleet: string | null; fleet_bps: number; agent: string | null; agent_bps: number } } | null | undefined;
+      if (!t) return null;
+      return { driver: t.driver, fleet: t.split.fleet ?? null, fleetBps: Number(t.split.fleet_bps), agent: t.split.agent ?? null, agentBps: Number(t.split.agent_bps) };
+    },
+
+    async prepare(call, args, signers, target) {
+      const plainCall = (target ? new Contract(target.contractId) : contract).call(call, ...args);
+      // A call through another contract can be refused by either: its own names for its own numbers would mislead.
+      const errors = target ? Object.fromEntries(Object.keys({ ...ESCROW_ERRORS, ...target.errors }).map((n) => [n, `refused by the contracts (error ${n})`])) : ESCROW_ERRORS;
+      const first = await simulate(plainCall, errors);
       const auth: xdr.SorobanAuthorizationEntry[] = [];
       for (const raw of first.results?.[0]?.auth ?? []) {
         const e = xdr.SorobanAuthorizationEntry.fromXDR(raw, 'base64');
@@ -115,7 +136,7 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
         auth.push(await authorizeEntry(e, signer, first.latestLedger + 24, config.networkPassphrase));
       }
       const operation = Operation.invokeHostFunction({ func: plainCall.body().invokeHostFunctionOp().hostFunction(), auth });
-      const sim = await simulate(operation);
+      const sim = await simulate(operation, errors);
       const fee = 1_000 + Number(sim.minResourceFee ?? 0);
       if (!(fee > 0) || fee > MAX_FEE_STROOPS) throw new EscrowRefused(`the fee is too high (${fee} stroops)`, null);
       const tx = await build(operation, fee, sim.transactionData);
@@ -175,7 +196,7 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
 
     exists: async (publicKey) => (await accountEntry(publicKey)) !== null,
 
-    async events(after) {
+    async events(after, contractId = config.contractId) {
       const out: ChainEvent[] = [];
       const health = await rpc<{ latestLedger: number; oldestLedger: number }>('getHealth');
       // From just after the last one kept; the first time (or after a long stop), all the network still has.
@@ -186,7 +207,7 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       if (startLedger !== undefined && startLedger > health.latestLedger) return out;
       for (let page = 0; page < 40; page += 1) {
         const r: { events: Array<{ id: string; ledger: number; ledgerClosedAt: string; txHash: string; topic: string[]; value: string }>; cursor?: string; latestLedger: number } = await rpc('getEvents', {
-          ...(cursor ? {} : { startLedger }), filters: [{ type: 'contract', contractIds: [config.contractId] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) },
+          ...(cursor ? {} : { startLedger }), filters: [{ type: 'contract', contractIds: [contractId] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) },
         });
         for (const e of r.events) {
           const [name, trip] = e.topic.map((t) => scValToNative(xdr.ScVal.fromXDR(t, 'base64')) as unknown);

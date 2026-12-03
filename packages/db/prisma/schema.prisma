@@ -2408,6 +2408,15 @@ model EscrowTrip {
   attempts        Int        @default(0)
   nextTryAt       DateTime?
   lastError       String?
+  /// The split contract this fare was locked through. Null: straight on the escrow, the driver paid directly.
+  splitContractId String?
+  /// The shares it was locked with, read from the split contract once the lock landed (0 and null: nobody).
+  fleetKey        String?
+  fleetBps        Int?
+  agentKey        String?
+  agentBps        Int?
+  toFleetUnits    BigInt?
+  toAgentUnits    BigInt?
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
   txs             EscrowTx[]
@@ -2445,4 +2454,44 @@ model EscrowEvent {
 
   @@index([tripKey])
   @@index([contractId, ledger])
+}
+
+/// A fleet owner or an agent who is paid a share of their drivers' escrow fares (Stellar Testnet). Their account is
+/// one of ours (StellarAccount, role "partner:<id>").
+model StellarPartner {
+  id        String   @id @default(uuid())
+  name      String
+  phone     String?
+  /// FLEET_OWNER or AGENT.
+  kind      String
+  publicKey String   @unique
+  createdBy String
+  createdAt DateTime @default(now())
+
+  @@index([kind])
+}
+
+/// A driver's shares as an owner asked for them, and whether the split contract has them yet. One row a driver: the
+/// contract's events are the history.
+model DriverSplit {
+  id             String    @id @default(uuid())
+  driverId       String    @unique
+  driverKey      String
+  contractId     String
+  fleetPartnerId String?
+  /// Basis points of what the escrow pays for the driver (the fare less Wheelers' commission).
+  fleetBps       Int       @default(0)
+  agentPartnerId String?
+  agentBps       Int       @default(0)
+  /// PENDING: to be sent; SET: on the contract; FAILED: the contract would not take it.
+  status         String    @default("PENDING")
+  pendingHash    String?
+  pendingAt      DateTime?
+  txHash         String?
+  lastError      String?
+  setBy          String
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status])
 }

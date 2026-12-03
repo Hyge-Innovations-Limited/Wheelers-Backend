@@ -3,6 +3,8 @@
  * The trip escrow on Stellar TESTNET (contracts/trip-escrow).
  *
  *   npm run escrow -- deploy            puts the contract on testnet; prints the line for .env
+ *   npm run escrow -- deploy-split      the split contract (contracts/trip-split) beside it; needs ESCROW_CONTRACT_ID
+ *   npm run escrow -- deploy-reputation the rating contract (contracts/driver-reputation); needs both IDs above
  *   npm run escrow -- status            Wheelers' accounts, the testers, what the contract holds
  *   npm run escrow -- fund 10           sends 10 test USDC from the treasury to each listed rider short of it
  *   npm run escrow -- sweep             drivers' test USDC back to the treasury, to go round again
@@ -17,7 +19,7 @@ const { prisma } = require('@wheleers/db');
 const { stellarConfigFromEnv } = require('../apps/api-gateway/dist/stellar/config.js');
 const { createHorizonNetwork } = require('../apps/api-gateway/dist/stellar/network.js');
 const { buildEscrow, TESTNET_USDC_ISSUER, usdcText } = require('../apps/api-gateway/dist/stellar/escrow/service.js');
-const { deployEscrow } = require('../apps/api-gateway/dist/stellar/escrow/deploy.js');
+const { deployEscrow, deployBeside } = require('../apps/api-gateway/dist/stellar/escrow/deploy.js');
 
 const say = (...words) => console.log(...words);
 
@@ -40,6 +42,22 @@ async function main() {
     say(`Contract   https://stellar.expert/explorer/testnet/contract/${done.contractId}`);
     say('\nPut this in .env:\n');
     say(`ESCROW_CONTRACT_ID=${done.contractId}`);
+    return;
+  }
+
+  if (what === 'deploy-split' || what === 'deploy-reputation') {
+    const split = what === 'deploy-split';
+    const [escrowId, splitId] = [process.env.ESCROW_CONTRACT_ID, process.env.ESCROW_SPLIT_CONTRACT_ID];
+    if (!escrowId) throw new Error('ESCROW_CONTRACT_ID is not in .env: the escrow comes first.');
+    if (!split && !splitId) throw new Error('ESCROW_SPLIT_CONTRACT_ID is not in .env: the split contract comes first.');
+    const wasm = readFileSync(new URL(`../contracts/wasm/${split ? 'trip_split' : 'driver_reputation'}.wasm`, import.meta.url));
+    say(`Putting the ${split ? 'split' : 'rating'} contract on testnet (about a minute)…`);
+    const done = await deployBeside(escrow, wasm, split ? [escrowId] : [escrowId, splitId]);
+    say(`Code hash  ${done.wasmHash}`);
+    for (const tx of done.txs) say(`           https://stellar.expert/explorer/testnet/tx/${tx}`);
+    say(`Contract   https://stellar.expert/explorer/testnet/contract/${done.contractId}`);
+    say('\nPut this in .env:\n');
+    say(`${split ? 'ESCROW_SPLIT_CONTRACT_ID' : 'REPUTATION_CONTRACT_ID'}=${done.contractId}`);
     return;
   }
 
@@ -69,7 +87,7 @@ async function main() {
     }
     return;
   }
-  throw new Error('Use: deploy, status, fund or sweep.');
+  throw new Error('Use: deploy, deploy-split, deploy-reputation, status, fund or sweep.');
 }
 
 main()

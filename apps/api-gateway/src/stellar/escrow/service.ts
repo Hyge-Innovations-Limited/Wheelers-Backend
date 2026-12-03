@@ -1,9 +1,10 @@
- import { xdr, type Keypair } from '@stellar/stellar-sdk';
+ import { randomUUID } from 'node:crypto';
+import { nativeToScVal, xdr, type Keypair } from '@stellar/stellar-sdk';
 import { calculateRideFees } from '@wheleers/config';
 import { ESCROW_OPEN, escrowClient, prisma, rideClient, stellarClient, type EscrowTripRow } from '@wheleers/db';
 import { keypairAt } from '../keys';
 import type { StellarConfig } from '../config';
-import { addressArg, createEscrowChain, EscrowRefused, tripArg, unitsArg, type ChainTrip, type EscrowChain } from './chain';
+import { addressArg, createEscrowChain, EscrowRefused, SPLIT_ERRORS, tripArg, unitsArg, type ChainTarget, type ChainTrip, type EscrowChain } from './chain';
 import { decide, type EscrowCall } from './decide';
 
 /**
@@ -15,7 +16,12 @@ import { decide, type EscrowCall } from './decide';
  * kept before it is sent, so a step cut short is looked up, never repeated; and the contract itself refuses a repeat.
  */
 
-export interface EscrowConfig { contractId: string; usdcIssuer: string; rpcUrl: string; testers: ReadonlySet<string> }
+export interface EscrowConfig {
+  contractId: string; usdcIssuer: string; rpcUrl: string; testers: ReadonlySet<string>;
+  /** The split contract (grant deliverable 2). Set: a new fare is locked through it, and what the escrow pays for the
+   *  driver is shared with their fleet owner and agent. Not set: every fare straight on the escrow, as before. */
+  splitContractId?: string | null;
+}
 
 /** Circle's test USDC on Stellar Testnet. */
 export const TESTNET_USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
@@ -30,7 +36,9 @@ export function escrowConfigFromEnv(stellar: StellarConfig | null, env: NodeJS.P
   const contractId = (env.ESCROW_CONTRACT_ID ?? '').trim();
   if (!/^C[A-Z2-7]{55}$/.test(contractId)) throw new Error('[escrow] ESCROW_CONTRACT_ID must be the contract the deploy printed (it starts with C).');
   const testers = new Set((env.ESCROW_TESTERS ?? '').split(/[,\s]+/).filter(Boolean).map(phoneKey));
-  return { contractId, usdcIssuer: (env.ESCROW_USDC_ISSUER ?? TESTNET_USDC_ISSUER).trim(), rpcUrl, testers };
+  const splitContractId = (env.ESCROW_SPLIT_CONTRACT_ID ?? '').trim() || null;
+  if (splitContractId && (!/^C[A-Z2-7]{55}$/.test(splitContractId) || splitContractId === contractId)) throw new Error('[escrow] ESCROW_SPLIT_CONTRACT_ID must be the split contract the deploy printed (it starts with C, and is not the escrow).');
+  return { contractId, usdcIssuer: (env.ESCROW_USDC_ISSUER ?? TESTNET_USDC_ISSUER).trim(), rpcUrl, testers, splitContractId };
 }
 
 export interface UsdRate { ngnPerUsdc: number; at: string }
@@ -55,6 +63,19 @@ export function createUsdRate(fetcher: (url: string) => Promise<{ ok: boolean; j
 
 /** A choice, as the contract takes it. */
 const unitArg = (n: number) => xdr.ScVal.scvU32(n);
+/** Somebody or nobody, as the contract takes it. */
+const maybeAddressArg = (publicKey: string | null | undefined) => (publicKey ? addressArg(publicKey) : nativeToScVal(null));
+/** The calls that go through the split contract when a fare was locked through it. Arrive, start and expire stay on the escrow. */
+const THROUGH_SPLIT: ReadonlySet<string> = new Set(['lock', 'release', 'cancel_by_rider', 'cancel_by_driver', 'resolve']);
+const BPS = 10_000;
+/** What the escrow pays for the driver, shared as the split contract shares it: the partners' parts rounded down, the rest the driver's. */
+export function sharesOf(net: bigint, fleetBps: number | null, agentBps: number | null): { toDriverUnits: bigint; toFleetUnits: bigint; toAgentUnits: bigint } {
+  const toFleetUnits = (net * BigInt(fleetBps ?? 0)) / BigInt(BPS);
+  const toAgentUnits = (net * BigInt(agentBps ?? 0)) / BigInt(BPS);
+  return { toDriverUnits: net - toFleetUnits - toAgentUnits, toFleetUnits, toAgentUnits };
+}
+
+export type SplitAsk = { driverId?: string; driverPhone?: string; fleetPartnerId?: string | null; fleetBps?: number; agentPartnerId?: string | null; agentBps?: number };
 /** Naira as USDC units, rounded up for what the rider pays. */
 export const unitsOf = (ngn: number, ngnPerUsdc: number): bigint => BigInt(Math.ceil((ngn / ngnPerUsdc) * 1e7 - 1e-6));
 export const usdcText = (units: bigint): string => {
@@ -133,6 +154,7 @@ export function createEscrowService(deps: EscrowDeps) {
       row = await escrowClient.begin({
         rideId: input.rideId, riderId: input.riderId, driverId: input.driverId, driverUserId: input.driverUserId, riderKey: rider.publicKey, driverKey: driver.publicKey,
         contractId: config.contractId, amountUnits, commissionUnits: commissionUnits < amountUnits ? commissionUnits : amountUnits, fareNgn: input.fareNgn, ngnPerUsdc: rate.ngnPerUsdc,
+        splitContractId: config.splitContractId ?? null,
       });
       if (!row) return { ok: false, code: 'BUSY' };
     }
@@ -160,8 +182,15 @@ export function createEscrowService(deps: EscrowDeps) {
     return [];
   }
 
+  const splitTarget = (contractId: string): ChainTarget => ({ contractId, errors: SPLIT_ERRORS });
+
   /** Our row, as the contract has it. */
   async function follow(t: EscrowTripRow, on: ChainTrip): Promise<EscrowTripRow> {
+    // Locked through the split contract: the shares it was locked with, read once (they never change for a trip).
+    if (t.splitContractId && t.fleetBps === null) {
+      const shares = await chain.splitTrip(t.splitContractId, t.tripKey).catch(() => null);
+      if (shares) t = await escrowClient.update(t.id, { fleetKey: shares.fleet, fleetBps: shares.fleetBps, agentKey: shares.agent, agentBps: shares.agentBps });
+    }
     const status = OPEN_STATUS[on.state] ?? FINAL[on.state]!;
     if (status === t.status && t.expiresAt) return t;
     const ended = Boolean(FINAL[on.state]);
@@ -173,13 +202,17 @@ export function createEscrowService(deps: EscrowDeps) {
   /** Where the fare went, by the contract's own rules (the events say the same; the admin page compares). */
   function payouts(t: EscrowTripRow, on: ChainTrip) {
     const all = on.amount;
-    const paid = { toRiderUnits: 0n, toDriverUnits: all - on.commission, toTreasuryUnits: on.commission };
-    const back = { toRiderUnits: all, toDriverUnits: 0n, toTreasuryUnits: 0n };
+    const none = t.splitContractId ? { toFleetUnits: 0n, toAgentUnits: 0n } : {};
+    const paid = t.splitContractId
+      ? { toRiderUnits: 0n, ...sharesOf(all - on.commission, t.fleetBps, t.agentBps), toTreasuryUnits: on.commission }
+      : { toRiderUnits: 0n, toDriverUnits: all - on.commission, toTreasuryUnits: on.commission };
+    const back = { toRiderUnits: all, toDriverUnits: 0n, toTreasuryUnits: 0n, ...none };
     if (on.state === 'Released') return paid;
     if (on.state === 'Resolved') return t.resolveOutcome === 'PAY_DRIVER' ? paid : back;
     if (t.pendingCall === 'cancel_by_rider' || t.cancelledBy === 'rider') {
       const fee = t.status === 'ARRIVED' ? (all * BigInt(on.cancelFeeBps)) / 10_000n : 0n;
-      return { toRiderUnits: all - fee, toDriverUnits: fee, toTreasuryUnits: 0n };
+      // A cancellation fee is the driver's alone.
+      return { toRiderUnits: all - fee, toDriverUnits: fee, toTreasuryUnits: 0n, ...none };
     }
     return back;
   }
@@ -223,7 +256,7 @@ export function createEscrowService(deps: EscrowDeps) {
     try {
       const extra = call === 'resolve' ? [unitArg(t.resolveOutcome === 'PAY_DRIVER' ? 1 : 0)] : [];
       const signers = call === 'resolve' ? [await accounts.admin()] : await signersFor(call, t);
-      prepared = await chain.prepare(call, [...argsFor(call, t), ...extra], signers);
+      prepared = await chain.prepare(call, [...argsFor(call, t), ...extra], signers, t.splitContractId && THROUGH_SPLIT.has(call) ? splitTarget(t.splitContractId) : undefined);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       // A lock the contract will not take (no USDC, no line, paused) never becomes one: closed, nothing moved.
@@ -257,6 +290,8 @@ export function createEscrowService(deps: EscrowDeps) {
     busy = true;
     let moved = 0;
     try {
+      // A driver's shares an owner asked for: sent and seen before any fare's transaction (one sequence number).
+      for (let i = 0; i < 12 && (await splitStep().catch((error) => { console.warn('[escrow] shares not set', { error: error instanceof Error ? error.message : String(error) }); return 'idle' as const; })) === 'waiting'; i += 1) await sleep(deps.lockWaitMs === 0 ? 0 : 900);
       for (const t of await escrowClient.due(now())) {
         try {
           let r = await step(t.id);
@@ -275,12 +310,22 @@ export function createEscrowService(deps: EscrowDeps) {
 
   async function readEvents(): Promise<number> {
     const events = await chain.events(await escrowClient.lastEventId(config.contractId));
-    const kept = await escrowClient.addEvents(events.map((e) => ({ id: e.id, contractId: config.contractId, name: e.name, tripKey: e.tripKey, ledger: e.ledger, txHash: e.txHash, at: e.at, data: e.data as object })));
+    let kept = await escrowClient.addEvents(events.map((e) => ({ id: e.id, contractId: config.contractId, name: e.name, tripKey: e.tripKey, ledger: e.ledger, txHash: e.txHash, at: e.at, data: e.data as object })));
     // What the contract says it paid is what is written.
     for (const e of events) {
       const n = (k: string) => BigInt(String(e.data[k] ?? '0'));
-      if (e.name === 'released') await escrowClient.payoutByKey(e.tripKey, { toRiderUnits: 0n, toDriverUnits: n('to_driver'), toTreasuryUnits: n('to_treasury') });
+      // To "the driver" of a fare locked through the split contract is to that contract: its own event says who got what.
+      if (e.name === 'released') await escrowClient.payoutByKey(e.tripKey, { toRiderUnits: 0n, toDriverUnits: n('to_driver'), toTreasuryUnits: n('to_treasury') }, { direct: true });
       if (e.name === 'cancelled') await escrowClient.payoutByKey(e.tripKey, { toRiderUnits: n('to_rider'), toDriverUnits: n('to_driver'), toTreasuryUnits: 0n, cancelledBy: e.data.by_rider === true ? 'rider' : 'driver' });
+    }
+    const split = config.splitContractId;
+    if (split) {
+      const shared = await chain.events(await escrowClient.lastEventId(split), split);
+      kept += await escrowClient.addEvents(shared.map((e) => ({ id: e.id, contractId: split, name: e.name, tripKey: e.tripKey, ledger: e.ledger, txHash: e.txHash, at: e.at, data: e.data as object })));
+      for (const e of shared) {
+        const n = (k: string) => BigInt(String(e.data[k] ?? '0'));
+        if (e.name === 'shared') await escrowClient.payoutByKey(e.tripKey, { toDriverUnits: n('to_driver'), toFleetUnits: n('to_fleet'), toAgentUnits: n('to_agent') });
+      }
     }
     return kept;
   }
@@ -302,6 +347,11 @@ export function createEscrowService(deps: EscrowDeps) {
     }
     const treasury = await accounts.treasury();
     if ((await chain.usdc(treasury.publicKey())) === null) await sendAndSee(await chain.prepareTrust(treasury));
+    // Fleet owners and agents: an account each, able to hold USDC, before a driver's shares can name them.
+    for (const p of config.splitContractId ? await escrowClient.partners() : []) {
+      if (!(await chain.exists(p.publicKey))) await deps.fund(p.publicKey);
+      if ((await chain.usdc(p.publicKey)) === null) await sendAndSee(await chain.prepareTrust(await signerFor(p.publicKey)));
+    }
     for (const user of await testers()) {
       if (user.usdc === null && user.publicKey && user.opened) await sendAndSee(await chain.prepareTrust(await signerFor(user.publicKey)));
     }
@@ -320,11 +370,81 @@ export function createEscrowService(deps: EscrowDeps) {
     return out;
   }
 
+  /* ── fleet owners, agents and drivers' shares (the split contract) ── */
+
+  /** A fleet owner or an agent: one of our accounts, opened by the job. */
+  async function addPartner(input: { name: string; phone?: string | null; kind: 'FLEET_OWNER' | 'AGENT'; by: string }) {
+    const id = randomUUID();
+    const account = await escrowClient.ownAccount(`partner:${id}`, (i) => keyAt(i).publicKey());
+    return escrowClient.addPartner({ id, name: input.name.trim().slice(0, 80), phone: input.phone?.trim().slice(0, 20) || null, kind: input.kind, publicKey: account.publicKey, createdBy: input.by.slice(0, 120) });
+  }
+
+  /** An owner sets a driver's shares; the job sends it, signed by the admin and the driver. A string: why not. */
+  async function askSplit(ask: SplitAsk, by: string): Promise<string | { id: string }> {
+    const split = config.splitContractId;
+    if (!split) return 'The split contract is not set up.';
+    const [fleetBps, agentBps] = [ask.fleetBps ?? 0, ask.agentBps ?? 0];
+    if (![fleetBps, agentBps].every((n) => Number.isInteger(n) && n >= 0 && n <= BPS) || fleetBps + agentBps > BPS) return 'The shares must be whole numbers from 0% to 100%, and no more than 100% together.';
+    const fleetId = ask.fleetPartnerId || null; const agentId = ask.agentPartnerId || null;
+    if ((fleetBps > 0) !== Boolean(fleetId) || (agentBps > 0) !== Boolean(agentId)) return 'A share needs somebody to take it, and somebody named needs a share.';
+    const [fleet, agent] = await Promise.all([fleetId ? escrowClient.partner(fleetId) : null, agentId ? escrowClient.partner(agentId) : null]);
+    if (fleetId && fleet?.kind !== 'FLEET_OWNER') return 'That is not a fleet owner.';
+    if (agentId && agent?.kind !== 'AGENT') return 'That is not an agent.';
+    const digits = ask.driverPhone ? phoneKey(ask.driverPhone) : null;
+    const driver = ask.driverId
+      ? await prisma.driver.findUnique({ where: { id: ask.driverId }, select: { id: true, userId: true } })
+      : digits ? await prisma.driver.findFirst({ where: { user: { phone: { in: [`+${digits}`, digits] } } }, select: { id: true, userId: true } }) : null;
+    if (!driver) return 'No driver with that phone number.';
+    const account = await stellarClient.accountForUser(driver.userId);
+    if (!account?.openedAt || !(await isTester(driver.userId))) return 'That driver is not a listed tester with a Stellar account yet.';
+    const row = await escrowClient.askSplit({ driverId: driver.id, driverKey: account.publicKey, contractId: split, fleetPartnerId: fleetId, fleetBps, agentPartnerId: agentId, agentBps, setBy: by.slice(0, 120) });
+    return { id: row.id };
+  }
+
+  /** One asked-for set of shares: sent once, its hash kept first, and looked up until it is sure. */
+  async function splitStep(): Promise<'waiting' | 'idle'> {
+    const split = config.splitContractId;
+    const s = split ? await escrowClient.pendingSplit(split) : null;
+    if (!split || !s) return 'idle';
+    if (s.pendingHash) {
+      const seen = await chain.result(s.pendingHash);
+      if (!seen) {
+        if (s.pendingAt && now().getTime() - s.pendingAt.getTime() < LOST_MS) return 'waiting';
+        await escrowClient.updateSplit(s.id, { pendingHash: null, pendingAt: null, lastError: 'sent, and never seen' });
+        return 'idle';
+      }
+      await escrowClient.updateSplit(s.id, seen.ok
+        ? { status: 'SET', txHash: s.pendingHash, pendingHash: null, pendingAt: null, lastError: null }
+        : { status: 'FAILED', pendingHash: null, pendingAt: null, lastError: 'it failed on the network' });
+      return 'idle';
+    }
+    const [fleet, agent] = await Promise.all([s.fleetPartnerId ? escrowClient.partner(s.fleetPartnerId) : null, s.agentPartnerId ? escrowClient.partner(s.agentPartnerId) : null]);
+    // A partner whose account cannot hold USDC yet (the job opens it within minutes): wait for it.
+    for (const p of [fleet, agent]) if (p && (await chain.usdc(p.publicKey)) === null) { await escrowClient.updateSplit(s.id, { lastError: `${p.name}'s account is not ready yet` }); return 'idle'; }
+    let prepared;
+    try {
+      const args = [addressArg(s.driverKey), unitArg(BPS - s.fleetBps - s.agentBps), maybeAddressArg(fleet?.publicKey), unitArg(s.fleetBps), maybeAddressArg(agent?.publicKey), unitArg(s.agentBps)];
+      prepared = await chain.prepare('set_split', args, [await accounts.admin(), await signerFor(s.driverKey)], splitTarget(split));
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      await escrowClient.updateSplit(s.id, error instanceof EscrowRefused ? { status: 'FAILED', lastError: why } : { lastError: why });
+      return 'idle';
+    }
+    await escrowClient.updateSplit(s.id, { pendingHash: prepared.hash, pendingAt: now(), lastError: null });
+    try {
+      await chain.send(prepared);
+    } catch (error) {
+      await escrowClient.updateSplit(s.id, { lastError: error instanceof Error ? error.message : String(error) });
+    }
+    console.info('[escrow] shares sent', { driverId: s.driverId, hash: prepared.hash });
+    return 'waiting';
+  }
+
   /** An owner decides a frozen fare; the job sends it. */
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, chain, signerFor, sendAndSee };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;
@@ -337,7 +457,7 @@ export function buildEscrow(stellar: StellarConfig | null, fund: (publicKey: str
     let service: EscrowService | null = null;
     const chain = createEscrowChain({ ...config, networkPassphrase: stellar.networkPassphrase }, () => service!.accounts.operator());
     service = createEscrowService({ config, masterSeed: stellar.masterSeed, chain, rate: createUsdRate(), fund });
-    console.info('[escrow] on (testnet)', { contractId: config.contractId, testers: config.testers.size });
+    console.info('[escrow] on (testnet)', { contractId: config.contractId, splitContractId: config.splitContractId ?? null, testers: config.testers.size });
     return service;
   } catch (error) {
     console.error('[escrow] OFF', { error: error instanceof Error ? error.message : String(error) });
