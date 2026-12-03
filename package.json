@@ -69,6 +69,7 @@
     "test:llm": "npm -w @wheleers/api-gateway run build && node --test test/llm-provider.test.js",
     "cash:reset": "node scripts/run-with-env.cjs node scripts/cash-reset.mjs",
     "escrow": "node scripts/run-with-env.cjs node scripts/stellar-escrow.mjs",
+    "preview:stellar": "node scripts/run-with-env.cjs node scripts/preview-stellar/api.cjs",
     "relayer:setup": "node scripts/relayer-setup.mjs",
     "relayer:up": "docker compose -f infra/relayer/docker-compose.yml up -d",
     "relayer:down": "docker compose -f infra/relayer/docker-compose.yml down",

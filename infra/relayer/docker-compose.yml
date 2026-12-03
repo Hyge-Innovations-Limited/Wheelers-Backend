@@ -4,15 +4,19 @@
 #   npm run relayer:up             starts it; it listens on this machine only (127.0.0.1:8087)
 #   npm run escrow -- relayer      its account, its XLM, what it has paid today
 #
-# It has its own small Redis, apart from the apps'. Nothing here is reachable from outside the machine: the gateway talks
-# to it on 127.0.0.1, and the docs say never to put a relayer on the public internet.
+# It has its own small Redis, apart from the apps'. By default nothing here is reachable from outside the machine: the
+# gateway talks to it on 127.0.0.1, and the docs say never to put a relayer on the public internet.
+#
+# On a server of its own: start it with RELAYER_BIND set to that server's PRIVATE address (never 0.0.0.0, never a public
+# one), let only the gateway's server reach port 8087 (the cloud firewall), and give the gateway
+# RELAYER_URL=http://<that private address>:8087.
 name: wheelers-relayer
 services:
   relayer:
     image: openzeppelin/openzeppelin-relayer:v1.10.0
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8087:8080"
+      - "${RELAYER_BIND:-127.0.0.1}:8087:8080"
     env_file: .env
     environment:
       REDIS_URL: redis://relayer-redis:6379

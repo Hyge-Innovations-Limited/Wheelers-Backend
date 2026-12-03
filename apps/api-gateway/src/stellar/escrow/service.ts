@@ -701,11 +701,12 @@ export function createEscrowService(deps: EscrowDeps) {
     const account = await stellarClient.accountForUser(userId);
     const key = account?.openedAt ? account.publicKey : null;
     const rep = config.reputationContractId;
-    const [usdc, waiting, score, trips, sent] = await Promise.all([
+    const [usdc, waiting, score, trips, sent, rate] = await Promise.all([
       key ? chain.usdc(key).catch(() => null) : null, escrowClient.withdrawalsWaiting(userId),
-      key && rep ? escrowClient.reputationByKey(key, rep) : null, escrowClient.forDriver(userId), escrowClient.withdrawalsFor(userId),
+      key && rep ? escrowClient.reputationByKey(key, rep) : null, escrowClient.forDriver(userId), escrowClient.withdrawalsFor(userId), deps.rate().catch(() => null),
     ]);
-    return { publicKey: key, usdcUnits: usdc, waitingUnits: waiting, score: score && score.trips > 0 ? { rating: score.ratings > 0 ? Math.round((score.stars / score.ratings) * 10) / 10 : null, ratings: score.ratings, trips: score.trips, contractId: rep! } : null, trips, sent };
+    // The naira worth of a USDC, so the app can show one balance for the account whatever it is held in.
+    return { publicKey: key, usdcUnits: usdc, waitingUnits: waiting, ngnPerUsdc: rate?.ngnPerUsdc ?? null, score: score && score.trips > 0 ? { rating: score.ratings > 0 ? Math.round((score.stars / score.ratings) * 10) / 10 : null, ratings: score.ratings, trips: score.trips, contractId: rep! } : null, trips, sent };
   }
 
   /** An owner decides a frozen fare; the job sends it. */

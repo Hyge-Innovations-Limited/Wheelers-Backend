@@ -109,10 +109,11 @@ async function handleEscrowMine(req: IncomingMessage, res: ServerResponse, deps:
   sendJson(res, 200, {
     enabled: true, network: 'testnet',
     account: mine.publicKey ? { publicKey: mine.publicKey, explorerUrl: explorerAccount(EXPLORER, mine.publicKey) } : null,
-    usdc: units(mine.usdcUnits), usdcOnItsWay: mine.waitingUnits > 0n ? usdcText(mine.waitingUnits) : null,
+    usdc: units(mine.usdcUnits), usdcOnItsWay: mine.waitingUnits > 0n ? usdcText(mine.waitingUnits) : null, ngnPerUsdc: mine.ngnPerUsdc,
     // Their record on the rating contract; null until it has a released trip of theirs.
     score: mine.score ? { rating: mine.score.rating, ratings: mine.score.ratings, trips: mine.score.trips, url: explorerContract(mine.score.contractId) } : null,
-    trips: mine.trips.map((t) => {
+    // Newest first by the time each row shows (when it ended, else when it was locked).
+    trips: [...mine.trips].sort((a, b) => (b.endedAt ?? b.lockedAt ?? b.createdAt).getTime() - (a.endedAt ?? a.lockedAt ?? a.createdAt).getTime()).map((t) => {
       const release = t.txs.find((x) => x.call === 'release' || x.call === 'resolve' || x.call === 'cancel_by_rider' || x.call === 'cancel_by_driver') ?? null;
       return {
         id: t.id, status: t.status, at: (t.endedAt ?? t.lockedAt ?? t.createdAt).toISOString(), fareNgn: Number(t.fareNgn),

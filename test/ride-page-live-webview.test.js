@@ -191,3 +191,46 @@ test('Decline with one offer, Decline all with two or more', async () => {
   await two.settle();
   assert.equal(two.el('decline-all').textContent, 'Decline', 'down to one');
 });
+
+/* ── a listed tester of the trip escrow: the driver's rating from the rating contract (Stellar Testnet) ── */
+
+const statsLines = (page) => {
+  const out = [];
+  const walk = (node) => { (node.children || []).forEach((c) => { if (c.className === 'who-stats') out.push(c.textContent); walk(c); }); };
+  walk(page.el('offer-list'));
+  return out;
+};
+
+test('an offer card reads the rating and trips the rating contract has for its driver, and says so; any other card is as it was', async () => {
+  opened.length = 0;
+  const page = await loadPage(server([
+    { ...offer('A', 2000), rating: 4.2, totalRides: 120, stellar: { rating: 4.8, trips: 23, url: 'https://stellar.expert/x' } },
+    { ...offer('B', 2100), rating: 4.2, totalRides: 120 },
+    { ...offer('C', 2200), rating: 4.2, totalRides: 120, stellar: { rating: null, trips: 1, url: 'https://stellar.expert/x' } },
+  ]));
+  assert.deepEqual(statsLines(page), ['4.8 ★ · 23 rides · on Stellar', '4.2 ★ · 120 rides', '1 ride · on Stellar']);
+});
+
+test('after booking, the driver\'s card and name line say what the bid said', async () => {
+  opened.length = 0;
+  const booked = (driver) => ({ phase: 'confirmed', rideId: 'ride-1', balanceNgn: 5000, offerNgn: 2000, route: { pickupAddress: 'Yaba', destAddress: 'Lekki', stopAddresses: [] }, trip: null, driver: { name: 'Tunde Bello', rating: 4.2, totalRides: 120, vehicle: 'Toyota Corolla', plate: 'ABC-123XY', etaMin: 4, fareNgn: 2000, ...driver } });
+  const s = server([]);
+  s.state = booked({ stellar: { rating: 4.8, trips: 23, url: 'https://stellar.expert/x' } });
+  let page = await loadPage(s);
+  assert.equal(page.el('fd-rating').textContent, '4.8 ★ · 23 rides · on Stellar');
+  // "Track driver": the trip screen, with the same rating beside the name.
+  await page.tap(page.el('fd-track'));
+  assert.equal(page.el('d-name').textContent, 'Tunde Bello · 4.8');
+  // Counted on chain but not rated there yet: the trips, and no rating beside the name.
+  s.state = booked({ stellar: { rating: null, trips: 1, url: 'https://stellar.expert/x' } });
+  page = await loadPage(s);
+  assert.equal(page.el('fd-rating').textContent, '1 ride · on Stellar');
+  await page.tap(page.el('fd-track'));
+  assert.equal(page.el('d-name').textContent, 'Tunde Bello');
+  // Anyone else: our own figures, as before.
+  s.state = booked({});
+  page = await loadPage(s);
+  assert.equal(page.el('fd-rating').textContent, '4.2 ★ · 120 rides');
+  await page.tap(page.el('fd-track'));
+  assert.equal(page.el('d-name').textContent, 'Tunde Bello · 4.2');
+});

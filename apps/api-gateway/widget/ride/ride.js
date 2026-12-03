@@ -4207,7 +4207,10 @@
     var first = firstName(name);
     setAvatar(W.$('fd-initial'), name ? initials(name) : 'W', driver.driverPhotoUrl, driver.driverPhotoKey, name);
     W.$('fd-title').textContent = first ? first + ' is your driver' : 'Your driver is confirmed';
-    var stats = driverStats(driver.rating, driver.driverRidesCompleted, driver.totalRides);
+    // The same figures the bid showed: a listed tester's driver, from the rating contract (Stellar Testnet).
+    var stats = driver.stellar
+      ? [driverStats(driver.stellar.rating, driver.stellar.trips), 'on Stellar'].filter(Boolean).join(' · ')
+      : driverStats(driver.rating, driver.driverRidesCompleted, driver.totalRides);
     W.show(W.$('fd-rating'), Boolean(stats));
     W.$('fd-rating').textContent = stats;
     var fare = driver.fareNgn || s.offerNgn;
@@ -4403,7 +4406,9 @@
       : status === 'ARRIVED' ? first + ' has arrived'
       : first + ' is on the way';
     setAvatar(W.$('d-initial'), initials(name), driver.driverPhotoUrl, driver.driverPhotoKey, driver.name);
-    W.$('d-name').textContent = name + (driver.rating ? ' · ' + Number(driver.rating).toFixed(1) : '');
+    // "Tunde · 4.9": for a listed tester's driver, the rating contract's (the one their bid showed), when it has one.
+    var shownRating = driver.stellar ? driver.stellar.rating : driver.rating;
+    W.$('d-name').textContent = name + (shownRating ? ' · ' + Number(shownRating).toFixed(1) : '');
     W.$('d-fare').textContent = W.naira(driver.fareNgn || s.offerNgn);
     W.$('d-vehicle').textContent = driver.vehicle || '';
     W.$('d-plate').textContent = driver.plate || '';

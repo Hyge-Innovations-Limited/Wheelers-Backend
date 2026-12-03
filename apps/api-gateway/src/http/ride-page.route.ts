@@ -135,6 +135,11 @@ async function onChainField(deps: Pick<RidePageRouteDeps, 'escrow'>, riderId: st
   return found ? { stellar: found } : {};
 }
 
+/** The same for the one driver of a booked ride, so the card after booking says what the bid said. */
+async function onChainDriver(deps: Pick<RidePageRouteDeps, 'escrow'>, riderId: string, driverId: string | null | undefined): Promise<{ stellar?: { rating: number | null; trips: number; url: string } }> {
+  return driverId ? onChainField(deps, riderId, [{ driverId }], driverId) : {};
+}
+
 export interface RidePageRouteDeps {
   jwtSecret: string;
   redisClient: RedisClient;
@@ -402,6 +407,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         // With Live call on, the number is not sent: Call is a Live call (callUrl).
         name: trip.driver.name, phone: deps.liveCallEnabled ? null : trip.driver.phone, rating: trip.driver.rating, totalRides: trip.driver.totalRides,
         vehicle: trip.driver.vehicle, plate: trip.driver.plate, etaMin: trip.etaMin, fareNgn: trip.fareNgn,
+        ...(await onChainDriver(deps, userId, trip.driverId)),
         ...(await driverPhotoFields(deps.driverPhoto, trip.driverId)),
       },
       tripCode,
@@ -471,6 +477,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
             plate: accepted.vehiclePlate,
             etaMin: Math.ceil(accepted.etaSeconds / 60),
             fareNgn: accepted.fareNgn,
+            ...(deps.escrow?.reputationForRider ? await onChainDriver(deps, userId, await rideDriverId(accepted.driverUserId)) : {}),
             ...(deps.driverPhoto ? await driverPhotoFields(deps.driverPhoto, await rideDriverId(accepted.driverUserId)) : {}),
           } : null,
         };
