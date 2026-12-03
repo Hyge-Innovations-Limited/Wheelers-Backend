@@ -65,6 +65,15 @@ export interface EscrowChain {
   usdc(publicKey: string): Promise<bigint | null>;
   contractUsdc(): Promise<bigint>;
   exists(publicKey: string): Promise<boolean>;
+  /** An account as the network has it. `reserves`: how many it needs (two for itself, one for each line); `sponsored`: how many of them someone else carries. Null: no such account. */
+  account(publicKey: string): Promise<{ xlm: bigint; reserves: number; sponsored: number } | null>;
+  /** A new account holding 0 XLM, with its USDC line: the operator carries its reserves. Signed by the operator and `who`. */
+  prepareOpen(who: Keypair): Promise<Prepared>;
+  /**
+   * An account that exists already: the operator takes over its reserves (`takeReserves`), its USDC line is opened if it
+   * has none (the operator carrying that too), and all its XLM goes to the operator, so it holds 0. One transaction.
+   */
+  prepareTakeOver(who: Keypair, state: { xlm: bigint; hasLine: boolean; takeReserves: boolean }): Promise<Prepared>;
   /** Who pays the fees: the relayer's account, or the operator's. Null: the relayer did not say. */
   payer(): Promise<string | null>;
   /** An account's XLM, in stroops; null: no such account. */
@@ -114,6 +123,15 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       .addOperation(operation).setTimeout(60);
     if (sorobanData) builder.setSorobanData(sorobanData);
     return builder.build();
+  }
+  /** Several classic operations in one transaction, the operator its source. */
+  async function buildMany(operations: xdr.Operation[]) {
+    const source = (await operator()).publicKey();
+    const account = await accountEntry(source);
+    if (!account) throw new Error('The escrow operator account is not open yet');
+    const builder = new TransactionBuilder(new Account(source, account.account().seqNum().toString()), { fee: '250', networkPassphrase: config.networkPassphrase });
+    for (const operation of operations) builder.addOperation(operation);
+    return builder.setTimeout(60).build();
   }
   type Simulated = { error?: string; transactionData?: string; minResourceFee?: string; latestLedger: number; results?: Array<{ auth?: string[]; xdr: string }> };
   const simulate = async (operation: xdr.Operation, errors: Record<number, string> = ESCROW_ERRORS): Promise<Simulated> => {
@@ -230,6 +248,46 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
     },
 
     exists: async (publicKey) => (await accountEntry(publicKey)) !== null,
+
+    async account(publicKey) {
+      const found = await accountEntry(publicKey);
+      if (!found) return null;
+      const a = found.account();
+      let sponsored = 0;
+      const ext = a.ext();
+      if (ext.switch() === 1) { const more = ext.v1().ext(); if (more.switch() === 2) sponsored = more.v2().numSponsored(); }
+      return { xlm: BigInt(a.balance().toString()), reserves: 2 + a.numSubEntries(), sponsored };
+    },
+
+    async prepareOpen(who) {
+      const tx = await buildMany([
+        Operation.beginSponsoringFutureReserves({ sponsoredId: who.publicKey() }),
+        Operation.createAccount({ destination: who.publicKey(), startingBalance: '0' }),
+        Operation.changeTrust({ asset: usdc, source: who.publicKey() }),
+        Operation.endSponsoringFutureReserves({ source: who.publicKey() }),
+      ]);
+      tx.sign(await operator(), who);
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: 'open-account', account: who.publicKey(), feeStroops: Number(tx.fee) };
+    },
+
+    async prepareTakeOver(who, state) {
+      const key = who.publicKey();
+      const operations: xdr.Operation[] = [];
+      if (state.takeReserves || !state.hasLine) {
+        operations.push(Operation.beginSponsoringFutureReserves({ sponsoredId: key }));
+        // An entry nobody sponsors is handed over by its owner; inside these two it goes to the operator.
+        if (state.takeReserves) operations.push(Operation.revokeAccountSponsorship({ account: key, source: key }));
+        if (state.takeReserves && state.hasLine) operations.push(Operation.revokeTrustlineSponsorship({ account: key, asset: usdc, source: key }));
+        if (!state.hasLine) operations.push(Operation.changeTrust({ asset: usdc, source: key }));
+        operations.push(Operation.endSponsoringFutureReserves({ source: key }));
+      }
+      // With nothing left to keep in reserve, all of it can go: the fee is not this account's.
+      if (state.xlm > 0n) operations.push(Operation.payment({ asset: Asset.native(), destination: (await operator()).publicKey(), amount: `${state.xlm / 10_000_000n}.${(state.xlm % 10_000_000n).toString().padStart(7, '0')}`, source: key }));
+      if (!operations.length) throw new Error('Nothing to take over');
+      const tx = await buildMany(operations);
+      tx.sign(await operator(), who);
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: 'take-over', account: key, feeStroops: Number(tx.fee) };
+    },
 
     async payer() {
       if (!relayer) return (await operator()).publicKey();

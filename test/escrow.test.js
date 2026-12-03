@@ -142,6 +142,22 @@ function fakeChain() {
   };
   const c = {
     trips, purse, registry, eventsOf, sent: [], targets: [], splitReads: 0, refuse: null, lose: 0, hold: false,
+    // Accounts as the network has them, for the paymaster's 0 XLM: { xlm, reserves, sponsored }. Absent: no such account.
+    onChain: new Map(),
+    account: async (k) => (c.onChain.has(k) ? { ...c.onChain.get(k) } : null),
+    async prepareOpen(who) {
+      const k = who.publicKey(); assert.ok(!c.onChain.has(k), 'opened twice');
+      const hash = randomBytes(32).toString('hex');
+      waiting.set(hash, { call: 'open-account', apply: () => { c.onChain.set(k, { xlm: 0n, reserves: 3, sponsored: 3 }); purse.set(k, 0n); } });
+      return { hash, envelope: hash, kind: 'open-account', account: k, feeStroops: 1000 };
+    },
+    async prepareTakeOver(who, state) {
+      const k = who.publicKey(); const a = c.onChain.get(k);
+      assert.deepEqual(state, { xlm: a.xlm, hasLine: purse.has(k), takeReserves: a.sponsored < a.reserves }, 'told what is really there');
+      const hash = randomBytes(32).toString('hex');
+      waiting.set(hash, { call: 'take-over', apply: () => { const reserves = state.hasLine ? a.reserves : a.reserves + 1; c.onChain.set(k, { xlm: 0n, reserves, sponsored: reserves }); if (!purse.has(k)) purse.set(k, 0n); c.swept = (c.swept ?? 0n) + state.xlm; } });
+      return { hash, envelope: hash, kind: 'take-over', account: k, feeStroops: 1000 };
+    },
     trip: async (k) => { const t = trips.get(k); return t ? { ...t } : null; },
     splitTrip: async (id, k) => { c.splitReads += 1; const t = trips.get(k); return t && t.via === id ? { driver: t.driver, ...t.shares } : null; },
     async prepare(call, args, signers, target) {
@@ -202,7 +218,7 @@ function fakeChain() {
     result: async (hash) => (c.hold ? null : results.get(hash) ?? null),
     usdc: async (k) => (purse.has(k) ? purse.get(k) : null),
     contractUsdc: async () => [...trips.values()].filter((t) => ['Locked', 'Arrived', 'Started', 'Frozen'].includes(t.state)).reduce((s, t) => s + t.amount, 0n),
-    exists: async () => true, payer: async () => PAYER, xlm: async () => 0n, events: async (_after, contractId) => eventsOf.get(contractId ?? CONTRACT) ?? [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
+    exists: async () => true, payer: async () => PAYER, xlm: async (k) => c.onChain.get(k)?.xlm ?? 0n, events: async (_after, contractId) => eventsOf.get(contractId ?? CONTRACT) ?? [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
   };
   return c;
 }
@@ -729,6 +745,78 @@ test('with a relayer: what was signed here is handed over to be wrapped and paid
   assert.equal(calls[0].url, 'https://rpc.testnet.example');
   assert.deepEqual(JSON.parse(calls[0].init.body).params, { transaction: prepared.envelope });
   assert.equal(await direct.payer(), operator.publicKey());
+});
+
+/** Partners an earlier test here left behind would be prepared too: these tests count what is sent. */
+async function noOtherPartners() {
+  await prisma.stellarPartner.deleteMany({ where: { id: { in: made.partners } } });
+  await prisma.stellarAccount.deleteMany({ where: { role: { in: made.partners.map((id) => `partner:${id}`) } } });
+}
+
+test('with a paymaster nobody but Wheelers holds XLM: a new account opens at 0, an old one is taken over and emptied, once', async () => {
+  await noOtherPartners();
+  const s = await scene({ split: true, lockWaitMs: 0 });
+  const funded = []; const relayer = { url: 'http://127.0.0.1:8087', apiKey: 'k'.repeat(36), id: 'wheelers-testnet' };
+  // A third tester with no Stellar account of ours at all.
+  const fresh = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: 'Ngozi', phone: `+23480${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}` } });
+  made.users.push(fresh.id);
+  const zero = S.createEscrowService({ ...s.deps, lockWaitMs: 0, fund: async (k) => { funded.push(k); }, config: { ...s.deps.config, relayer, testers: new Set([...s.deps.config.testers, fresh.phone.slice(1)]) } });
+  const partner = await zero.addPartner({ name: 'Zero Fleet', kind: 'FLEET_OWNER', by: 'Owner' });
+  made.partners.push(partner.id);
+  for (const role of ['operator', 'admin', 'treasury']) s.chain.purse.set((await zero.accounts[role]()).publicKey(), 0n);
+  // The rider: opened by Friendbot long ago, 10,000 XLM, its own USDC line. The driver: the same, no line yet, and unmarked.
+  s.chain.onChain.set(s.rider.key, { xlm: 100_000_000_000n, reserves: 3, sponsored: 0 });
+  s.chain.onChain.set(s.driver.key, { xlm: 100_000_000_000n, reserves: 2, sponsored: 0 });
+  s.chain.purse.delete(s.driver.key);
+
+  assert.equal(await zero.keepsAtZero([s.rider.id]), true);
+  assert.equal(await zero.keepsAtZero([randomUUID(), s.driver.id]), true);
+  assert.equal(await zero.keepsAtZero([randomUUID()]), false);
+  assert.equal(await s.service.keepsAtZero([s.rider.id]), false, 'no paymaster: the XLM copy of a fare goes on as always');
+
+  await zero.prepareAccounts();
+  const mine = await prisma.stellarAccount.findUnique({ where: { userId: fresh.id } });
+  made.accounts.push(mine.id);
+  assert.ok(mine.openedAt, 'an account was made for them, and opened');
+  assert.deepEqual(s.chain.onChain.get(mine.publicKey), { xlm: 0n, reserves: 3, sponsored: 3 });
+  assert.deepEqual(s.chain.onChain.get(partner.publicKey), { xlm: 0n, reserves: 3, sponsored: 3 }, 'a partner too');
+  assert.deepEqual(s.chain.onChain.get(s.rider.key), { xlm: 0n, reserves: 3, sponsored: 3 });
+  assert.deepEqual(s.chain.onChain.get(s.driver.key), { xlm: 0n, reserves: 3, sponsored: 3 }, 'and given the USDC line it lacked');
+  assert.equal(s.chain.swept, 200_000_000_000n, 'their XLM came back to the operator');
+  assert.deepEqual(funded, [], 'Friendbot was asked for nobody');
+  assert.deepEqual(s.chain.sent.slice().sort(), ['open-account', 'open-account', 'take-over', 'take-over']);
+  assert.equal(s.chain.purse.get(s.rider.key), 100n * 10_000_000n, 'their USDC is untouched');
+  const log = await prisma.stellarFeeLog.findMany({ where: { account: { in: [mine.publicKey, partner.publicKey, s.rider.key, s.driver.key] } } });
+  assert.deepEqual(log.map((x) => x.kind).sort(), ['open-account', 'open-account', 'take-over', 'take-over']);
+  // Again: all as it should be, nothing is sent.
+  await zero.prepareAccounts();
+  assert.equal(s.chain.sent.length, 4);
+  // Somebody sends one of them XLM: back to the operator, and only that.
+  s.chain.onChain.set(s.driver.key, { xlm: 5_000_000n, reserves: 3, sponsored: 3 });
+  await zero.prepareAccounts();
+  assert.deepEqual([s.chain.sent.length, s.chain.onChain.get(s.driver.key).xlm, s.chain.swept], [5, 0n, 200_005_000_000n]);
+  const page = (await zero.testers()).find((t) => t.userId === s.driver.id);
+  assert.deepEqual([page.xlm, page.usdc], [0n, 0n]);
+  await prisma.stellarFeeLog.deleteMany({ where: { account: { in: [mine.publicKey, partner.publicKey] } } });
+});
+
+test('without a paymaster accounts are opened as before: Friendbot for a partner, a line for a tester, nothing taken from anyone', async () => {
+  await noOtherPartners();
+  const s = await scene({ split: true, lockWaitMs: 0 });
+  const funded = [];
+  const old = S.createEscrowService({ ...s.deps, lockWaitMs: 0, fund: async (k) => { funded.push(k); } });
+  const partner = await old.addPartner({ name: 'Old Fleet', kind: 'FLEET_OWNER', by: 'Owner' });
+  made.partners.push(partner.id);
+  for (const role of ['operator', 'admin', 'treasury']) s.chain.purse.set((await old.accounts[role]()).publicKey(), 0n);
+  s.chain.exists = async (k) => k !== partner.publicKey;
+  s.chain.prepareTrust = async (who) => { const hash = randomBytes(32).toString('hex'); s.chain.trusted = [...(s.chain.trusted ?? []), who.publicKey()]; return { hash, envelope: hash, kind: 'trustline' }; };
+  const send = s.chain.send; s.chain.send = async (p) => (p.kind === 'trustline' ? undefined : send(p)); const result = s.chain.result; s.chain.result = async (h) => (await result(h)) ?? { ok: true, ledger: 1, feeStroops: 100n };
+  s.chain.onChain.set(s.rider.key, { xlm: 100_000_000_000n, reserves: 3, sponsored: 0 });
+  await old.prepareAccounts();
+  assert.ok(funded.includes(partner.publicKey));
+  assert.deepEqual(s.chain.trusted, [partner.publicKey]);
+  assert.equal(s.chain.onChain.get(s.rider.key).xlm, 100_000_000_000n);
+  assert.equal(s.chain.swept, undefined);
 });
 
 test('settings: the relayer is optional; a wrong address or a short key turns the escrow off, never the gateway', () => {

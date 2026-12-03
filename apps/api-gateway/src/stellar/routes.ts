@@ -211,7 +211,7 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
   };
   if (!evidence) {
     // The phones of the testers are for owners.
-    return sendJson(res, 200, { ...base, shares: sharesView(true), testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc) })), trips: rows.map(escrowView) });
+    return sendJson(res, 200, { ...base, shares: sharesView(true), testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc), xlm: t.xlm === null ? null : Number(t.xlm) / 1e7 })), trips: rows.map(escrowView) });
   }
   const done = rows.filter((t) => t.status !== 'FAILED');
   const fees = done.filter((t) => ['RELEASED', 'CANCELLED', 'RESOLVED'].includes(t.status)).map((t) => t.txs.reduce((sum, x) => sum + Number(x.feeStroops ?? 0n), 0) / 1e7);
@@ -219,6 +219,8 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
   // No names, phones or ride IDs: this file goes to the reviewer.
   return sendJson(res, 200, {
     ...base, shares: sharesView(false), madeAt: new Date().toISOString(),
+    // The riders' and drivers' accounts, by public key only: what each holds (with a paymaster, 0 XLM).
+    accounts: testers.filter((t) => t.publicKey).map((t) => ({ role: t.role, ...keyed(t.publicKey!), xlm: t.xlm === null ? null : Number(t.xlm) / 1e7, usdc: t.usdc === null ? null : usdcText(t.usdc) })),
     summary: {
       trips: done.length, completed: counts.RELEASED ?? 0, cancelled: counts.CANCELLED ?? 0,
       cancelledByRider: done.filter((t) => t.status === 'CANCELLED' && t.cancelledBy === 'rider').length, cancelledByDriver: done.filter((t) => t.status === 'CANCELLED' && t.cancelledBy !== 'rider').length,

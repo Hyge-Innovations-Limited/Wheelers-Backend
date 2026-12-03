@@ -148,6 +148,8 @@ export interface StartGatewayConsumerDeps {
   onWhatsappDeposit?: (deposit: { userId: string; amountNgn: number; newBalanceNgn: number }) => Promise<boolean>;
   /** Stellar Testnet mirror (grant deliverable 3). Absent when STELLAR_ENABLED is off. */
   stellar?: StellarService | null;
+  /** True: this ride is not mirrored in XLM (the escrow's paymaster keeps these people's accounts at 0 XLM). Absent: every ride is, as always. */
+  stellarNotFor?: (userIds: string[]) => Promise<boolean>;
   /** DRIVER_PHOTO_ENABLED: the driver's face for the rider's offers and matched payloads. Absent: payloads exactly as before. */
   driverPhoto?: DriverPhotoResolver;
   /** Prices a route change again when its waiting price has gone old (STOP_FIXED_PRICE_ENABLED). Absent: such a change waits for the rider to retry. */
@@ -2118,7 +2120,8 @@ export async function handleRideEvent(
 
     // On Stellar Testnet, its own ledger: the fare rider → driver, then the commission
     // driver → operations, in XLM at the live rate, memo the trip ID. Not for a group seat.
-    if (deps.stellar && !escrowed && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
+    const noXlmCopy = deps.stellarNotFor ? await deps.stellarNotFor([event.riderId, event.driverUserId]).catch(() => false) : false;
+    if (deps.stellar && !escrowed && !noXlmCopy && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
       const fees = calculateRideFees(event.fareNgn, await rideClient.pricingVersionOf(event.rideId));
       const tripId = formatTripId(await rideClient.tripNumberOf(event.rideId).catch(() => null));
       await deps.stellar.settleRide({

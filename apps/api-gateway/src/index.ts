@@ -3007,6 +3007,8 @@ async function bootstrap(): Promise<void> {
     // A rider who tapped a driver and went to add money: the deposit confirms the ride.
     onWhatsappDeposit: createWhatsappDepositFinisher(buildMetaWhatsappDeps()),
     stellar,
+    // With the escrow's paymaster, listed testers hold 0 XLM: the XLM copy of a fare is not for a ride of theirs.
+    stellarNotFor: escrow ? (userIds: string[]) => escrow.keepsAtZero(userIds) : undefined,
     // "Trip started" says the trip may be recorded while the server records trips.
     tripsMayBeRecorded: Boolean(gatewayEnv.TRIP_RECORDING_ENABLED && tripRecordingStorage),
     ridePageUrlFor: (userId: string) => ridePageUrl(buildMetaWhatsappDeps(), userId),

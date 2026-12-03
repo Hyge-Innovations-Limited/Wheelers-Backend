@@ -397,6 +397,31 @@ export function createEscrowService(deps: EscrowDeps) {
     }
     return false;
   }
+  /**
+   * With a paymaster, a rider, driver or partner never holds XLM: the operator carries their account's reserves and
+   * Wheelers pays every fee. Wheelers' own three accounts keep theirs.
+   */
+  const zeroXlm = Boolean(config.relayer);
+  /** An account as it should be with a paymaster: open, able to hold USDC, its reserves carried by the operator, 0 XLM. */
+  async function atZero(publicKey: string): Promise<void> {
+    const key = await signerFor(publicKey);
+    const on = await chain.account(publicKey);
+    if (!on) {
+      if (await sendAndSee(await chain.prepareOpen(key))) await stellarClient.markOpened(publicKey);
+      return;
+    }
+    await stellarClient.markOpened(publicKey);
+    const hasLine = (await chain.usdc(publicKey)) !== null;
+    const takeReserves = on.sponsored < on.reserves;
+    // Opened the old way (Friendbot), or sent XLM since: its reserves taken over, its XLM back to the operator.
+    if (takeReserves || !hasLine || on.xlm > 0n) await sendAndSee(await chain.prepareTakeOver(key, { xlm: on.xlm, hasLine, takeReserves }));
+  }
+  /** The Phase 1 XLM copy of a fare would put XLM back into these people's accounts: not for them. */
+  async function keepsAtZero(userIds: string[]): Promise<boolean> {
+    if (!zeroXlm) return false;
+    return (await Promise.all(userIds.map((id) => isTester(id).catch(() => false)))).some(Boolean);
+  }
+
   /** Wheelers' own accounts open, and every tester's account ready to hold USDC. One thing a pass, when nothing else is on. */
   async function prepareAccounts(): Promise<void> {
     for (const role of ['operator', 'admin', 'treasury'] as const) {
@@ -407,10 +432,17 @@ export function createEscrowService(deps: EscrowDeps) {
     if ((await chain.usdc(treasury.publicKey())) === null) await sendAndSee(await chain.prepareTrust(treasury));
     // Fleet owners and agents: an account each, able to hold USDC, before a driver's shares can name them.
     for (const p of config.splitContractId ? await escrowClient.partners() : []) {
+      if (zeroXlm) { await atZero(p.publicKey).catch((error) => console.warn('[escrow] partner account not ready', { error: error instanceof Error ? error.message : String(error) })); continue; }
       if (!(await chain.exists(p.publicKey))) await deps.fund(p.publicKey);
       if ((await chain.usdc(p.publicKey)) === null) await sendAndSee(await chain.prepareTrust(await signerFor(p.publicKey)));
     }
     for (const user of await testers()) {
+      if (zeroXlm) {
+        // No account of ours yet: one is made for them (Phase 1 would have, with Friendbot's XLM).
+        const publicKey = user.publicKey ?? (await stellarClient.createAccount({ userId: user.userId, role: 'user', derive: (i) => keyAt(i).publicKey() })).publicKey;
+        await atZero(publicKey).catch((error) => console.warn('[escrow] tester account not ready', { error: error instanceof Error ? error.message : String(error) }));
+        continue;
+      }
       if (user.usdc === null && user.publicKey && user.opened) await sendAndSee(await chain.prepareTrust(await signerFor(user.publicKey)));
     }
   }
@@ -423,7 +455,11 @@ export function createEscrowService(deps: EscrowDeps) {
     const out = [];
     for (const u of users) {
       const account = await stellarClient.accountForUser(u.id);
-      out.push({ userId: u.id, name: u.name, phone: u.phone, role: String(u.role), publicKey: account?.publicKey ?? null, opened: Boolean(account?.openedAt), usdc: account?.openedAt ? await chain.usdc(account.publicKey).catch(() => null) : null });
+      out.push({
+        userId: u.id, name: u.name, phone: u.phone, role: String(u.role), publicKey: account?.publicKey ?? null, opened: Boolean(account?.openedAt),
+        usdc: account?.openedAt ? await chain.usdc(account.publicKey).catch(() => null) : null,
+        xlm: account?.openedAt ? await Promise.resolve().then(() => chain.xlm(account.publicKey)).catch(() => null) : null,
+      });
     }
     return out;
   }
@@ -503,7 +539,7 @@ export function createEscrowService(deps: EscrowDeps) {
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;
