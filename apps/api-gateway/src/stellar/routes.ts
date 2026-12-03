@@ -230,6 +230,15 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
       };
     }),
   });
+  // Drivers as the rating contract has them (our copy of it, refreshed after each change).
+  const repId = escrow.config.reputationContractId ?? null;
+  const rated = repId ? await escrowClient.reputations(repId) : [];
+  const ratedDrivers = rated.length ? await prisma.driver.findMany({ where: { id: { in: rated.map((r) => r.driverId) } }, select: { id: true, user: { select: { name: true } } } }) : [];
+  const ratedName = new Map(ratedDrivers.map((d) => [d.id, d.user.name]));
+  const ratingsView = (named: boolean) => ({
+    contract: repId ? { id: repId, url: explorerContract(repId) } : null,
+    drivers: rated.map((r) => ({ ...keyed(r.driverKey), ...(named ? { name: ratedName.get(r.driverId) ?? null } : {}), trips: r.trips, ratings: r.ratings, rating: r.ratings > 0 ? Math.round((r.stars / r.ratings) * 10) / 10 : null })),
+  });
   // The paymaster: who pays the fees, and what it has paid (today, and in all).
   const today = new Date(); today.setUTCHours(0, 0, 0, 0);
   const [payer, feesToday, feesAll] = await Promise.all([Promise.resolve().then(() => escrow.chain.payer()).catch(() => null), escrowClient.feeTotals(today), escrowClient.feeTotals(null)]);
@@ -253,14 +262,14 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
   };
   if (!evidence) {
     // The phones of the testers are for owners.
-    return sendJson(res, 200, { ...base, shares: sharesView(true), testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc), xlm: t.xlm === null ? null : Number(t.xlm) / 1e7 })), trips: rows.map(escrowView) });
+    return sendJson(res, 200, { ...base, shares: sharesView(true), ratings: ratingsView(true), testers: testers.map((t) => ({ name: t.name, phone: auth.role === 'OWNER' ? t.phone : null, role: t.role, key: t.publicKey, ready: t.usdc !== null, usdc: t.usdc === null ? null : usdcText(t.usdc), xlm: t.xlm === null ? null : Number(t.xlm) / 1e7 })), trips: rows.map(escrowView) });
   }
   const done = rows.filter((t) => t.status !== 'FAILED');
   const fees = done.filter((t) => ['RELEASED', 'CANCELLED', 'RESOLVED'].includes(t.status)).map((t) => t.txs.reduce((sum, x) => sum + Number(x.feeStroops ?? 0n), 0) / 1e7);
   const events = await escrowClient.eventsFor(done.map((t) => t.tripKey));
   // No names, phones or ride IDs: this file goes to the reviewer.
   return sendJson(res, 200, {
-    ...base, shares: sharesView(false), madeAt: new Date().toISOString(),
+    ...base, shares: sharesView(false), ratings: ratingsView(false), madeAt: new Date().toISOString(),
     // The riders' and drivers' accounts, by public key only: what each holds (with a paymaster, 0 XLM).
     accounts: testers.filter((t) => t.publicKey).map((t) => ({ role: t.role, ...keyed(t.publicKey!), xlm: t.xlm === null ? null : Number(t.xlm) / 1e7, usdc: t.usdc === null ? null : usdcText(t.usdc) })),
     summary: {

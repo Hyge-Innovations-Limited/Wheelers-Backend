@@ -842,6 +842,15 @@ test('a tester driver sees their own fares, who shared each and their rating on 
   assert.ok(row.tx.url.includes(t.txs.find((x) => x.call === 'release').hash));
   const text = JSON.stringify(page);
   assert.ok(!text.includes(s.rider.key) && !text.includes(s.rider.phone) && !text.includes('Ada'), 'nothing of the rider');
+  // The admin page lists the driver as the rating contract has them; the reviewer's file, by key only.
+  const admin = await prisma.adminUser.create({ data: { username: `esc-${randomUUID().slice(0, 8)}`, passwordHash: 'x', name: 'Owner', role: 'OWNER' } });
+  made.admins.push(admin.id);
+  const asAdmin = async (path) => (await fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers: { authorization: `Bearer ${local.createLocalAccessToken(admin.id, 'x'.repeat(40), 600)}` } })).json();
+  const board = await asAdmin('/admin/stellar/escrow');
+  assert.equal(board.ratings.contract.id, REP);
+  assert.deepEqual(board.ratings.drivers.filter((x) => x.key === s.driver.key).map((x) => [x.name, x.trips, x.ratings, x.rating]), [['Tunde', 1, 1, 5]]);
+  const file = await asAdmin('/admin/stellar/escrow/evidence');
+  assert.deepEqual(file.ratings.drivers.filter((x) => x.key === s.driver.key).map((x) => [x.name, x.trips, x.rating]), [[undefined, 1, 5]]);
   server.close();
 });
 
