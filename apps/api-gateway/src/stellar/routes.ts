@@ -188,8 +188,21 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
       };
     }),
   });
+  // The paymaster: who pays the fees, and what it has paid (today, and in all).
+  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+  const [payer, feesToday, feesAll] = await Promise.all([Promise.resolve().then(() => escrow.chain.payer()).catch(() => null), escrowClient.feeTotals(today), escrowClient.feeTotals(null)]);
+  const feeSum = (rows: Awaited<ReturnType<typeof escrowClient.feeTotals>>) => {
+    const paid = rows.filter((r) => r.status === 'PAID');
+    return { transactions: paid.reduce((n, r) => n + r.count, 0), feeXlm: Number(paid.reduce((n, r) => n + r.feeStroops, 0n)) / 1e7, refused: rows.filter((r) => r.status === 'REFUSED').reduce((n, r) => n + r.count, 0) };
+  };
+  const paymaster = {
+    relayer: Boolean(escrow.config.relayer), paidBy: payer ? keyed(payer) : null,
+    rules: escrow.config.relayer ? { maxFeeXlm: (escrow.config.maxFeeStroops ?? 0) / 1e7, dailyPerAccount: escrow.config.dailyPerAccount ?? null } : null,
+    today: feeSum(feesToday), all: feeSum(feesAll),
+    byKind: feesAll.filter((r) => r.status === 'PAID').map((r) => ({ kind: r.kind, transactions: r.count, feeXlm: Number(r.feeStroops) / 1e7 })).sort((a, b) => a.kind.localeCompare(b.kind)),
+  };
   const base = {
-    enabled: true, network: 'testnet',
+    enabled: true, network: 'testnet', paymaster,
     contract: { id: escrow.config.contractId, url: explorerContract(escrow.config.contractId) },
     accounts: Object.fromEntries(Object.entries({ operator, admin, treasury }).map(([name, k]) => [name, { key: k.publicKey(), url: explorerAccount(EXPLORER, k.publicKey()) }])),
     // What our open fares come to, and what the contract really holds: the same, unless something is mid-way.

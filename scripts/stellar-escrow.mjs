@@ -6,6 +6,7 @@
  *   npm run escrow -- deploy-split      the split contract (contracts/trip-split) beside it; needs ESCROW_CONTRACT_ID
  *   npm run escrow -- deploy-reputation the rating contract (contracts/driver-reputation); needs both IDs above
  *   npm run escrow -- status            Wheelers' accounts, the testers, what the contract holds
+ *   npm run escrow -- relayer           the paymaster: its account, its XLM, what it has paid today
  *   npm run escrow -- fund 10           sends 10 test USDC from the treasury to each listed rider short of it
  *   npm run escrow -- sweep             drivers' test USDC back to the treasury, to go round again
  *
@@ -61,6 +62,20 @@ async function main() {
     return;
   }
 
+  if (what === 'relayer') {
+    if (!escrow.config.relayer) throw new Error('RELAYER_URL is not in .env: the operator pays the fees.');
+    const { escrowClient } = require('@wheleers/db');
+    const address = await escrow.chain.payer();
+    if (!address) throw new Error(`The relayer at ${escrow.config.relayer.url} did not answer. Is it running, and is RELAYER_API_KEY its key?`);
+    const balance = await escrow.chain.xlm(address);
+    say(`relayer    ${address}`);
+    say(balance === null ? 'its account is not open on testnet yet: fund it (Friendbot), then restart the relayer' : `holds      ${Number(balance) / 1e7} XLM`);
+    const day = new Date(); day.setUTCHours(0, 0, 0, 0);
+    for (const r of await escrowClient.feeTotals(day)) say(`today      ${r.kind.padEnd(18)} ${String(r.count).padStart(4)} ${r.status === 'PAID' ? `${Number(r.feeStroops) / 1e7} XLM` : 'refused'}`);
+    say(`rules      at most ${escrow.config.maxFeeStroops / 1e7} XLM a transaction, ${escrow.config.dailyPerAccount} a day for one rider or driver`);
+    return;
+  }
+
   await escrow.prepareAccounts();
   const treasury = await escrow.accounts.treasury();
   const line = async (key) => usdcText((await escrow.chain.usdc(key)) ?? 0n);
@@ -87,7 +102,7 @@ async function main() {
     }
     return;
   }
-  throw new Error('Use: deploy, deploy-split, deploy-reputation, status, fund or sweep.');
+  throw new Error('Use: deploy, deploy-split, deploy-reputation, status, relayer, fund or sweep.');
 }
 
 main()

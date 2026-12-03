@@ -13,7 +13,7 @@ const { prisma, escrowClient, escrowTripKey } = require('@wheleers/db');
 const sdk = require('../apps/api-gateway/node_modules/@stellar/stellar-sdk');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 const { decide, LOCK_GIVE_UP_MS, UNBOOKED_MS } = require('../apps/api-gateway/dist/stellar/escrow/decide.js');
-const { EscrowRefused } = require('../apps/api-gateway/dist/stellar/escrow/chain.js');
+const { EscrowRefused, createEscrowChain } = require('../apps/api-gateway/dist/stellar/escrow/chain.js');
 const S = require('../apps/api-gateway/dist/stellar/escrow/service.js');
 const { keypairAt } = require('../apps/api-gateway/dist/stellar/keys.js');
 const { handleStellarRoute } = require('../apps/api-gateway/dist/stellar/routes.js');
@@ -119,9 +119,10 @@ test('the rate: believed only inside a sane band, the last good one for a day', 
 const seed = randomBytes(32);
 const CONTRACT = sdk.StrKey.encodeContract(randomBytes(32));
 const SPLIT = sdk.StrKey.encodeContract(randomBytes(32));
+const PAYER = sdk.Keypair.random().publicKey();
 let clock = Date.now();
 const now = () => new Date(clock);
-const made = { users: [], drivers: [], rides: [], accounts: [], admins: [], partners: [] };
+const made = { users: [], drivers: [], rides: [], accounts: [], admins: [], partners: [], hashes: [] };
 /** The calls that go through the split contract for a fare locked through it; the rest stay on the escrow. */
 const THROUGH = ['lock', 'release', 'cancel_by_rider', 'cancel_by_driver', 'resolve'];
 let index = 800_000_000 + Math.floor(Math.random() * 1_000_000);
@@ -201,7 +202,7 @@ function fakeChain() {
     result: async (hash) => (c.hold ? null : results.get(hash) ?? null),
     usdc: async (k) => (purse.has(k) ? purse.get(k) : null),
     contractUsdc: async () => [...trips.values()].filter((t) => ['Locked', 'Arrived', 'Started', 'Frozen'].includes(t.state)).reduce((s, t) => s + t.amount, 0n),
-    exists: async () => true, events: async (_after, contractId) => eventsOf.get(contractId ?? CONTRACT) ?? [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
+    exists: async () => true, payer: async () => PAYER, xlm: async () => 0n, events: async (_after, contractId) => eventsOf.get(contractId ?? CONTRACT) ?? [], prepareTrust: async () => { throw new Error('not here'); }, prepareUsdc: async () => { throw new Error('not here'); },
   };
   return c;
 }
@@ -237,6 +238,9 @@ async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs =
 }
 
 test.after(async () => {
+  const keys = (await prisma.stellarAccount.findMany({ where: { id: { in: made.accounts } }, select: { publicKey: true } })).map((a) => a.publicKey);
+  const tripKeys = (await prisma.escrowTrip.findMany({ where: { rideId: { in: made.rides } }, select: { tripKey: true } })).map((t) => t.tripKey);
+  await prisma.stellarFeeLog.deleteMany({ where: { OR: [{ account: { in: keys } }, { tripKey: { in: tripKeys } }, { hash: { in: made.hashes } }] } });
   await prisma.escrowTrip.deleteMany({ where: { rideId: { in: made.rides } } });
   await prisma.driverSplit.deleteMany({ where: { driverId: { in: made.drivers } } });
   await prisma.stellarPartner.deleteMany({ where: { id: { in: made.partners } } });
@@ -642,6 +646,103 @@ test('shares are worked out as the contract does: partners rounded down, the res
   assert.deepEqual(S.sharesOf(1n, 9999, 0), { toDriverUnits: 1n, toFleetUnits: 0n, toAgentUnits: 0n });
   assert.deepEqual(S.sharesOf(80_000_000n, 2000, 500), { toDriverUnits: 60_000_000n, toFleetUnits: 16_000_000n, toAgentUnits: 4_000_000n });
   assert.deepEqual(S.sharesOf(7n, null, null), { toDriverUnits: 7n, toFleetUnits: 0n, toAgentUnits: 0n });
+});
+
+/* ── the paymaster (grant deliverable 3) ── */
+
+test('every fee is logged once: what it was, whose action, which trip, who paid', async () => {
+  const s = await scene({ split: true }); linked(s);
+  await s.book();
+  for (const status of ['ARRIVED', 'IN_PROGRESS', 'COMPLETED']) { await s.set({ status, ...(status === 'ARRIVED' ? { arrivedAt: now() } : {}) }); await s.tick(6); }
+  await s.tick(4);
+  const t = await s.row();
+  const log = await escrowClient.feesForTrips([t.tripKey]);
+  assert.deepEqual(log.map((x) => [x.kind, x.account, x.status, x.paidBy, x.feeStroops]), [
+    ['lock', s.rider.key, 'PAID', PAYER, 5000n], ['arrive', null, 'PAID', PAYER, 5000n], ['start', null, 'PAID', PAYER, 5000n], ['release', s.driver.key, 'PAID', PAYER, 5000n],
+  ]);
+  assert.deepEqual(log.map((x) => x.hash).sort(), t.txs.map((x) => x.hash).sort(), 'the same transactions the trip has');
+});
+
+test('our rules for the paymaster: only our contracts and kinds, a top fee, so many a day for one account; a refusal is written', async () => {
+  const REP = sdk.StrKey.encodeContract(randomBytes(32));
+  const own = sdk.Keypair.random().publicKey(); const someone = sdk.Keypair.random().publicKey();
+  const day = new Date('2026-12-03T15:00:00Z');
+  const rules = S.paymasterRules({ contractId: CONTRACT, splitContractId: SPLIT, reputationContractId: REP, maxFeeStroops: 50_000_000, dailyPerAccount: 3 }, async () => new Set([own]), () => day);
+  const p = (o) => { const hash = randomBytes(32).toString('hex'); made.hashes.push(hash); return { hash, envelope: 'x', kind: 'lock', contractId: SPLIT, account: someone, feeStroops: 700_000, ...o }; };
+  for (const ok of [p({}), p({ contractId: CONTRACT, kind: 'arrive', account: null }), p({ contractId: REP, kind: 'rate' }), p({ contractId: undefined, kind: 'trustline' }), p({ contractId: undefined, kind: 'usdc' }), p({ contractId: undefined, kind: 'open-account' }), p({ feeStroops: 50_000_000 })]) assert.equal(await rules(ok), null, ok.kind);
+  assert.match(await rules(p({ contractId: sdk.StrKey.encodeContract(randomBytes(32)) })), /not one of our contracts/);
+  assert.match(await rules(p({ contractId: undefined, kind: 'payment' })), /not one of our contracts/);
+  assert.match(await rules(p({ contractId: undefined, kind: undefined })), /not one of our contracts/);
+  assert.match(await rules(p({ feeStroops: 50_000_001 })), /over the 5 XLM/);
+  assert.match(await rules(p({ feeStroops: undefined })), /over/);
+  // Three paid for today: the fourth waits for tomorrow. Yesterday's do not count; Wheelers' own are never counted.
+  const paid = async (account, at) => { const hash = randomBytes(32).toString('hex'); made.hashes.push(hash); await prisma.stellarFeeLog.create({ data: { hash, kind: 'lock', account, feeStroops: 5000n, at } }); };
+  await paid(someone, new Date('2026-12-02T23:59:59Z'));
+  for (let i = 0; i < 3; i += 1) { assert.equal(await rules(p({})), null); await paid(someone, new Date('2026-12-03T10:00:00Z')); }
+  assert.match(await rules(p({})), /3 transactions for today/);
+  for (let i = 0; i < 5; i += 1) await paid(own, new Date('2026-12-03T10:00:00Z'));
+  assert.equal(await rules(p({ account: own })), null);
+  assert.equal(await rules(p({ account: null, kind: 'start', contractId: CONTRACT })), null);
+  const refused = await prisma.stellarFeeLog.findMany({ where: { hash: { in: made.hashes }, status: 'REFUSED' } });
+  assert.equal(refused.length, 6);
+  assert.ok(refused.every((r) => r.reason && r.feeStroops === null));
+  assert.equal(await escrowClient.feesPaidFor(someone, new Date('2026-12-03T00:00:00Z')), 3, 'a refusal is not a paid one');
+});
+
+test('with a relayer: what was signed here is handed over to be wrapped and paid for; our rules are asked first; without one, straight to the network', async () => {
+  const operator = sdk.Keypair.random();
+  const inner = new sdk.TransactionBuilder(new sdk.Account(operator.publicKey(), '7'), { fee: '31842', networkPassphrase: sdk.Networks.TESTNET })
+    .addOperation(sdk.Operation.bumpSequence({ bumpTo: '9' })).setTimeout(60).build();
+  inner.sign(operator);
+  const prepared = { hash: inner.hash().toString('hex'), envelope: inner.toXDR(), kind: 'lock', contractId: CONTRACT, account: null, feeStroops: 31842 };
+  const calls = [];
+  let answer = { status: 200, body: { success: true, data: { id: 'tx-1', status: 'pending', address: PAYER } } };
+  const fetcher = async (url, init) => { calls.push({ url: String(url), init }); return { ok: answer.status < 300, status: answer.status, json: async () => answer.body }; };
+  const config = { rpcUrl: 'https://rpc.testnet.example', contractId: CONTRACT, usdcIssuer: operator.publicKey(), networkPassphrase: sdk.Networks.TESTNET };
+  const relayer = { url: 'http://127.0.0.1:8087', apiKey: 'k'.repeat(36), id: 'wheelers-testnet' };
+
+  let refuse = null;
+  const chain = createEscrowChain({ ...config, relayer }, async () => operator, fetcher, async () => refuse);
+  await chain.send(prepared);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:8087/api/v1/relayers/wheelers-testnet/transactions');
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${relayer.apiKey}`);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { network: 'testnet', transaction_xdr: prepared.envelope, fee_bump: true, max_fee: 31842 * 2 + 200_000 });
+  assert.equal(await chain.payer(), PAYER);
+  assert.equal(calls[1].url, 'http://127.0.0.1:8087/api/v1/relayers/wheelers-testnet');
+  // Refused by our own rules: nothing leaves.
+  refuse = 'this account has had its 40 transactions for today';
+  await assert.rejects(chain.send(prepared), /our own rules: this account/);
+  assert.equal(calls.length, 2);
+  // The relayer says no, or is down: an error, so the hash already kept is looked up, never assumed.
+  refuse = null;
+  answer = { status: 200, body: { success: false, error: 'Relayer is disabled' } };
+  await assert.rejects(chain.send(prepared), /relayer would not take it.*disabled/);
+  answer = { status: 401, body: null };
+  await assert.rejects(chain.send(prepared), /HTTP 401/);
+
+  // No relayer: the network's own door, as before, and the operator is the payer.
+  calls.length = 0;
+  answer = { status: 200, body: { result: { status: 'PENDING' } } };
+  const direct = createEscrowChain(config, async () => operator, fetcher);
+  await direct.send(prepared);
+  assert.equal(calls[0].url, 'https://rpc.testnet.example');
+  assert.deepEqual(JSON.parse(calls[0].init.body).params, { transaction: prepared.envelope });
+  assert.equal(await direct.payer(), operator.publicKey());
+});
+
+test('settings: the relayer is optional; a wrong address or a short key turns the escrow off, never the gateway', () => {
+  const stellar = { masterSeed: randomBytes(32), networkPassphrase: sdk.Networks.TESTNET };
+  const on = { ESCROW_ENABLED: 'true', ESCROW_CONTRACT_ID: CONTRACT };
+  const none = S.escrowConfigFromEnv(stellar, on);
+  assert.deepEqual([none.relayer, none.reputationContractId, none.maxFeeStroops, none.dailyPerAccount], [null, null, 50_000_000, 40]);
+  const c = S.escrowConfigFromEnv(stellar, { ...on, RELAYER_URL: 'http://127.0.0.1:8087/', RELAYER_API_KEY: 'k'.repeat(36), RELAYER_MAX_FEE_XLM: '2', RELAYER_DAILY_PER_ACCOUNT: '12', REPUTATION_CONTRACT_ID: SPLIT });
+  assert.deepEqual([c.relayer, c.maxFeeStroops, c.dailyPerAccount, c.reputationContractId], [{ url: 'http://127.0.0.1:8087', apiKey: 'k'.repeat(36), id: 'wheelers-testnet' }, 20_000_000, 12, SPLIT]);
+  assert.equal(S.escrowConfigFromEnv(stellar, { ...on, RELAYER_URL: 'http://x', RELAYER_API_KEY: 'k'.repeat(36), RELAYER_MAX_FEE_XLM: 'lots', RELAYER_DAILY_PER_ACCOUNT: '-1' }).maxFeeStroops, 50_000_000);
+  for (const bad of [{ RELAYER_URL: '127.0.0.1:8087', RELAYER_API_KEY: 'k'.repeat(36) }, { RELAYER_URL: 'http://127.0.0.1:8087', RELAYER_API_KEY: 'short' }, { RELAYER_URL: 'http://127.0.0.1:8087' }, { REPUTATION_CONTRACT_ID: CONTRACT }, { REPUTATION_CONTRACT_ID: 'nope' }]) {
+    assert.throws(() => S.escrowConfigFromEnv(stellar, { ...on, ...bad }), /RELAYER_|REPUTATION_/);
+    assert.equal(S.buildEscrow(stellar, async () => {}, { ...on, ...bad }), null);
+  }
 });
 
 test('off: the admin page says so, and the other Stellar paths are as they were', async () => {

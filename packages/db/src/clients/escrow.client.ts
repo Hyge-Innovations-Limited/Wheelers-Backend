@@ -88,6 +88,24 @@ export const escrowClient = {
   pendingSplit: (contractId: string) => prisma.driverSplit.findFirst({ where: { status: 'PENDING', contractId }, orderBy: { updatedAt: 'asc' } }),
   updateSplit: (id: string, data: Prisma.DriverSplitUncheckedUpdateInput) => prisma.driverSplit.update({ where: { id }, data }),
 
+  /* ── the paymaster's fee log ── */
+
+  /** One row a transaction, whatever is tried twice. Never throws: a log that fails must not stop a fare. */
+  logFee: async (row: { hash: string; kind: string; account?: string | null; tripKey?: string | null; feeStroops?: bigint | null; paidBy?: string | null; status?: 'PAID' | 'REFUSED'; reason?: string | null }): Promise<void> => {
+    try {
+      await prisma.stellarFeeLog.upsert({ where: { hash: row.hash }, create: row, update: row.status === 'REFUSED' ? {} : { feeStroops: row.feeStroops ?? null, paidBy: row.paidBy ?? null, status: 'PAID', reason: null } });
+    } catch (error) {
+      console.warn('[escrow] fee not logged', { hash: row.hash, error: error instanceof Error ? error.message : String(error) });
+    }
+  },
+  /** How many transactions were paid for this account since `since`. */
+  feesPaidFor: (account: string, since: Date) => prisma.stellarFeeLog.count({ where: { account, status: 'PAID', at: { gte: since } } }),
+  feeTotals: async (since: Date | null) => {
+    const rows = await prisma.stellarFeeLog.groupBy({ by: ['kind', 'status'], where: since ? { at: { gte: since } } : {}, _count: true, _sum: { feeStroops: true } });
+    return rows.map((r) => ({ kind: r.kind, status: r.status, count: r._count, feeStroops: r._sum.feeStroops ?? 0n }));
+  },
+  feesForTrips: (tripKeys: string[]) => prisma.stellarFeeLog.findMany({ where: { tripKey: { in: tripKeys } }, orderBy: { at: 'asc' } }),
+
   /** What the contract should be holding for us, in units. */
   async held(contractId: string): Promise<bigint> {
     const sum = await prisma.escrowTrip.aggregate({ where: { contractId, status: { in: ['LOCKED', 'ARRIVED', 'STARTED', 'FROZEN'] } }, _sum: { amountUnits: true } });

@@ -4,7 +4,7 @@ import { calculateRideFees } from '@wheleers/config';
 import { ESCROW_OPEN, escrowClient, prisma, rideClient, stellarClient, type EscrowTripRow } from '@wheleers/db';
 import { keypairAt } from '../keys';
 import type { StellarConfig } from '../config';
-import { addressArg, createEscrowChain, EscrowRefused, SPLIT_ERRORS, tripArg, unitsArg, type ChainTarget, type ChainTrip, type EscrowChain } from './chain';
+import { addressArg, createEscrowChain, EscrowRefused, SPLIT_ERRORS, tripArg, unitsArg, type ChainTarget, type ChainTrip, type EscrowChain, type Prepared, type RelayerConfig, type SendGuard } from './chain';
 import { decide, type EscrowCall } from './decide';
 
 /**
@@ -21,6 +21,13 @@ export interface EscrowConfig {
   /** The split contract (grant deliverable 2). Set: a new fare is locked through it, and what the escrow pays for the
    *  driver is shared with their fleet owner and agent. Not set: every fare straight on the escrow, as before. */
   splitContractId?: string | null;
+  /** The rating contract (grant deliverable 3). */
+  reputationContractId?: string | null;
+  /** The paymaster (grant deliverable 3): an OpenZeppelin Relayer that pays every fee. Not set: the operator pays, as before. */
+  relayer?: RelayerConfig | null;
+  /** With a relayer: the most one transaction's fee may be, and how many we pay for one rider or driver in a day. */
+  maxFeeStroops?: number;
+  dailyPerAccount?: number;
 }
 
 /** Circle's test USDC on Stellar Testnet. */
@@ -38,7 +45,21 @@ export function escrowConfigFromEnv(stellar: StellarConfig | null, env: NodeJS.P
   const testers = new Set((env.ESCROW_TESTERS ?? '').split(/[,\s]+/).filter(Boolean).map(phoneKey));
   const splitContractId = (env.ESCROW_SPLIT_CONTRACT_ID ?? '').trim() || null;
   if (splitContractId && (!/^C[A-Z2-7]{55}$/.test(splitContractId) || splitContractId === contractId)) throw new Error('[escrow] ESCROW_SPLIT_CONTRACT_ID must be the split contract the deploy printed (it starts with C, and is not the escrow).');
-  return { contractId, usdcIssuer: (env.ESCROW_USDC_ISSUER ?? TESTNET_USDC_ISSUER).trim(), rpcUrl, testers, splitContractId };
+  const reputationContractId = (env.REPUTATION_CONTRACT_ID ?? '').trim() || null;
+  if (reputationContractId && (!/^C[A-Z2-7]{55}$/.test(reputationContractId) || reputationContractId === contractId || reputationContractId === splitContractId)) throw new Error('[escrow] REPUTATION_CONTRACT_ID must be the rating contract the deploy printed (it starts with C, and is neither of the others).');
+  const relayerUrl = (env.RELAYER_URL ?? '').trim().replace(/\/+$/, '');
+  let relayer: RelayerConfig | null = null;
+  if (relayerUrl) {
+    const apiKey = (env.RELAYER_API_KEY ?? '').trim();
+    if (!/^https?:\/\/[^/]+/.test(relayerUrl)) throw new Error('[escrow] RELAYER_URL must be the relayer\'s address (http://127.0.0.1:8087).');
+    if (apiKey.length < 32) throw new Error('[escrow] RELAYER_API_KEY must be the relayer\'s API key (32 characters or more).');
+    relayer = { url: relayerUrl, apiKey, id: (env.RELAYER_ID ?? '').trim() || 'wheelers-testnet' };
+  }
+  const number = (value: string | undefined, fallback: number) => { const n = Number((value ?? '').trim() || fallback); return Number.isFinite(n) && n > 0 ? n : fallback; };
+  return {
+    contractId, usdcIssuer: (env.ESCROW_USDC_ISSUER ?? TESTNET_USDC_ISSUER).trim(), rpcUrl, testers, splitContractId, reputationContractId, relayer,
+    maxFeeStroops: Math.round(number(env.RELAYER_MAX_FEE_XLM, 5) * 1e7), dailyPerAccount: Math.floor(number(env.RELAYER_DAILY_PER_ACCOUNT, 40)),
+  };
 }
 
 export interface UsdRate { ngnPerUsdc: number; at: string }
@@ -75,6 +96,32 @@ export function sharesOf(net: bigint, fleetBps: number | null, agentBps: number 
   return { toDriverUnits: net - toFleetUnits - toAgentUnits, toFleetUnits, toAgentUnits };
 }
 
+/** What the paymaster pays for besides calls to our own contracts. */
+const PAID_KINDS: ReadonlySet<string> = new Set(['trustline', 'open-account', 'take-over', 'usdc', 'host']);
+
+/**
+ * Our rules for the paymaster, asked before anything is handed to the relayer (which itself only knows a top fee):
+ * only our own contracts and these few kinds of transaction; a top fee; and so many a day for one rider or driver.
+ * A refusal is written down. `own`: Wheelers' own accounts, which the daily count is not for.
+ */
+export function paymasterRules(config: EscrowConfig, own: () => Promise<ReadonlySet<string>>, now: () => Date = () => new Date()): SendGuard {
+  const contracts = new Set([config.contractId, config.splitContractId, config.reputationContractId].filter((x): x is string => Boolean(x)));
+  const top = config.maxFeeStroops ?? 50_000_000;
+  const daily = config.dailyPerAccount ?? 40;
+  return async (p: Prepared): Promise<string | null> => {
+    const ours = p.account ? (await own()).has(p.account) : true;
+    const account = ours ? null : p.account ?? null;
+    const refuse = async (reason: string) => { await escrowClient.logFee({ hash: p.hash, kind: p.kind ?? 'other', account, status: 'REFUSED', reason }); return reason; };
+    if (p.contractId ? !contracts.has(p.contractId) : !PAID_KINDS.has(p.kind ?? '')) return refuse('not one of our contracts, or a kind of transaction we pay for');
+    if (!(typeof p.feeStroops === 'number') || p.feeStroops > top) return refuse(`its fee could be ${(p.feeStroops ?? 0) / 1e7} XLM, over the ${top / 1e7} XLM we pay at most`);
+    if (account) {
+      const day = new Date(now()); day.setUTCHours(0, 0, 0, 0);
+      if ((await escrowClient.feesPaidFor(account, day)) >= daily) return refuse(`this account has had its ${daily} transactions for today`);
+    }
+    return null;
+  };
+}
+
 export type SplitAsk = { driverId?: string; driverPhone?: string; fleetPartnerId?: string | null; fleetBps?: number; agentPartnerId?: string | null; agentBps?: number };
 /** Naira as USDC units, rounded up for what the rider pays. */
 export const unitsOf = (ngn: number, ngnPerUsdc: number): bigint => BigInt(Math.ceil((ngn / ngnPerUsdc) * 1e7 - 1e-6));
@@ -109,6 +156,9 @@ export function createEscrowService(deps: EscrowDeps) {
   const keyAt = (index: number) => keypairAt(deps.masterSeed, index);
   const own = async (role: string) => keyAt((await escrowClient.ownAccount(role, (i) => keyAt(i).publicKey())).derivationIndex);
   const accounts = { operator: () => own('escrow-operator'), admin: () => own('escrow-admin'), treasury: () => own('escrow-treasury') };
+  /** Wheelers' own accounts: never counted against a rider's or driver's day. */
+  let owned: ReadonlySet<string> | null = null;
+  const ownKeys = async (): Promise<ReadonlySet<string>> => (owned ??= new Set((await Promise.all([accounts.operator(), accounts.admin(), accounts.treasury()])).map((k) => k.publicKey())));
   async function signerFor(publicKey: string): Promise<Keypair> {
     const row = await stellarClient.accountByPublicKey(publicKey);
     if (!row) throw new Error(`No Wheelers account for ${publicKey}`);
@@ -183,6 +233,8 @@ export function createEscrowService(deps: EscrowDeps) {
   }
 
   const splitTarget = (contractId: string): ChainTarget => ({ contractId, errors: SPLIT_ERRORS });
+  /** Who pays the fees; null when it cannot be told (the fee is still logged). */
+  const payer = () => Promise.resolve().then(() => chain.payer()).catch(() => null);
 
   /** Our row, as the contract has it. */
   async function follow(t: EscrowTripRow, on: ChainTrip): Promise<EscrowTripRow> {
@@ -228,7 +280,11 @@ export function createEscrowService(deps: EscrowDeps) {
         if (t.pendingAt && now().getTime() - t.pendingAt.getTime() < LOST_MS) return 'waiting';
         t = await escrowClient.update(t.id, { pendingHash: null, pendingCall: null, pendingAt: null, lastError: 'sent, and never seen' });
       } else {
-        if (seen.ok) await escrowClient.addTx({ escrowTripId: t.id, call: t.pendingCall ?? '?', hash: t.pendingHash, ledger: seen.ledger, feeStroops: seen.feeStroops });
+        if (seen.ok) {
+          await escrowClient.addTx({ escrowTripId: t.id, call: t.pendingCall ?? '?', hash: t.pendingHash, ledger: seen.ledger, feeStroops: seen.feeStroops });
+          const whose = t.pendingCall === 'lock' || t.pendingCall === 'cancel_by_rider' ? t.riderKey : t.pendingCall === 'release' || t.pendingCall === 'cancel_by_driver' ? t.driverKey : null;
+          await escrowClient.logFee({ hash: t.pendingHash, kind: t.pendingCall ?? 'other', account: whose, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
+        }
         const on = await chain.trip(t.tripKey);
         if (on) t = await follow(t, on);
         t = await escrowClient.update(t.id, {
@@ -330,12 +386,14 @@ export function createEscrowService(deps: EscrowDeps) {
     return kept;
   }
 
-  async function sendAndSee(prepared: { hash: string; envelope: string }): Promise<boolean> {
+  async function sendAndSee(prepared: Prepared): Promise<boolean> {
     await chain.send(prepared);
     for (let i = 0; i < 20; i += 1) {
       await sleep(deps.lockWaitMs === 0 ? 0 : 1_000);
       const seen = await chain.result(prepared.hash);
-      if (seen) return seen.ok;
+      if (!seen) continue;
+      if (seen.ok) await escrowClient.logFee({ hash: prepared.hash, kind: prepared.kind ?? 'other', account: prepared.account && !(await ownKeys()).has(prepared.account) ? prepared.account : null, feeStroops: seen.feeStroops, paidBy: await payer() });
+      return seen.ok;
     }
     return false;
   }
@@ -416,6 +474,7 @@ export function createEscrowService(deps: EscrowDeps) {
       await escrowClient.updateSplit(s.id, seen.ok
         ? { status: 'SET', txHash: s.pendingHash, pendingHash: null, pendingAt: null, lastError: null }
         : { status: 'FAILED', pendingHash: null, pendingAt: null, lastError: 'it failed on the network' });
+      if (seen.ok) await escrowClient.logFee({ hash: s.pendingHash, kind: 'set_split', account: s.driverKey, feeStroops: seen.feeStroops, paidBy: await payer() });
       return 'idle';
     }
     const [fleet, agent] = await Promise.all([s.fleetPartnerId ? escrowClient.partner(s.fleetPartnerId) : null, s.agentPartnerId ? escrowClient.partner(s.agentPartnerId) : null]);
@@ -444,7 +503,7 @@ export function createEscrowService(deps: EscrowDeps) {
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;
@@ -455,9 +514,11 @@ export function buildEscrow(stellar: StellarConfig | null, fund: (publicKey: str
     const config = escrowConfigFromEnv(stellar, env);
     if (!config || !stellar) return null;
     let service: EscrowService | null = null;
-    const chain = createEscrowChain({ ...config, networkPassphrase: stellar.networkPassphrase }, () => service!.accounts.operator());
+    // The paymaster's rules stand only where there is a paymaster; without one nothing here changes how a fare is sent.
+    const guard = config.relayer ? paymasterRules(config, () => service!.ownKeys()) : undefined;
+    const chain = createEscrowChain({ ...config, networkPassphrase: stellar.networkPassphrase }, () => service!.accounts.operator(), fetch, guard);
     service = createEscrowService({ config, masterSeed: stellar.masterSeed, chain, rate: createUsdRate(), fund });
-    console.info('[escrow] on (testnet)', { contractId: config.contractId, splitContractId: config.splitContractId ?? null, testers: config.testers.size });
+    console.info('[escrow] on (testnet)', { contractId: config.contractId, splitContractId: config.splitContractId ?? null, reputationContractId: config.reputationContractId ?? null, relayer: config.relayer ? config.relayer.url : null, testers: config.testers.size });
     return service;
   } catch (error) {
     console.error('[escrow] OFF', { error: error instanceof Error ? error.message : String(error) });

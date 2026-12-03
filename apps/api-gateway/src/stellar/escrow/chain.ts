@@ -4,18 +4,32 @@ import type { ContractState, EscrowCall } from './decide';
 
 /**
  * The trip escrow contract on Stellar TESTNET, over Stellar RPC. The calls are made by hand: the SDK here reads only the
- * older network's answers, and only these few are needed. Every transaction's source is Wheelers' escrow operator,
- * which pays every fee; a rider, driver or admin signs only their own yes, to that exact call.
+ * older network's answers, and only these few are needed. Every transaction's source is Wheelers' escrow operator;
+ * a rider, driver or admin signs only their own yes, to that exact call.
+ *
+ * Who pays the fee: with a relayer set (the paymaster, grant deliverable 3), what is built and signed here is handed to
+ * the OpenZeppelin Relayer, which wraps it in a fee bump and pays from its own account; our hash (the inner one) is
+ * still known before anything is sent, and the network finds the transaction by it. Without one, the operator pays.
  */
 
-export interface EscrowChainConfig { rpcUrl: string; contractId: string; usdcIssuer: string; networkPassphrase: string }
+export interface RelayerConfig { url: string; apiKey: string; id: string }
+export interface EscrowChainConfig { rpcUrl: string; contractId: string; usdcIssuer: string; networkPassphrase: string; relayer?: RelayerConfig | null }
 export interface ChainTrip { state: ContractState; amount: bigint; commission: bigint; cancelFeeBps: number; lockedAt: Date; expiresAt: Date }
 export interface ChainEvent { id: string; name: string; tripKey: string; ledger: number; txHash: string; at: Date; data: Record<string, unknown> }
 /** A trip as the split contract has it: who really drives it, and the shares it was locked with (null: nobody). */
 export interface ChainSplit { driver: string; fleet: string | null; fleetBps: number; agent: string | null; agentBps: number }
 /** Another of our contracts a call is for (the split contract, the reputation contract), and how it names its refusals. */
 export interface ChainTarget { contractId: string; errors: Record<number, string> }
-export interface Prepared { hash: string; envelope: string }
+/** `kind`: the call's name, or trustline, usdc, host. `contractId`: the contract called. `account`: whose action it is. `feeStroops`: the most it may cost. */
+export interface Prepared { hash: string; envelope: string; kind?: string; contractId?: string; account?: string | null; feeStroops?: number }
+/** Our own rules, asked before anything is sent: a reason refuses it. */
+export type SendGuard = (prepared: Prepared) => Promise<string | null>;
+/**
+ * The most the relayer may pay to wrap a transaction: twice the fee already in it, and 0.02 XLM. The relayer asks for
+ * about one and a half times the inner fee (seen on Testnet, 3 Dec 2026: 1,651,406 for an inner 1,100,604) and, given
+ * less, takes the request and then drops it without a word to us. Only what the network charges is paid.
+ */
+export const feeBumpMax = (innerFeeStroops: number) => innerFeeStroops * 2 + 200_000;
 
 /** The contract (or the network, on a dry run) said no: trying the same again will not help. */
 export class EscrowRefused extends Error {
@@ -51,6 +65,10 @@ export interface EscrowChain {
   usdc(publicKey: string): Promise<bigint | null>;
   contractUsdc(): Promise<bigint>;
   exists(publicKey: string): Promise<boolean>;
+  /** Who pays the fees: the relayer's account, or the operator's. Null: the relayer did not say. */
+  payer(): Promise<string | null>;
+  /** An account's XLM, in stroops; null: no such account. */
+  xlm(publicKey: string): Promise<bigint | null>;
   /** `contractId`: another of our contracts; the escrow when left out. */
   events(after: string | null, contractId?: string): Promise<ChainEvent[]>;
 }
@@ -65,7 +83,10 @@ const plain = (value: unknown): Record<string, unknown> =>
 /** The most one transaction may cost (a first use that renews the contract's storage costs more than a trip ever does). */
 const MAX_FEE_STROOPS = 300_000_000;
 
-export function createEscrowChain(config: EscrowChainConfig, operator: () => Promise<Keypair>, fetcher: typeof fetch = fetch): EscrowChain {
+export function createEscrowChain(config: EscrowChainConfig, operator: () => Promise<Keypair>, fetcher: typeof fetch = fetch, guard?: SendGuard): EscrowChain {
+  const relayer = config.relayer ?? null;
+  const relayerBase = relayer ? `${relayer.url}/api/v1/relayers/${encodeURIComponent(relayer.id)}` : '';
+  let relayerAddress: string | null = null;
   const contract = new Contract(config.contractId);
   const usdc = new Asset('USDC', config.usdcIssuer);
 
@@ -141,13 +162,14 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       if (!(fee > 0) || fee > MAX_FEE_STROOPS) throw new EscrowRefused(`the fee is too high (${fee} stroops)`, null);
       const tx = await build(operation, fee, sim.transactionData);
       tx.sign(await operator());
-      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+      // Whose action: the last signer given (a rider or a driver; with the admin, the driver after them).
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: call, contractId: target?.contractId ?? config.contractId, account: signers.at(-1)?.publicKey() ?? null, feeStroops: fee };
     },
 
     async prepareTrust(who) {
       const tx = await build(Operation.changeTrust({ asset: usdc, source: who.publicKey() }), 1_000);
       tx.sign(await operator(), who);
-      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: 'trustline', account: who.publicKey(), feeStroops: 1_000 };
     },
 
     async prepareUsdc(from, to, units) {
@@ -155,7 +177,7 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       const tx = await build(Operation.payment({ asset: usdc, destination: to, amount, source: from.publicKey() }), 1_000);
       const op = await operator();
       if (from.publicKey() === op.publicKey()) tx.sign(op); else tx.sign(op, from);
-      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR() };
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: 'usdc', account: from.publicKey(), feeStroops: 1_000 };
     },
 
     async prepareHost(operation) {
@@ -163,13 +185,26 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       const raw = operation.body().invokeHostFunctionOp();
       const auth = (sim.results?.[0]?.auth ?? []).map((a) => xdr.SorobanAuthorizationEntry.fromXDR(a, 'base64'));
       if (auth.some((a) => a.credentials().switch().name !== 'sorobanCredentialsSourceAccount')) throw new EscrowRefused('a signature that was not expected', null);
-      const tx = await build(Operation.invokeHostFunction({ func: raw.hostFunction(), auth }), 1_000 + Number(sim.minResourceFee ?? 0), sim.transactionData);
+      const fee = 1_000 + Number(sim.minResourceFee ?? 0);
+      const tx = await build(Operation.invokeHostFunction({ func: raw.hostFunction(), auth }), fee, sim.transactionData);
       tx.sign(await operator());
       const value = sim.results?.[0]?.xdr ? (scValToNative(xdr.ScVal.fromXDR(sim.results[0].xdr, 'base64')) as unknown) : null;
-      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), returns: typeof value === 'string' ? value : value instanceof Uint8Array ? Buffer.from(value).toString('hex') : null };
+      return { hash: tx.hash().toString('hex'), envelope: tx.toXDR(), kind: 'host', account: null, feeStroops: fee, returns: typeof value === 'string' ? value : value instanceof Uint8Array ? Buffer.from(value).toString('hex') : null };
     },
 
     async send(prepared) {
+      const refused = guard ? await guard(prepared) : null;
+      if (refused) throw new Error(`Not sent, by our own rules: ${refused}`);
+      if (relayer) {
+        // Signed already, by the operator and whoever else it needed: the relayer only wraps it and pays.
+        const response = await fetcher(`${relayerBase}/transactions`, {
+          method: 'POST', headers: { authorization: `Bearer ${relayer.apiKey}`, 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({ network: 'testnet', transaction_xdr: prepared.envelope, fee_bump: true, max_fee: feeBumpMax(Number(TransactionBuilder.fromXDR(prepared.envelope, config.networkPassphrase).fee)) }),
+        });
+        const body = (await response.json().catch(() => null)) as { success?: boolean; error?: unknown } | null;
+        if (!response.ok || !body?.success) throw new Error(`The relayer would not take it: HTTP ${response.status}${body?.error ? ` ${String(body.error).slice(0, 160)}` : ''}`);
+        return;
+      }
       const r = await rpc<{ status: string; errorResultXdr?: string }>('sendTransaction', { transaction: prepared.envelope });
       if (r.status === 'PENDING' || r.status === 'DUPLICATE') return;
       throw new Error(`Stellar would not take it: ${r.status}`);
@@ -195,6 +230,21 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
     },
 
     exists: async (publicKey) => (await accountEntry(publicKey)) !== null,
+
+    async payer() {
+      if (!relayer) return (await operator()).publicKey();
+      if (!relayerAddress) {
+        const response = await fetcher(relayerBase, { headers: { authorization: `Bearer ${relayer.apiKey}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+        const body = response?.ok ? ((await response.json().catch(() => null)) as { data?: { address?: string } } | null) : null;
+        relayerAddress = typeof body?.data?.address === 'string' ? body.data.address : null;
+      }
+      return relayerAddress;
+    },
+
+    async xlm(publicKey) {
+      const account = await accountEntry(publicKey);
+      return account ? BigInt(account.account().balance().toString()) : null;
+    },
 
     async events(after, contractId = config.contractId) {
       const out: ChainEvent[] = [];

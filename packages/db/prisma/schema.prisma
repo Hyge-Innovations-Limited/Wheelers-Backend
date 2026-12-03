@@ -2495,3 +2495,27 @@ model DriverSplit {
 
   @@index([status])
 }
+
+/// Every Stellar transaction Wheelers paid the fee of (the paymaster), and every one our own rules refused to pay for.
+/// A trip's cost is the sum of its rows.
+model StellarFeeLog {
+  id         String   @id @default(uuid())
+  /// The transaction's hash (ours, known before it is sent).
+  hash       String   @unique
+  /// lock, release, …, set_split, rate, record, trustline, open-account, take-over, usdc, host.
+  kind       String
+  /// Whose action it was (a rider's or driver's public key); null: Wheelers' own.
+  account    String?
+  tripKey    String?
+  feeStroops BigInt?
+  /// The account that paid: the relayer's, or the operator's when there is no relayer.
+  paidBy     String?
+  /// PAID or REFUSED (by our rules, before anything was sent).
+  status     String   @default("PAID")
+  reason     String?
+  at         DateTime @default(now())
+
+  @@index([account, at])
+  @@index([tripKey])
+  @@index([at])
+}
