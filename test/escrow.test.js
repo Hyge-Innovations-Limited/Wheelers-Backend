@@ -230,8 +230,11 @@ function fakeChain() {
       waiting.set(hash, { call, apply });
       return { hash, envelope: hash };
     },
+    // Calls that reach the network and fail there (charged, nothing done).
+    fail: new Set(),
     async send({ hash }) {
       c.sent.push(waiting.get(hash).call);
+      if (c.fail.has(waiting.get(hash).call)) { results.set(hash, { ok: false, ledger: 9, feeStroops: 100n }); return; }
       if (c.lose > 0) { c.lose -= 1; return; }
       if (c.drop) { const e = c.drop; c.drop = null; waiting.get(hash).apply(); results.set(hash, { ok: true, ledger: 9, feeStroops: 5000n }); throw e; }
       waiting.get(hash).apply();
@@ -1072,6 +1075,73 @@ test('with a paymaster nobody but Wheelers holds XLM: a new account opens at 0, 
   const page = (await zero.testers()).find((t) => t.userId === s.driver.id);
   assert.deepEqual([page.xlm, page.usdc], [0n, 0n]);
   await prisma.stellarFeeLog.deleteMany({ where: { account: { in: [mine.publicKey, partner.publicKey] } } });
+});
+
+test('an account that cannot be brought to 0 XLM is left alone for a while, not tried every pass; each failed try is in the fee log', async () => {
+  await noOtherPartners();
+  const s = await scene({ lockWaitMs: 0 });
+  const zero = S.createEscrowService({ ...s.deps, lockWaitMs: 0, config: { ...s.deps.config, relayer: { url: 'http://127.0.0.1:8087', apiKey: 'k'.repeat(36), id: 'wheelers-testnet' } } });
+  for (const role of ['operator', 'admin', 'treasury']) s.chain.purse.set((await zero.accounts[role]()).publicKey(), 0n);
+  // The rider is as they should be. The driver's account has an entry of its own: it cannot be taken over (seen on Testnet).
+  s.chain.onChain.set(s.rider.key, { xlm: 0n, reserves: 3, sponsored: 3 });
+  s.chain.onChain.set(s.driver.key, { xlm: 50_000_000n, reserves: 4, sponsored: 0 });
+  s.chain.fail.add('take-over');
+  const tries = () => s.chain.sent.filter((c) => c === 'take-over').length;
+  for (let i = 0; i < 4; i += 1) await zero.prepareAccounts();
+  assert.equal(tries(), 1, 'tried once, however many passes follow');
+  clock += 9 * 60_000; await zero.prepareAccounts();
+  assert.equal(tries(), 1);
+  clock += 2 * 60_000; await zero.prepareAccounts();
+  assert.equal(tries(), 2, 'again after ten minutes');
+  clock += 19 * 60_000; await zero.prepareAccounts();
+  assert.equal(tries(), 2, 'then twenty');
+  clock += 2 * 60_000; await zero.prepareAccounts();
+  assert.equal(tries(), 3);
+  assert.equal(s.chain.onChain.get(s.driver.key).xlm, 50_000_000n, 'nothing was taken');
+  const log = await prisma.stellarFeeLog.findMany({ where: { account: s.driver.key } });
+  assert.deepEqual(log.map((x) => [x.kind, x.status, x.feeStroops]), Array(3).fill(['take-over (failed)', 'PAID', 100n]), 'a failed try still cost its fee');
+  // It becomes possible: done at the next try, and the wait is forgotten (XLM sent to it later is taken at once).
+  s.chain.fail.clear();
+  s.chain.onChain.set(s.driver.key, { xlm: 50_000_000n, reserves: 3, sponsored: 0 });
+  clock += 41 * 60_000; await zero.prepareAccounts();
+  assert.deepEqual([tries(), s.chain.onChain.get(s.driver.key).xlm], [4, 0n]);
+  s.chain.onChain.set(s.driver.key, { xlm: 7n, reserves: 3, sponsored: 3 });
+  await zero.prepareAccounts();
+  assert.deepEqual([tries(), s.chain.onChain.get(s.driver.key).xlm], [5, 0n]);
+});
+
+test('a step that fails on the network is in the fee log as failed, with its trip; the trip goes on', async () => {
+  const s = await scene();
+  await s.book();
+  s.chain.fail.add('arrive');
+  await s.set({ status: 'ARRIVED', arrivedAt: now() }); await s.tick(3);
+  s.chain.fail.clear();
+  clock += 5 * 60_000; await s.tick(4);
+  const t = await s.row();
+  assert.equal(t.status, 'ARRIVED');
+  const kinds = (await escrowClient.feesForTrips([t.tripKey])).map((x) => x.kind);
+  assert.ok(kinds.includes('arrive (failed)') && kinds.includes('arrive') && kinds.includes('lock'), kinds.join(','));
+  assert.deepEqual(t.txs.map((x) => x.call).sort(), ['arrive', 'lock'], 'the trip\'s own list keeps only what went through');
+});
+
+test('shares set on an earlier split contract are not shown as if they were on this one', async () => {
+  const SECRET = 'escrow-old-split-test-secret-3-dec-2026';
+  const s = await scene({ split: true });
+  const OLD = sdk.StrKey.encodeContract(randomBytes(32));
+  await prisma.driverSplit.create({ data: { driverId: s.driver.driverId, driverKey: s.driver.key, contractId: OLD, fleetBps: 2000, agentBps: 0, status: 'SET', txHash: 'aa', setBy: 'Owner' } });
+  const server = http.createServer((req, res) => void handleStellarRoute(req, res, { jwtSecret: SECRET, adminApiKey: 'no', stellar: null, escrow: s.service }, new URL(req.url, 'http://x')));
+  await new Promise((r) => server.listen(0, r));
+  const a = await prisma.adminUser.create({ data: { username: `esc-${randomUUID().slice(0, 8)}`, passwordHash: 'x', name: 'Owner', role: 'OWNER' } });
+  made.admins.push(a.id);
+  const page = async () => (await fetch(`http://127.0.0.1:${server.address().port}/admin/stellar/escrow`, { headers: { authorization: `Bearer ${local.createLocalAccessToken(a.id, SECRET, 600)}` } })).json();
+  assert.deepEqual((await page()).shares.drivers.filter((x) => x.driver.key === s.driver.key), []);
+  assert.equal(await s.service.splitStep(), 'idle', 'and nothing of it is sent to this one');
+  // Asked for again, it is this contract's, and sent.
+  assert.equal(typeof (await s.service.askSplit({ driverId: s.driver.driverId }, 'Owner')), 'object');
+  const mine = (await page()).shares.drivers.filter((x) => x.driver.key === s.driver.key);
+  assert.deepEqual(mine.map((x) => [x.status, x.driverPercent, x.tx]), [['PENDING', 100, null]]);
+  assert.equal((await prisma.driverSplit.findUnique({ where: { driverId: s.driver.driverId } })).contractId, SPLIT);
+  server.close();
 });
 
 test('without a paymaster accounts are opened as before: Friendbot for a partner, a line for a tester, nothing taken from anyone', async () => {

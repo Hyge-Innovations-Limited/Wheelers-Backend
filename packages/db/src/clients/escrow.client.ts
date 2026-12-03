@@ -76,14 +76,16 @@ export const escrowClient = {
   partners: () => prisma.stellarPartner.findMany({ orderBy: { createdAt: 'asc' } }),
   partner: (id: string) => prisma.stellarPartner.findUnique({ where: { id } }),
   addPartner: (data: { id: string; name: string; phone: string | null; kind: 'FLEET_OWNER' | 'AGENT'; publicKey: string; createdBy: string }) => prisma.stellarPartner.create({ data }),
-  splits: () => prisma.driverSplit.findMany({ orderBy: { updatedAt: 'desc' } }),
+  /** The shares asked for on this split contract. One set on an earlier contract (before a new deploy) is not on this one, and is not shown as if it were. */
+  splits: (contractId: string) => prisma.driverSplit.findMany({ where: { contractId }, orderBy: { updatedAt: 'desc' } }),
   splitFor: (driverId: string) => prisma.driverSplit.findUnique({ where: { driverId } }),
   /** What an owner asked for: sent by the job. Asking again before it went replaces it. */
   askSplit: (data: { driverId: string; driverKey: string; contractId: string; fleetPartnerId: string | null; fleetBps: number; agentPartnerId: string | null; agentBps: number; setBy: string }) =>
     prisma.driverSplit.upsert({
       where: { driverId: data.driverId },
       create: data,
-      update: { ...data, status: 'PENDING', pendingHash: null, pendingAt: null, lastError: null },
+      // The transaction that set the earlier shares is not this one's: it goes, until the new one lands.
+      update: { ...data, status: 'PENDING', pendingHash: null, pendingAt: null, lastError: null, txHash: null },
     }),
   pendingSplit: (contractId: string) => prisma.driverSplit.findFirst({ where: { status: 'PENDING', contractId }, orderBy: { updatedAt: 'asc' } }),
   updateSplit: (id: string, data: Prisma.DriverSplitUncheckedUpdateInput) => prisma.driverSplit.update({ where: { id }, data }),

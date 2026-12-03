@@ -55,6 +55,20 @@ A trip locked through it has this contract as the escrow's payee, so only this c
 
 No rating or count can be set by anyone, the admin included. The escrow and the split contract never call this one: it asks them.
 
+## Settings (the gateway's .env)
+
+All Testnet. Each is off until set, and the fares of everyone who is not a listed tester never come near any of it.
+
+| Setting | What it turns on |
+|---|---|
+| `ESCROW_ENABLED=true`, `ESCROW_CONTRACT_ID`, `ESCROW_TESTERS` | the escrow, for the listed phone numbers (`npm run escrow -- deploy`) |
+| `ESCROW_SPLIT_CONTRACT_ID` | new fares are locked through `trip-split` (`npm run escrow -- deploy-split`) |
+| `REPUTATION_CONTRACT_ID` | released trips are counted and riders' stars put on `driver-reputation` (`npm run escrow -- deploy-reputation`) |
+| `RELAYER_URL`, `RELAYER_API_KEY` | the paymaster: the relayer pays every fee, and riders, drivers and partners hold 0 XLM (`npm run relayer:setup`, `npm run relayer:up`) |
+| `RELAYER_MAX_FEE_XLM` (5), `RELAYER_DAILY_PER_ACCOUNT` (40), `RELAYER_ID` (`wheelers-testnet`) | the paymaster's limits, if the defaults do not suit |
+
+After a new deploy of `trip-split` (a Testnet reset wipes every contract) drivers' shares are set again from the admin page: the ones set on the old contract are not on the new one.
+
 ## Build and test
 
 Rust (stable) with the `wasm32v1-none` target, and the Stellar CLI. The built code is kept in `wasm/`; its SHA-256 is the code hash on chain.

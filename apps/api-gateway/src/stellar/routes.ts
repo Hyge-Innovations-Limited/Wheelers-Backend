@@ -210,7 +210,7 @@ async function handleEscrowAdmin(req: IncomingMessage, res: ServerResponse, deps
     escrow.accounts.operator(), escrow.accounts.admin(), escrow.accounts.treasury(),
   ]);
   const splitId = escrow.config.splitContractId ?? null;
-  const [partners, splits] = splitId ? await Promise.all([escrowClient.partners(), escrowClient.splits()]) : [[], []];
+  const [partners, splits] = splitId ? await Promise.all([escrowClient.partners(), escrowClient.splits(splitId)]) : [[], []];
   const partnerOf = new Map(partners.map((p) => [p.id, p]));
   const drivers = splits.length ? await prisma.driver.findMany({ where: { id: { in: splits.map((x) => x.driverId) } }, select: { id: true, user: { select: { name: true, phone: true } } } }) : [];
   const driverOf = new Map(drivers.map((d) => [d.id, d.user]));

@@ -96,6 +96,12 @@ export function sharesOf(net: bigint, fleetBps: number | null, agentBps: number 
   return { toDriverUnits: net - toFleetUnits - toAgentUnits, toFleetUnits, toAgentUnits };
 }
 
+/** On a fee's kind, when its transaction failed on the network (the fee was charged all the same). */
+export const FAILED_KIND = ' (failed)';
+/** After an account could not be brought to 0 XLM: how long before it is tried again, doubling up to six hours. */
+const ZERO_RETRY_MS = 10 * 60_000;
+const ZERO_RETRY_MAX_MS = 6 * 3600_000;
+
 /** What the paymaster pays for besides calls to our own contracts. */
 const PAID_KINDS: ReadonlySet<string> = new Set(['trustline', 'open-account', 'take-over', 'usdc', 'host']);
 
@@ -280,11 +286,9 @@ export function createEscrowService(deps: EscrowDeps) {
         if (t.pendingAt && now().getTime() - t.pendingAt.getTime() < LOST_MS) return 'waiting';
         t = await escrowClient.update(t.id, { pendingHash: null, pendingCall: null, pendingAt: null, lastError: 'sent, and never seen' });
       } else {
-        if (seen.ok) {
-          await escrowClient.addTx({ escrowTripId: t.id, call: t.pendingCall ?? '?', hash: t.pendingHash, ledger: seen.ledger, feeStroops: seen.feeStroops });
-          const whose = t.pendingCall === 'lock' || t.pendingCall === 'cancel_by_rider' ? t.riderKey : t.pendingCall === 'release' || t.pendingCall === 'cancel_by_driver' ? t.driverKey : null;
-          await escrowClient.logFee({ hash: t.pendingHash, kind: t.pendingCall ?? 'other', account: whose, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
-        }
+        if (seen.ok) await escrowClient.addTx({ escrowTripId: t.id, call: t.pendingCall ?? '?', hash: t.pendingHash, ledger: seen.ledger, feeStroops: seen.feeStroops });
+        const whose = t.pendingCall === 'lock' || t.pendingCall === 'cancel_by_rider' ? t.riderKey : t.pendingCall === 'release' || t.pendingCall === 'cancel_by_driver' ? t.driverKey : null;
+        await escrowClient.logFee({ hash: t.pendingHash, kind: `${t.pendingCall ?? 'other'}${seen.ok ? '' : FAILED_KIND}`, account: whose, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
         const on = await chain.trip(t.tripKey);
         if (on) t = await follow(t, on);
         t = await escrowClient.update(t.id, {
@@ -403,7 +407,8 @@ export function createEscrowService(deps: EscrowDeps) {
       await sleep(deps.lockWaitMs === 0 ? 0 : 1_000);
       const seen = await chain.result(prepared.hash);
       if (!seen) continue;
-      if (seen.ok) await escrowClient.logFee({ hash: prepared.hash, kind: prepared.kind ?? 'other', account: prepared.account && !(await ownKeys()).has(prepared.account) ? prepared.account : null, feeStroops: seen.feeStroops, paidBy: await payer() });
+      // Failed on the network, it still cost its fee: that is logged too, as what it was.
+      await escrowClient.logFee({ hash: prepared.hash, kind: `${prepared.kind ?? 'other'}${seen.ok ? '' : FAILED_KIND}`, account: prepared.account && !(await ownKeys()).has(prepared.account) ? prepared.account : null, feeStroops: seen.feeStroops, paidBy: await payer() });
       return seen.ok;
     }
     return false;
@@ -413,19 +418,34 @@ export function createEscrowService(deps: EscrowDeps) {
    * Wheelers pays every fee. Wheelers' own three accounts keep theirs.
    */
   const zeroXlm = Boolean(config.relayer);
+  /**
+   * Accounts that could not be brought to 0 XLM, and when each may be tried again. An account with an entry of its own
+   * that we do not know (seen on Testnet, 3 Dec 2026) can never be taken over: without this it would be tried, and a
+   * fee paid, every five minutes for ever. In memory: a restart tries each once more.
+   */
+  const zeroWait = new Map<string, { until: number; tries: number }>();
   /** An account as it should be with a paymaster: open, able to hold USDC, its reserves carried by the operator, 0 XLM. */
   async function atZero(publicKey: string): Promise<void> {
+    const waiting = zeroWait.get(publicKey);
+    if (waiting && now().getTime() < waiting.until) return;
     const key = await signerFor(publicKey);
     const on = await chain.account(publicKey);
+    let done = true;
     if (!on) {
-      if (await sendAndSee(await chain.prepareOpen(key))) await stellarClient.markOpened(publicKey);
-      return;
+      done = await sendAndSee(await chain.prepareOpen(key));
+      if (done) await stellarClient.markOpened(publicKey);
+    } else {
+      await stellarClient.markOpened(publicKey);
+      const hasLine = (await chain.usdc(publicKey)) !== null;
+      const takeReserves = on.sponsored < on.reserves;
+      // Opened the old way (Friendbot), or sent XLM since: its reserves taken over, its XLM back to the operator.
+      if (takeReserves || !hasLine || on.xlm > 0n) done = await sendAndSee(await chain.prepareTakeOver(key, { xlm: on.xlm, hasLine, takeReserves }));
     }
-    await stellarClient.markOpened(publicKey);
-    const hasLine = (await chain.usdc(publicKey)) !== null;
-    const takeReserves = on.sponsored < on.reserves;
-    // Opened the old way (Friendbot), or sent XLM since: its reserves taken over, its XLM back to the operator.
-    if (takeReserves || !hasLine || on.xlm > 0n) await sendAndSee(await chain.prepareTakeOver(key, { xlm: on.xlm, hasLine, takeReserves }));
+    if (done) { zeroWait.delete(publicKey); return; }
+    const tries = (waiting?.tries ?? 0) + 1;
+    const wait = Math.min(ZERO_RETRY_MAX_MS, ZERO_RETRY_MS * 2 ** (tries - 1));
+    zeroWait.set(publicKey, { until: now().getTime() + wait, tries });
+    console.warn('[escrow] an account could not be brought to 0 XLM; left as it is for now', { publicKey, tries, againInMinutes: Math.round(wait / 60_000) });
   }
   /** The Phase 1 XLM copy of a fare would put XLM back into these people's accounts: not for them. */
   async function keepsAtZero(userIds: string[]): Promise<boolean> {
@@ -521,7 +541,7 @@ export function createEscrowService(deps: EscrowDeps) {
       await escrowClient.updateSplit(s.id, seen.ok
         ? { status: 'SET', txHash: s.pendingHash, pendingHash: null, pendingAt: null, lastError: null }
         : { status: 'FAILED', pendingHash: null, pendingAt: null, lastError: 'it failed on the network' });
-      if (seen.ok) await escrowClient.logFee({ hash: s.pendingHash, kind: 'set_split', account: s.driverKey, feeStroops: seen.feeStroops, paidBy: await payer() });
+      await escrowClient.logFee({ hash: s.pendingHash, kind: `set_split${seen.ok ? '' : FAILED_KIND}`, account: s.driverKey, feeStroops: seen.feeStroops, paidBy: await payer() });
       return 'idle';
     }
     const [fleet, agent] = await Promise.all([s.fleetPartnerId ? escrowClient.partner(s.fleetPartnerId) : null, s.agentPartnerId ? escrowClient.partner(s.agentPartnerId) : null]);
@@ -566,8 +586,8 @@ export function createEscrowService(deps: EscrowDeps) {
         return 'idle';
       }
       const rate = t.repPendingCall === 'rate';
+      await escrowClient.logFee({ hash: t.repPendingHash, kind: `${rate ? 'rate' : 'record'}${seen.ok ? '' : FAILED_KIND}`, account: rate ? t.riderKey : null, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
       if (seen.ok) {
-        await escrowClient.logFee({ hash: t.repPendingHash, kind: rate ? 'rate' : 'record', account: rate ? t.riderKey : null, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
         await escrowClient.update(t.id, { repPendingHash: null, repPendingCall: null, repPendingAt: null, repError: null, repAttempts: 0, repNextTryAt: null, recordedAt: t.recordedAt ?? now(), ...(rate ? { ratedAt: now() } : {}) });
         // What the contract now has for this driver is what a bid will show.
         const stats = await chain.driverStats(rep, t.driverKey).catch(() => null);
@@ -655,7 +675,7 @@ export function createEscrowService(deps: EscrowDeps) {
       await escrowClient.updateWithdrawal(w.id, seen.ok
         ? { status: 'DONE', txHash: w.pendingHash, pendingHash: null, pendingAt: null, lastError: null }
         : { status: 'FAILED', pendingHash: null, pendingAt: null, lastError: 'it failed on the network' });
-      if (seen.ok) await escrowClient.logFee({ hash: w.pendingHash, kind: 'usdc', account: w.fromKey, feeStroops: seen.feeStroops, paidBy: await payer() });
+      await escrowClient.logFee({ hash: w.pendingHash, kind: `usdc${seen.ok ? '' : FAILED_KIND}`, account: w.fromKey, feeStroops: seen.feeStroops, paidBy: await payer() });
       return 'idle';
     }
     // The money may have been spent on something else since it was asked for.
