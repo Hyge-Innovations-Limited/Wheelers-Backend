@@ -609,11 +609,17 @@ export function createEscrowService(deps: EscrowDeps) {
     return out;
   }
 
+  /** The same, for the bids one rider is looking at: only a listed tester is shown anything from the chain. */
+  async function reputationForRider(riderId: string, driverIds: string[]): Promise<Map<string, { rating: number | null; trips: number; url: string }>> {
+    if (!config.reputationContractId || !driverIds.length || !(await isTester(riderId))) return new Map();
+    return reputationOf(driverIds);
+  }
+
   /** An owner decides a frozen fare; the job sends it. */
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero, reputationStep, reputationOf };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero, reputationStep, reputationOf, reputationForRider };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;

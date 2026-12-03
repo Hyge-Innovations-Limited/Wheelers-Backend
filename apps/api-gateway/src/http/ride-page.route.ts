@@ -121,6 +121,20 @@ import { firstNameOf } from '../rides/group-people';
 
 const TAG = '[api-gateway][ride-page]';
 
+/** One look-up for all the bids of a page build, however many offers are mapped. */
+const onChainByBids = new WeakMap<object, Promise<Map<string, { rating: number | null; trips: number; url: string }>>>();
+async function onChainField(deps: Pick<RidePageRouteDeps, 'escrow'>, riderId: string, bids: Array<{ driverId: string }>, driverId: string): Promise<{ stellar?: { rating: number | null; trips: number; url: string } }> {
+  const escrow = deps.escrow;
+  if (!escrow?.reputationForRider) return {};
+  let all = onChainByBids.get(bids);
+  if (!all) {
+    all = escrow.reputationForRider(riderId, bids.map((b) => b.driverId)).catch(() => new Map());
+    onChainByBids.set(bids, all);
+  }
+  const found = (await all).get(driverId);
+  return found ? { stellar: found } : {};
+}
+
 export interface RidePageRouteDeps {
   jwtSecret: string;
   redisClient: RedisClient;
@@ -144,7 +158,11 @@ export interface RidePageRouteDeps {
     walletSummary(userId: string): Promise<{ balanceXlm: number; spendableXlm: number; rate: { ngnPerXlm: number; at: string } | null } | null>;
   }) | null;
   /** The trip escrow (Stellar Testnet): a listed tester pays test USDC into it. Absent: nobody does. */
-  escrow?: (EscrowPayer & { summary(userId: string): Promise<{ balanceUsdc: number; ngnPerUsdc: number; at: string } | null> }) | null;
+  escrow?: (EscrowPayer & {
+    summary(userId: string): Promise<{ balanceUsdc: number; ngnPerUsdc: number; at: string } | null>;
+    /** Drivers' ratings from the rating contract, for a listed tester's bids (by driver ID). Absent, or nobody on chain: bids as always. */
+    reputationForRider?(riderId: string, driverIds: string[]): Promise<Map<string, { rating: number | null; trips: number; url: string }>>;
+  }) | null;
   /** A driver's app hears something (a search the rider closed). Absent in tests. */
   tellDriver?: (userId: string, type: string, payload: Record<string, unknown>) => Promise<unknown>;
   /** An expired link: a fresh button to its owner's own WhatsApp (never to whoever holds the link). Absent: only Back to WhatsApp. */
@@ -502,6 +520,8 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
           topupSendNgn: balanceNgn + 0.004 < bid.counterOfferNgn ? depositNeededFor(Math.ceil(bid.counterOfferNgn - balanceNgn)) : null,
           driverName: bid.driverName,
           rating: bid.driverRating,
+          // A listed tester sees the driver's rating and trips from the rating contract (Stellar Testnet), when it has any.
+          ...(await onChainField(deps, userId, bids, bid.driverId)),
           vehicle: bid.vehicleModel,
           plate: bid.vehiclePlate,
           priceNgn: bid.counterOfferNgn,

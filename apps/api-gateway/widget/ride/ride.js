@@ -3300,7 +3300,10 @@
       top.appendChild(face);
       var who = el('div', 'who');
       who.appendChild(el('strong', '', name));
-      var stats = driverStats(offer.rating, offer.driverRidesCompleted, offer.totalRides);
+      // A listed tester (Stellar Testnet): the rating and trips the rating contract has for this driver, and that they are from there.
+      var stats = offer.stellar
+        ? [driverStats(offer.stellar.rating, offer.stellar.trips), 'on Stellar'].filter(Boolean).join(' · ')
+        : driverStats(offer.rating, offer.driverRidesCompleted, offer.totalRides);
       if (stats) who.appendChild(el('span', 'who-stats', stats));
       who.appendChild(el('span', '', [
         offer.vehicle || '',

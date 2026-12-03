@@ -725,6 +725,11 @@ test('a released fare is counted for its driver; the rider\'s stars go on chain 
   assert.deepEqual((await s.service.reputationOf([s.driver.driverId])).get(s.driver.driverId), { rating: 4, trips: 1, url: `https://stellar.expert/explorer/testnet/contract/${REP}` });
   await rate(s); await s.service.pass();
   assert.deepEqual(calls(s), ['record', 'rate'], 'nothing more is ever sent');
+  // Only a listed tester's bids carry it; anyone else's are as they always were.
+  assert.deepEqual([...(await s.service.reputationForRider(s.rider.id, [s.driver.driverId])).keys()], [s.driver.driverId]);
+  const stranger = await person('RIDER', 'Kemi');
+  assert.equal((await s.service.reputationForRider(stranger.id, [s.driver.driverId])).size, 0);
+  assert.equal((await s.service.reputationForRider(s.rider.id, [])).size, 0);
   const log = (await escrowClient.feesForTrips([t.tripKey])).filter((x) => x.kind === 'record' || x.kind === 'rate');
   assert.deepEqual(log.map((x) => [x.kind, x.account]), [['record', null], ['rate', s.rider.key]]);
   // A second ride, rated 5: the average.
