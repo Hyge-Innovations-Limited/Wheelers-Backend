@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["trip-escrow"]
+members = ["trip-escrow", "trip-split", "driver-reputation"]
 
 [workspace.dependencies]
 soroban-sdk = "=29.0.1"
