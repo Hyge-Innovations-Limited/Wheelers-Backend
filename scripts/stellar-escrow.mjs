@@ -7,6 +7,7 @@
  *   npm run escrow -- deploy-reputation the rating contract (contracts/driver-reputation); needs both IDs above
  *   npm run escrow -- status            Wheelers' accounts, the testers, what the contract holds
  *   npm run escrow -- relayer           the paymaster: its account, its XLM, what it has paid today
+ *   npm run escrow -- check             before going live: do the contracts in .env belong together and to this server's keys
  *   npm run escrow -- fund 10           sends 10 test USDC from the treasury to each listed rider short of it
  *   npm run escrow -- sweep             drivers' test USDC back to the treasury, to go round again
  *
@@ -20,7 +21,7 @@ const { prisma } = require('@wheleers/db');
 const { stellarConfigFromEnv } = require('../apps/api-gateway/dist/stellar/config.js');
 const { createHorizonNetwork } = require('../apps/api-gateway/dist/stellar/network.js');
 const { buildEscrow, TESTNET_USDC_ISSUER, usdcText } = require('../apps/api-gateway/dist/stellar/escrow/service.js');
-const { deployEscrow, deployBeside } = require('../apps/api-gateway/dist/stellar/escrow/deploy.js');
+const { deployEscrow, deployBeside, checkSetup } = require('../apps/api-gateway/dist/stellar/escrow/deploy.js');
 
 const say = (...words) => console.log(...words);
 
@@ -62,6 +63,15 @@ async function main() {
     return;
   }
 
+  if (what === 'check') {
+    if (!process.env.ESCROW_CONTRACT_ID) throw new Error('ESCROW_CONTRACT_ID is not in .env.');
+    const lines = await checkSetup(escrow, stellar.networkPassphrase);
+    for (const l of lines) say(`${l.ok ? 'ok   ' : 'WRONG'} ${l.what}${l.detail ? `: ${l.detail}` : ''}`);
+    const wrong = lines.filter((l) => !l.ok).length;
+    say(wrong ? `\n${wrong} to put right before any fare goes through it.` : '\nAll as it should be.');
+    if (wrong) process.exitCode = 1;
+    return;
+  }
   if (what === 'relayer') {
     if (!escrow.config.relayer) throw new Error('RELAYER_URL is not in .env: the operator pays the fees.');
     const { escrowClient } = require('@wheleers/db');
@@ -102,7 +112,7 @@ async function main() {
     }
     return;
   }
-  throw new Error('Use: deploy, deploy-split, deploy-reputation, status, relayer, fund or sweep.');
+  throw new Error('Use: deploy, deploy-split, deploy-reputation, status, relayer, check, fund or sweep.');
 }
 
 main()

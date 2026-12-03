@@ -18,6 +18,7 @@ const S = require('../apps/api-gateway/dist/stellar/escrow/service.js');
 const { keypairAt } = require('../apps/api-gateway/dist/stellar/keys.js');
 const { handleStellarRoute } = require('../apps/api-gateway/dist/stellar/routes.js');
 const notifier = require('../apps/api-gateway/dist/whatsapp-flows/whatsapp-notifier.js');
+const { checkSetup } = require('../apps/api-gateway/dist/stellar/escrow/deploy.js');
 
 const HOUR = 3600_000;
 const T0 = new Date('2026-12-01T10:00:00Z');
@@ -843,6 +844,42 @@ test('a bid in the chat: a listed tester reads the driver\'s rating and trips fr
   notifier.setBidsOnChain(async () => { throw new Error('database down'); });
   assert.equal(await notifier.withOnChain('tester', bids), bids);
   notifier.setBidsOnChain(null);
+});
+
+test('check before going live: contracts that belong together and to this server pass; another machine\'s escrow, a split in front of another escrow, a missing relayer are each named', async () => {
+  const s = await scene({ split: true, rated: true });
+  const relayer = { url: 'http://127.0.0.1:8087', apiKey: 'k'.repeat(36), id: 'wheelers-testnet' };
+  const service = S.createEscrowService({ ...s.deps, config: { ...s.deps.config, usdcIssuer: sdk.Keypair.random().publicKey(), relayer } });
+  const [operator, admin, treasury] = (await Promise.all([service.accounts.operator(), service.accounts.admin(), service.accounts.treasury()])).map((k) => k.publicKey());
+  const token = new sdk.Asset('USDC', service.config.usdcIssuer).contractId(sdk.Networks.TESTNET);
+  const good = () => ({ [CONTRACT]: { admin, operator, treasury, token, paused: false }, [SPLIT]: { admin, escrow: CONTRACT, token, version: 1 }, [REP]: { admin, escrow: CONTRACT, split: SPLIT, version: 1 } });
+  let on = good(); let funds = { [operator]: 100_000_000_000n, [PAYER]: 99_000_000_000n };
+  s.chain.read = async (id, fn) => { assert.equal(fn, 'config'); if (!on[id]) throw new Error('no such contract'); return on[id]; };
+  s.chain.xlm = async (k) => funds[k] ?? null;
+  const wrong = async () => (await checkSetup(service, sdk.Networks.TESTNET)).filter((l) => !l.ok).map((l) => l.what);
+  assert.deepEqual(await wrong(), []);
+  assert.equal((await checkSetup(service, sdk.Networks.TESTNET)).length, 12, 'every line is said, right or wrong');
+  // The escrow was deployed from another machine: other keys hold it.
+  const other = sdk.Keypair.random().publicKey();
+  on = good(); on[CONTRACT] = { ...on[CONTRACT], operator: other, admin: other };
+  assert.deepEqual(await wrong(), ['the escrow\'s operator is this server\'s', 'the escrow\'s admin is this server\'s']);
+  const said = (await checkSetup(service, sdk.Networks.TESTNET)).find((l) => !l.ok);
+  assert.ok(said.detail.includes(other) && said.detail.includes(operator), 'both are named');
+  // The split contract stands in front of another escrow; the rating contract reads another split.
+  on = good(); on[SPLIT] = { ...on[SPLIT], escrow: sdk.StrKey.encodeContract(randomBytes(32)) }; on[REP] = { ...on[REP], split: sdk.StrKey.encodeContract(randomBytes(32)) };
+  assert.deepEqual(await wrong(), ['the split contract stands in front of THIS escrow', 'the rating contract reads THIS split contract']);
+  // Another dollar, paused, a contract that is not there.
+  on = good(); on[CONTRACT] = { ...on[CONTRACT], token: sdk.StrKey.encodeContract(randomBytes(32)), paused: true }; delete on[REP];
+  assert.deepEqual(await wrong(), ['the escrow is paid in the USDC this server uses', 'the escrow is not paused', 'the rating contract answers at REPUTATION_CONTRACT_ID']);
+  assert.equal((await checkSetup(service, sdk.Networks.TESTNET)).find((l) => /rating contract answers/.test(l.what)).detail, 'no such contract', 'why it could not be read is said as it is');
+  // Nobody to pay: the relayer not answering, its account not open, the operator short.
+  on = good(); funds = { [operator]: 5_000_000n };
+  assert.deepEqual(await wrong(), ['the operator account is open with 10 XLM or more (it carries the reserves)', 'the relayer\'s account is open with 5 XLM or more']);
+  s.chain.payer = async () => null; funds = { [operator]: 100_000_000_000n };
+  assert.deepEqual(await wrong(), ['the relayer answers']);
+  // The operator not open at all: nothing can be read in its name, and that is what is said (not "no such contract").
+  funds = {};
+  assert.deepEqual(await wrong(), ['the operator account is open with 10 XLM or more (it carries the reserves)', 'the contracts can be read']);
 });
 
 /* ── a tester driver's own view, and test USDC sent out ── */

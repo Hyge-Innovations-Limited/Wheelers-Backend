@@ -56,6 +56,8 @@ export interface EscrowChain {
   trip(tripKey: string): Promise<ChainTrip | null>;
   /** The same trip in the split contract. Null: not locked through it. */
   splitTrip(splitContractId: string, tripKey: string): Promise<ChainSplit | null>;
+  /** A read-only call on any of our contracts (a dry run, nothing sent): what it returns, as plain values. */
+  read(contractId: string, fn: string, args?: xdr.ScVal[]): Promise<unknown>;
   /** A driver's record in the rating contract (all zeros: nobody has recorded them). */
   driverStats(reputationContractId: string, driverKey: string): Promise<ChainStats>;
   /** Built, dry-run and signed, not sent: its hash is known first. Throws EscrowRefused. `target`: another of our contracts; the escrow when left out. */
@@ -173,6 +175,12 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       const t = scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as { driver: string; split: { fleet: string | null; fleet_bps: number; agent: string | null; agent_bps: number } } | null | undefined;
       if (!t) return null;
       return { driver: t.driver, fleet: t.split.fleet ?? null, fleetBps: Number(t.split.fleet_bps), agent: t.split.agent ?? null, agentBps: Number(t.split.agent_bps) };
+    },
+
+    async read(contractId, fn, args = []) {
+      const sim = await simulate(new Contract(contractId).call(fn, ...args), {});
+      const out = sim.results?.[0]?.xdr;
+      return out ? (scValToNative(xdr.ScVal.fromXDR(out, 'base64')) as unknown) : null;
     },
 
     async driverStats(reputationContractId, driverKey) {
