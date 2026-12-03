@@ -88,6 +88,27 @@ export const escrowClient = {
   pendingSplit: (contractId: string) => prisma.driverSplit.findFirst({ where: { status: 'PENDING', contractId }, orderBy: { updatedAt: 'asc' } }),
   updateSplit: (id: string, data: Prisma.DriverSplitUncheckedUpdateInput) => prisma.driverSplit.update({ where: { id }, data }),
 
+  /* ── drivers' ratings on chain ── */
+
+  /** The rider's stars for a ride whose fare was (or will be) released: kept once, sent by the job. */
+  rateRide: async (rideId: string, riderId: string, stars: number): Promise<boolean> => {
+    const n = Math.round(stars);
+    if (!(n >= 1 && n <= 5)) return false;
+    return (await prisma.escrowTrip.updateMany({ where: { rideId, riderId, stars: null, status: { in: ['LOCKED', 'ARRIVED', 'STARTED', 'RELEASED'] } }, data: { stars: n } })).count > 0;
+  },
+  /** A released fare not yet counted for its driver, or rated by its rider and not yet said so on chain. */
+  reputationDue: (contractId: string, now: Date) =>
+    prisma.escrowTrip.findFirst({
+      where: { contractId, status: 'RELEASED', AND: [{ OR: [{ recordedAt: null }, { stars: { not: null }, ratedAt: null }] }, { OR: [{ repNextTryAt: null }, { repNextTryAt: { lte: now } }] }] },
+      orderBy: { updatedAt: 'asc' },
+    }),
+  setReputation: (data: { driverKey: string; driverId: string; contractId: string; trips: number; ratings: number; stars: number }) =>
+    prisma.driverReputation.upsert({ where: { driverKey: data.driverKey }, create: data, update: data }),
+  /** By driver ID, for the bids of several drivers at once. Only this rating contract's. */
+  reputationOf: async (driverIds: string[], contractId: string) =>
+    new Map((driverIds.length ? await prisma.driverReputation.findMany({ where: { driverId: { in: driverIds }, contractId } }) : []).map((r) => [r.driverId, r])),
+  reputations: (contractId: string) => prisma.driverReputation.findMany({ where: { contractId }, orderBy: { trips: 'desc' } }),
+
   /* ── the paymaster's fee log ── */
 
   /** One row a transaction, whatever is tried twice. Never throws: a log that fails must not stop a fare. */

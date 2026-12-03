@@ -42,6 +42,11 @@ export const ESCROW_ERRORS: Record<number, string> = {
   9: 'someone cannot receive USDC', 10: 'two parties are the same',
 };
 
+/** What the rating contract says when it refuses. */
+export const REPUTATION_ERRORS: Record<number, string> = { 1: 'no such trip', 2: 'its fare was not released', 3: 'stars are 1 to 5', 4: 'already rated' };
+/** A driver as the rating contract has them. */
+export interface ChainStats { trips: number; ratings: number; stars: number }
+
 /** What the split contract says when it refuses. A call through it can also be refused by the escrow beneath it. */
 export const SPLIT_ERRORS: Record<number, string> = {
   1: 'already locked', 2: 'no such trip', 3: 'the shares do not add up', 4: 'not in that state', 5: 'someone cannot receive USDC', 6: 'two parties are the same', 7: 'bad amount',
@@ -51,6 +56,8 @@ export interface EscrowChain {
   trip(tripKey: string): Promise<ChainTrip | null>;
   /** The same trip in the split contract. Null: not locked through it. */
   splitTrip(splitContractId: string, tripKey: string): Promise<ChainSplit | null>;
+  /** A driver's record in the rating contract (all zeros: nobody has recorded them). */
+  driverStats(reputationContractId: string, driverKey: string): Promise<ChainStats>;
   /** Built, dry-run and signed, not sent: its hash is known first. Throws EscrowRefused. `target`: another of our contracts; the escrow when left out. */
   prepare(call: EscrowCall | string, args: xdr.ScVal[], signers: Keypair[], target?: ChainTarget): Promise<Prepared>;
   /** The USDC line, opened by `who`, paid by the operator. */
@@ -86,8 +93,17 @@ export const tripArg = (tripKey: string) => xdr.ScVal.scvBytes(Buffer.from(tripK
 export const addressArg = (publicKey: string) => new Address(publicKey).toScVal();
 export const unitsArg = (units: bigint) => nativeToScVal(units, { type: 'i128' });
 
-const plain = (value: unknown): Record<string, unknown> =>
-  JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v instanceof Uint8Array || Buffer.isBuffer(v) ? Buffer.from(v).toString('hex') : v)) ?? '{}') as Record<string, unknown>;
+/** An event's value as plain JSON: big numbers as text, bytes as hex (a Buffer turns itself into a list of numbers before JSON.stringify can be told otherwise, so this is done by hand). */
+const plainValue = (v: unknown): unknown =>
+  typeof v === 'bigint' ? v.toString()
+    : v instanceof Uint8Array ? Buffer.from(v).toString('hex')
+      : Array.isArray(v) ? v.map(plainValue)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, plainValue(x)]))
+          : v;
+const plain = (value: unknown): Record<string, unknown> => {
+  const out = plainValue(value);
+  return out && typeof out === 'object' && !Array.isArray(out) ? (out as Record<string, unknown>) : {};
+};
 
 /** The most one transaction may cost (a first use that renews the contract's storage costs more than a trip ever does). */
 const MAX_FEE_STROOPS = 300_000_000;
@@ -157,6 +173,12 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
       const t = scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as { driver: string; split: { fleet: string | null; fleet_bps: number; agent: string | null; agent_bps: number } } | null | undefined;
       if (!t) return null;
       return { driver: t.driver, fleet: t.split.fleet ?? null, fleetBps: Number(t.split.fleet_bps), agent: t.split.agent ?? null, agentBps: Number(t.split.agent_bps) };
+    },
+
+    async driverStats(reputationContractId, driverKey) {
+      const sim = await simulate(new Contract(reputationContractId).call('driver', addressArg(driverKey)), REPUTATION_ERRORS);
+      const t = scValToNative(xdr.ScVal.fromXDR(sim.results![0]!.xdr, 'base64')) as { trips: number; ratings: number; stars: number };
+      return { trips: Number(t.trips), ratings: Number(t.ratings), stars: Number(t.stars) };
     },
 
     async prepare(call, args, signers, target) {
@@ -318,9 +340,13 @@ export function createEscrowChain(config: EscrowChainConfig, operator: () => Pro
           ...(cursor ? {} : { startLedger }), filters: [{ type: 'contract', contractIds: [contractId] }], pagination: { limit: 100, ...(cursor ? { cursor } : {}) },
         });
         for (const e of r.events) {
-          const [name, trip] = e.topic.map((t) => scValToNative(xdr.ScVal.fromXDR(t, 'base64')) as unknown);
-          if (typeof name !== 'string' || !(trip instanceof Uint8Array)) continue;
-          out.push({ id: e.id, name, tripKey: Buffer.from(trip).toString('hex'), ledger: e.ledger, txHash: e.txHash, at: new Date(e.ledgerClosedAt), data: plain(scValToNative(xdr.ScVal.fromXDR(e.value, 'base64'))) });
+          const [name, about] = e.topic.map((t) => scValToNative(xdr.ScVal.fromXDR(t, 'base64')) as unknown);
+          if (typeof name !== 'string') continue;
+          const data = plain(scValToNative(xdr.ScVal.fromXDR(e.value, 'base64')));
+          // About a trip (the escrow's and the split contract's), or about a driver with the trip inside (the rating contract's).
+          const tripKey = about instanceof Uint8Array ? Buffer.from(about).toString('hex') : typeof about === 'string' && typeof data.trip === 'string' ? data.trip : null;
+          if (!tripKey) continue;
+          out.push({ id: e.id, name, tripKey, ledger: e.ledger, txHash: e.txHash, at: new Date(e.ledgerClosedAt), data: typeof about === 'string' ? { driver: about, ...data } : data });
         }
         if (!r.cursor || r.cursor === cursor) break;
         cursor = r.cursor;

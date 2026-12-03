@@ -2417,6 +2417,17 @@ model EscrowTrip {
   agentBps        Int?
   toFleetUnits    BigInt?
   toAgentUnits    BigInt?
+  /// The rating contract: when this released trip was counted for its driver, the rider's stars (1 to 5) once they
+  /// rated it, and when those went on chain. One call at a time, its hash kept before it is sent, as for the fare.
+  recordedAt      DateTime?
+  stars           Int?
+  ratedAt         DateTime?
+  repPendingCall  String?
+  repPendingHash  String?
+  repPendingAt    DateTime?
+  repNextTryAt    DateTime?
+  repAttempts     Int        @default(0)
+  repError        String?
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
   txs             EscrowTx[]
@@ -2518,4 +2529,21 @@ model StellarFeeLog {
   @@index([account, at])
   @@index([tripKey])
   @@index([at])
+}
+
+/// A driver's record as the rating contract has it, read after each change: what a bid shows, without asking the
+/// network while a rider waits.
+model DriverReputation {
+  /// The driver's Stellar public key.
+  driverKey  String   @id
+  driverId   String
+  contractId String
+  /// Trips whose fare the escrow released.
+  trips      Int      @default(0)
+  ratings    Int      @default(0)
+  /// The stars of those ratings, added up: the rating is stars / ratings.
+  stars      Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@index([driverId])
 }

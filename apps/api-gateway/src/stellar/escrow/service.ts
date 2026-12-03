@@ -4,7 +4,7 @@ import { calculateRideFees } from '@wheleers/config';
 import { ESCROW_OPEN, escrowClient, prisma, rideClient, stellarClient, type EscrowTripRow } from '@wheleers/db';
 import { keypairAt } from '../keys';
 import type { StellarConfig } from '../config';
-import { addressArg, createEscrowChain, EscrowRefused, SPLIT_ERRORS, tripArg, unitsArg, type ChainTarget, type ChainTrip, type EscrowChain, type Prepared, type RelayerConfig, type SendGuard } from './chain';
+import { addressArg, createEscrowChain, EscrowRefused, REPUTATION_ERRORS, SPLIT_ERRORS, tripArg, unitsArg, type ChainTarget, type ChainTrip, type EscrowChain, type Prepared, type RelayerConfig, type SendGuard } from './chain';
 import { decide, type EscrowCall } from './decide';
 
 /**
@@ -346,6 +346,8 @@ export function createEscrowService(deps: EscrowDeps) {
     busy = true;
     let moved = 0;
     try {
+      // A released trip to count, or a rider's stars to put on chain: after the fares below, never before them.
+      const rated = async () => { for (let i = 0; i < 12 && (await reputationStep().catch((error) => { console.warn('[escrow] rating not sent', { error: error instanceof Error ? error.message : String(error) }); return 'idle' as const; })) === 'waiting'; i += 1) await sleep(deps.lockWaitMs === 0 ? 0 : 900); };
       // A driver's shares an owner asked for: sent and seen before any fare's transaction (one sequence number).
       for (let i = 0; i < 12 && (await splitStep().catch((error) => { console.warn('[escrow] shares not set', { error: error instanceof Error ? error.message : String(error) }); return 'idle' as const; })) === 'waiting'; i += 1) await sleep(deps.lockWaitMs === 0 ? 0 : 900);
       for (const t of await escrowClient.due(now())) {
@@ -358,6 +360,7 @@ export function createEscrowService(deps: EscrowDeps) {
           console.warn('[escrow] step failed', { rideId: t.rideId, error: error instanceof Error ? error.message : String(error) });
         }
       }
+      await rated();
     } finally {
       busy = false;
     }
@@ -373,6 +376,12 @@ export function createEscrowService(deps: EscrowDeps) {
       // To "the driver" of a fare locked through the split contract is to that contract: its own event says who got what.
       if (e.name === 'released') await escrowClient.payoutByKey(e.tripKey, { toRiderUnits: 0n, toDriverUnits: n('to_driver'), toTreasuryUnits: n('to_treasury') }, { direct: true });
       if (e.name === 'cancelled') await escrowClient.payoutByKey(e.tripKey, { toRiderUnits: n('to_rider'), toDriverUnits: n('to_driver'), toTreasuryUnits: 0n, cancelledBy: e.data.by_rider === true ? 'rider' : 'driver' });
+    }
+    // The rating contract's events: kept, for whoever checks (what a bid shows is read from the contract itself).
+    const rep = config.reputationContractId;
+    if (rep) {
+      const said = await chain.events(await escrowClient.lastEventId(rep), rep);
+      kept += await escrowClient.addEvents(said.map((e) => ({ id: e.id, contractId: rep, name: e.name, tripKey: e.tripKey, ledger: e.ledger, txHash: e.txHash, at: e.at, data: e.data as object })));
     }
     const split = config.splitContractId;
     if (split) {
@@ -535,11 +544,76 @@ export function createEscrowService(deps: EscrowDeps) {
     return 'waiting';
   }
 
+  /* ── drivers' ratings on chain (the rating contract) ── */
+
+  /**
+   * One released fare: counted for its driver, and its rider's stars said on chain once they have rated it. One call at
+   * a time, its hash kept first and looked up until it is sure; what the contract will never take is not asked again.
+   * The money never waits on this: it runs after the fares, and a failure here touches no fare.
+   */
+  async function reputationStep(): Promise<'waiting' | 'idle'> {
+    const rep = config.reputationContractId;
+    const t = rep ? await escrowClient.reputationDue(config.contractId, now()) : null;
+    if (!rep || !t) return 'idle';
+    const later = () => new Date(now().getTime() + Math.min(600_000, 5_000 * 2 ** Math.min(7, t.repAttempts)));
+    if (t.repPendingHash) {
+      const seen = await chain.result(t.repPendingHash);
+      if (!seen) {
+        if (t.repPendingAt && now().getTime() - t.repPendingAt.getTime() < LOST_MS) return 'waiting';
+        await escrowClient.update(t.id, { repPendingHash: null, repPendingCall: null, repPendingAt: null, repError: 'sent, and never seen' });
+        return 'idle';
+      }
+      const rate = t.repPendingCall === 'rate';
+      if (seen.ok) {
+        await escrowClient.logFee({ hash: t.repPendingHash, kind: rate ? 'rate' : 'record', account: rate ? t.riderKey : null, tripKey: t.tripKey, feeStroops: seen.feeStroops, paidBy: await payer() });
+        await escrowClient.update(t.id, { repPendingHash: null, repPendingCall: null, repPendingAt: null, repError: null, repAttempts: 0, repNextTryAt: null, recordedAt: t.recordedAt ?? now(), ...(rate ? { ratedAt: now() } : {}) });
+        // What the contract now has for this driver is what a bid will show.
+        const stats = await chain.driverStats(rep, t.driverKey).catch(() => null);
+        if (stats) await escrowClient.setReputation({ driverKey: t.driverKey, driverId: t.driverId, contractId: rep, ...stats });
+      } else {
+        await escrowClient.update(t.id, { repPendingHash: null, repPendingCall: null, repPendingAt: null, repError: `${t.repPendingCall} failed on the network`, repAttempts: { increment: 1 }, repNextTryAt: later() });
+      }
+      return 'idle';
+    }
+    // Rating a trip counts it too: one call when the stars are already in.
+    const rate = t.stars !== null && !t.ratedAt;
+    const call = rate ? 'rate' : 'record';
+    let prepared;
+    try {
+      prepared = await chain.prepare(call, rate ? [tripArg(t.tripKey), unitArg(t.stars!)] : [tripArg(t.tripKey)], rate ? [await signerFor(t.riderKey)] : [], { contractId: rep, errors: REPUTATION_ERRORS });
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      // The contract's own no (rated already, say) will not change: this is as done as it gets.
+      if (error instanceof EscrowRefused) await escrowClient.update(t.id, { repError: `${call}: ${why}`, recordedAt: t.recordedAt ?? now(), ...(rate ? { ratedAt: now() } : {}) });
+      else await escrowClient.update(t.id, { repError: `${call}: ${why}`, repAttempts: { increment: 1 }, repNextTryAt: later() });
+      return 'idle';
+    }
+    await escrowClient.update(t.id, { repPendingCall: call, repPendingHash: prepared.hash, repPendingAt: now(), repError: null });
+    try {
+      await chain.send(prepared);
+    } catch (error) {
+      await escrowClient.update(t.id, { repError: `${call}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+    console.info('[escrow] rating sent', { call, rideId: t.rideId, hash: prepared.hash });
+    return 'waiting';
+  }
+
+  /** What a bid shows for these drivers, from the rating contract: the rating to one decimal (null: no ratings yet) and the trips counted. Drivers with nothing on chain are not in it. */
+  async function reputationOf(driverIds: string[]): Promise<Map<string, { rating: number | null; trips: number; url: string }>> {
+    const rep = config.reputationContractId;
+    const out = new Map<string, { rating: number | null; trips: number; url: string }>();
+    if (!rep) return out;
+    for (const [driverId, r] of await escrowClient.reputationOf([...new Set(driverIds)], rep)) {
+      if (r.trips > 0) out.set(driverId, { rating: r.ratings > 0 ? Math.round((r.stars / r.ratings) * 10) / 10 : null, trips: r.trips, url: `https://stellar.expert/explorer/testnet/contract/${rep}` });
+    }
+    return out;
+  }
+
   /** An owner decides a frozen fare; the job sends it. */
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero, reputationStep, reputationOf };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;

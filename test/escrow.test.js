@@ -120,6 +120,7 @@ const seed = randomBytes(32);
 const CONTRACT = sdk.StrKey.encodeContract(randomBytes(32));
 const SPLIT = sdk.StrKey.encodeContract(randomBytes(32));
 const PAYER = sdk.Keypair.random().publicKey();
+const REP = sdk.StrKey.encodeContract(randomBytes(32));
 let clock = Date.now();
 const now = () => new Date(clock);
 const made = { users: [], drivers: [], rides: [], accounts: [], admins: [], partners: [], hashes: [] };
@@ -160,8 +161,28 @@ function fakeChain() {
     },
     trip: async (k) => { const t = trips.get(k); return t ? { ...t } : null; },
     splitTrip: async (id, k) => { c.splitReads += 1; const t = trips.get(k); return t && t.via === id ? { driver: t.driver, ...t.shares } : null; },
+    // The rating contract: a released trip counts once for its driver; its rider rates it once, 1 to 5.
+    marks: new Map(), stats: new Map(),
+    driverStats: async (id, k) => { assert.equal(id, REP); return { trips: 0, ratings: 0, stars: 0, ...(c.stats.get(k) ?? {}) }; },
     async prepare(call, args, signers, target) {
       c.targets.push([call, target?.contractId ?? null]);
+      if (target?.contractId === REP) {
+        if (c.refuse?.call === call) { const r = c.refuse; if (r.once) c.refuse = null; throw r.error; }
+        const k = Buffer.from(args[0].bytes()).toString('hex'); const t = trips.get(k);
+        const no = (n) => { throw new EscrowRefused(`refused by the contracts (error ${n})`, n); };
+        if (!t) no(1);
+        if (t.state !== 'Released') no(2);
+        const stars = call === 'rate' ? args[1].u32() : 0;
+        if (call === 'rate') { if (stars < 1 || stars > 5) no(3); if (c.marks.get(k)?.stars) no(4); assert.deepEqual(signers.map((x) => x.publicKey()), [t.rider], 'only its rider rates a trip'); } else assert.deepEqual(signers, []);
+        const hash = randomBytes(32).toString('hex');
+        waiting.set(hash, { call, apply: () => {
+          const st = { trips: 0, ratings: 0, stars: 0, ...(c.stats.get(t.driver) ?? {}) };
+          if (!c.marks.has(k)) { c.marks.set(k, { stars: 0 }); st.trips += 1; }
+          if (stars) { c.marks.get(k).stars = stars; st.ratings += 1; st.stars += stars; }
+          c.stats.set(t.driver, st);
+        } });
+        return { hash, envelope: hash, kind: call, contractId: REP, account: signers.at(-1)?.publicKey() ?? null };
+      }
       if (call === 'set_split') {
         if (c.refuse?.call === call) { const r = c.refuse; if (r.once) c.refuse = null; throw r.error; }
         assert.equal(target?.contractId, SPLIT);
@@ -233,7 +254,7 @@ async function person(role, name) {
   made.accounts.push(a.id);
   return { id: u.id, phone, key: publicKey };
 }
-async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs = 1500, split = false } = {}) {
+async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs = 1500, split = false, rated = false } = {}) {
   clock = Date.now();
   const rider = await person('RIDER', 'Ada'); const driverUser = await person('DRIVER', 'Tunde');
   const d = await prisma.driver.create({ data: { userId: driverUser.id, kycStatus: 'APPROVED' } });
@@ -242,7 +263,7 @@ async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs =
   made.rides.push(r.id);
   const chain = fakeChain();
   chain.purse.set(rider.key, usdc * 10_000_000n); chain.purse.set(driverUser.key, 0n);
-  const deps = { config: { contractId: CONTRACT, usdcIssuer: 'x', rpcUrl: 'x', testers: new Set(testers ? [rider.phone.slice(1), driverUser.phone.slice(1)] : []), ...(split ? { splitContractId: SPLIT } : {}) }, masterSeed: seed, chain, rate: async () => ({ ngnPerUsdc: 1500, at: now().toISOString() }), fund: async () => {}, now, lockWaitMs };
+  const deps = { config: { contractId: CONTRACT, usdcIssuer: 'x', rpcUrl: 'x', testers: new Set(testers ? [rider.phone.slice(1), driverUser.phone.slice(1)] : []), ...(split ? { splitContractId: SPLIT } : {}), ...(rated ? { reputationContractId: REP } : {}) }, masterSeed: seed, chain, rate: async () => ({ ngnPerUsdc: 1500, at: now().toISOString() }), fund: async () => {}, now, lockWaitMs };
   const service = S.createEscrowService(deps);
   const input = { rideId: r.id, riderId: rider.id, driverId: d.id, driverUserId: driverUser.id, fareNgn };
   const tick = async (n = 1) => { for (let i = 0; i < n; i += 1) { const row = await escrowClient.latestForRide(r.id) ?? (await prisma.escrowTrip.findFirst({ where: { rideId: r.id } })); if (row) await service.step(row.id); } };
@@ -258,6 +279,7 @@ test.after(async () => {
   const tripKeys = (await prisma.escrowTrip.findMany({ where: { rideId: { in: made.rides } }, select: { tripKey: true } })).map((t) => t.tripKey);
   await prisma.stellarFeeLog.deleteMany({ where: { OR: [{ account: { in: keys } }, { tripKey: { in: tripKeys } }, { hash: { in: made.hashes } }] } });
   await prisma.escrowTrip.deleteMany({ where: { rideId: { in: made.rides } } });
+  await prisma.driverReputation.deleteMany({ where: { driverId: { in: made.drivers } } });
   await prisma.driverSplit.deleteMany({ where: { driverId: { in: made.drivers } } });
   await prisma.stellarPartner.deleteMany({ where: { id: { in: made.partners } } });
   await prisma.stellarAccount.deleteMany({ where: { role: { in: made.partners.map((id) => `partner:${id}`) } } });
@@ -662,6 +684,123 @@ test('shares are worked out as the contract does: partners rounded down, the res
   assert.deepEqual(S.sharesOf(1n, 9999, 0), { toDriverUnits: 1n, toFleetUnits: 0n, toAgentUnits: 0n });
   assert.deepEqual(S.sharesOf(80_000_000n, 2000, 500), { toDriverUnits: 60_000_000n, toFleetUnits: 16_000_000n, toAgentUnits: 4_000_000n });
   assert.deepEqual(S.sharesOf(7n, null, null), { toDriverUnits: 7n, toFleetUnits: 0n, toAgentUnits: 0n });
+});
+
+/* ── the rating contract (grant deliverable 3) ── */
+
+/** Released fares earlier tests here left behind would be counted too (rightly): these tests count what is sent. */
+const noOtherFares = () => prisma.escrowTrip.updateMany({ where: { rideId: { in: made.rides }, status: 'RELEASED' }, data: { recordedAt: new Date(), ratedAt: new Date() } });
+
+/** A ride taken to its released fare. */
+async function released(s) {
+  await s.book();
+  for (const status of ['IN_PROGRESS', 'COMPLETED']) { await s.set({ status }); await s.tick(6); }
+  const t = await s.row();
+  assert.equal(t.status, 'RELEASED');
+  return t;
+}
+const rate = async (s, n = 6) => { for (let i = 0; i < n; i += 1) await s.service.reputationStep(); };
+const calls = (s) => s.chain.targets.filter(([, target]) => target === REP).map(([call]) => call);
+
+test('a released fare is counted for its driver; the rider\'s stars go on chain once; a bid then shows them', async () => {
+  await noOtherFares();
+  const s = await scene({ split: true, rated: true }); linked(s);
+  const t = await released(s);
+  assert.deepEqual(calls(s), [], 'nothing is said to the rating contract before the fare is released');
+  await rate(s);
+  assert.deepEqual(calls(s), ['record']);
+  let row = await s.row();
+  assert.ok(row.recordedAt && !row.ratedAt && !row.repPendingHash);
+  assert.deepEqual([...(await s.service.reputationOf([s.driver.driverId, 'nobody']))], [[s.driver.driverId, { rating: null, trips: 1, url: `https://stellar.expert/explorer/testnet/contract/${REP}` }]]);
+  // The rider rates: kept once, whoever asks again.
+  for (const [stars, who] of [[0, s.rider.id], [6, s.rider.id], [4, s.driver.id], [4, randomUUID()]]) assert.equal(await escrowClient.rateRide(s.ride.id, who, stars), false);
+  assert.equal(await escrowClient.rateRide(s.ride.id, s.rider.id, 4), true);
+  assert.equal(await escrowClient.rateRide(s.ride.id, s.rider.id, 1), false, 'the first rating stands');
+  await rate(s);
+  assert.deepEqual(calls(s), ['record', 'rate']);
+  row = await s.row();
+  assert.ok(row.ratedAt);
+  assert.equal(row.stars, 4);
+  assert.deepEqual(s.chain.stats.get(s.driver.key), { trips: 1, ratings: 1, stars: 4 });
+  assert.deepEqual((await s.service.reputationOf([s.driver.driverId])).get(s.driver.driverId), { rating: 4, trips: 1, url: `https://stellar.expert/explorer/testnet/contract/${REP}` });
+  await rate(s); await s.service.pass();
+  assert.deepEqual(calls(s), ['record', 'rate'], 'nothing more is ever sent');
+  const log = (await escrowClient.feesForTrips([t.tripKey])).filter((x) => x.kind === 'record' || x.kind === 'rate');
+  assert.deepEqual(log.map((x) => [x.kind, x.account]), [['record', null], ['rate', s.rider.key]]);
+  // A second ride, rated 5: the average.
+  const again = await prisma.ride.create({ data: { riderId: s.rider.id, status: 'MATCHING', pickupLat: 6.5, pickupLng: 3.37, pickupAddress: 'Yaba', destLat: 6.44, destLng: 3.47, destAddress: 'Lekki', riderOfferNgn: 3000, fareEstimateNgn: 3000 } });
+  made.rides.push(again.id);
+  const locking = s.service.lockFor({ ...s.input, rideId: again.id, fareNgn: 3000 });
+  const second = async () => prisma.escrowTrip.findFirst({ where: { rideId: again.id } });
+  for (let i = 0; i < 8; i += 1) { await new Promise((x) => setTimeout(x, 40)); const r = await second(); if (r) await s.service.step(r.id); }
+  await locking;
+  for (const status of ['DRIVER_ASSIGNED', 'IN_PROGRESS', 'COMPLETED']) { await prisma.ride.update({ where: { id: again.id }, data: { status, driverId: s.driver.driverId } }); for (let i = 0; i < 6; i += 1) await s.service.step((await second()).id); }
+  assert.equal((await second()).status, 'RELEASED');
+  // Rated before anyone counted it: one call does both.
+  assert.equal(await escrowClient.rateRide(again.id, s.rider.id, 5), true);
+  await rate(s);
+  assert.deepEqual(calls(s), ['record', 'rate', 'rate']);
+  assert.deepEqual((await s.service.reputationOf([s.driver.driverId])).get(s.driver.driverId).rating, 4.5);
+  assert.equal((await s.service.reputationOf([s.driver.driverId])).get(s.driver.driverId).trips, 2);
+});
+
+test('the rating never touches the money and is never repeated: a cancelled fare is not counted, a no from the contract is final, a dead line is tried later', async () => {
+  await noOtherFares();
+  // Cancelled: nothing to count, even with stars waiting.
+  let s = await scene({ rated: true });
+  await s.book(); await s.set({ status: 'CANCELLED', cancelledBy: 'rider' }); await s.tick(4);
+  assert.equal((await s.row()).status, 'CANCELLED');
+  assert.equal(await escrowClient.rateRide(s.ride.id, s.rider.id, 5), false);
+  await rate(s);
+  assert.deepEqual(calls(s), []);
+  assert.equal((await s.service.reputationOf([s.driver.driverId])).size, 0);
+
+  // The contract says no (it has this trip rated already): written down, never asked again.
+  s = await scene({ rated: true });
+  await released(s);
+  await escrowClient.rateRide(s.ride.id, s.rider.id, 3);
+  s.chain.refuse = { call: 'rate', error: new EscrowRefused('refused by the contracts (error 4)', 4) };
+  await rate(s);
+  let row = await s.row();
+  assert.ok(row.ratedAt && row.recordedAt);
+  assert.match(row.repError, /rate: refused/);
+  assert.equal(calls(s).length, 1, 'asked once');
+
+  // Stellar is down: later, with longer and longer waits; the fare is long paid.
+  s = await scene({ rated: true });
+  const t = await released(s);
+  const paid = s.chain.purse.get(s.driver.key);
+  s.chain.refuse = { call: 'record', error: new Error('Stellar RPC simulateTransaction: HTTP 503') };
+  await rate(s, 3);
+  row = await s.row();
+  assert.deepEqual([row.recordedAt, row.repAttempts], [null, 1], 'one try, then it waits');
+  assert.ok(row.repNextTryAt > now());
+  clock += 10 * 60_000; s.chain.refuse = null;
+  // Sent, and the line drops before we hear: the hash is kept and looked up, not sent again.
+  s.chain.hold = true;
+  await rate(s, 3);
+  assert.deepEqual(calls(s), ['record', 'record']);
+  assert.ok((await s.row()).repPendingHash);
+  s.chain.hold = false;
+  await rate(s, 2);
+  row = await s.row();
+  assert.ok(row.recordedAt && !row.repPendingHash);
+  assert.deepEqual(s.chain.stats.get(s.driver.key), { trips: 1, ratings: 0, stars: 0 }, 'counted once');
+  assert.equal(s.chain.purse.get(s.driver.key), paid);
+  assert.equal((await s.row()).status, 'RELEASED');
+  assert.equal(t.tripKey, row.tripKey);
+});
+
+test('no rating contract set: a rider\'s stars are kept and nothing is sent; a bid shows nothing from the chain', async () => {
+  await noOtherFares();
+  const s = await scene();
+  await released(s);
+  assert.equal(await escrowClient.rateRide(s.ride.id, s.rider.id, 5), true);
+  assert.equal(await s.service.reputationStep(), 'idle');
+  await s.service.pass();
+  assert.deepEqual(calls(s), []);
+  assert.equal((await s.service.reputationOf([s.driver.driverId])).size, 0);
+  assert.equal((await s.row()).stars, 5);
 });
 
 /* ── the paymaster (grant deliverable 3) ── */

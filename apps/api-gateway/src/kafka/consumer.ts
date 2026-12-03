@@ -2588,6 +2588,9 @@ async function handleComplianceEvent(event: ComplianceEvent, registry: SocketReg
         return null;
       });
     if (result) riderOfferInfoCache.delete(event.revieweeId);
+    // A rider's stars for a ride whose fare went through the trip escrow (Stellar Testnet): kept on its row, for the
+    // job to put on chain. No such fare: nothing is written.
+    if (result && String(event.reviewerRole).toLowerCase() === 'rider') await escrowClient.rateRide(event.rideId, event.reviewerId, event.rating).catch(() => false);
     return;
   }
 
