@@ -1,0 +1,31 @@
+# The paymaster for the trip escrow (Stellar TESTNET): an OpenZeppelin Relayer that pays the network fees.
+#
+#   npm run relayer:setup          once: makes its key and its secrets (infra/relayer/.env, config/keys/), prints its address
+#   npm run relayer:up             starts it; it listens on this machine only (127.0.0.1:8087)
+#   npm run escrow -- relayer      its account, its XLM, what it has paid today
+#
+# It has its own small Redis, apart from the apps'. Nothing here is reachable from outside the machine: the gateway talks
+# to it on 127.0.0.1, and the docs say never to put a relayer on the public internet.
+name: wheelers-relayer
+services:
+  relayer:
+    image: openzeppelin/openzeppelin-relayer:v1.10.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8087:8080"
+    env_file: .env
+    environment:
+      REDIS_URL: redis://relayer-redis:6379
+      REPOSITORY_STORAGE_TYPE: in-memory
+      RUST_LOG: info
+    volumes:
+      - ./config:/app/config:ro
+    security_opt:
+      - no-new-privileges
+    depends_on:
+      - relayer-redis
+  relayer-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges

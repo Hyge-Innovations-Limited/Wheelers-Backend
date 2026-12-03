@@ -1,0 +1,21 @@
+{
+  "relayers": [
+    {
+      "id": "wheelers-testnet",
+      "name": "Wheelers fee payer (testnet)",
+      "network": "testnet",
+      "paused": false,
+      "signer_id": "local-signer",
+      "network_type": "stellar",
+      "policies": { "fee_payment_strategy": "relayer", "max_fee": 300000000, "timeout_seconds": 60 }
+    }
+  ],
+  "notifications": [],
+  "signers": [
+    { "id": "local-signer", "type": "local", "config": { "path": "config/keys/local-signer.json", "passphrase": { "type": "env", "value": "KEYSTORE_PASSPHRASE" } } }
+  ],
+  "networks": [
+    { "type": "stellar", "network": "testnet", "rpc_urls": ["https://soroban-testnet.stellar.org"], "explorer_urls": ["https://stellar.expert/explorer/testnet"], "average_blocktime_ms": 5000, "is_testnet": true, "passphrase": "Test SDF Network ; September 2015" }
+  ],
+  "plugins": []
+}
