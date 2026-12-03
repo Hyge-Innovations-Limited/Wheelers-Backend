@@ -11,7 +11,7 @@ import { ChatUnreachableError, sendScheduledStartTemplate } from './scheduled-te
 import type { WhatsappBid } from '../whatsapp-flows/bid-state';
 import { deferUntilPageLeft } from '../whatsapp-flows/page-catchup';
 import { tripLines as sharedTripLines } from '../whatsapp-flows/trip-text';
-import { formatBidList, sendOffersInChat, sortOffers } from '../whatsapp-flows/whatsapp-notifier';
+import { formatBidList, sendOffersInChat, sortOffers, withOnChain } from '../whatsapp-flows/whatsapp-notifier';
 import { MetaWhatsappRouteDeps } from './deps';
 import { sendInteractive, sendInteractiveForId, sendMetaLinkButton, sendMetaReply } from './send';
 import { rememberRideCard } from '../trip-chat/card-status';
@@ -349,7 +349,7 @@ export async function sendCurrentOffers(
     if (sent === 'form') await markOffersMessageSent(deps.redisClient, rideId).catch(() => undefined);
     if (sent) return `${news ? `${news} ` : ''}[sent ${bids.length} offer${bids.length === 1 ? '' : 's'} to tap]`;
   }
-  const text = `${news ? `${news}\n\n` : ''}${formatBidList(bids, offerNgn)}`;
+  const text = `${news ? `${news}\n\n` : ''}${formatBidList(await withOnChain(meta?.riderId, bids), offerNgn)}`;
   await sendMetaReply(deps, phone, text);
   return text;
 }

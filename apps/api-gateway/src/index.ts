@@ -175,7 +175,7 @@ import {
   handleLiveContactRoute,
   startLocationHistoryCleanup,
 } from "./http/live-map.route";
-import { sendMetaWhatsappMessage } from "./whatsapp-flows/whatsapp-notifier";
+import { sendMetaWhatsappMessage, setBidsOnChain } from "./whatsapp-flows/whatsapp-notifier";
 import { lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
 import { ridePageUrl } from "./whatsapp/trip";
 import { handleLateBidsRoute } from "./http/late-bids.route";
@@ -745,6 +745,8 @@ async function bootstrap(): Promise<void> {
     : null;
   // The trip escrow (grant deliverable 1): its settings wrong, it is off and says so; nothing else waits on it.
   const escrow = buildEscrow(stellarConfig, (publicKey) => createHorizonNetwork(stellarConfig!).fund(publicKey));
+  // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
+  setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
   const pageOrigins = new Set<string>();
   try {

@@ -58,9 +58,33 @@ export function sortOffers(bids: WhatsappBid[]): WhatsappBid[] {
   return [...bids].sort((a, b) => (a.counterOfferNgn - b.counterOfferNgn) || (a.etaSeconds - b.etaSeconds));
 }
 
+/**
+ * A driver's rating as a bid says it. For a listed tester of the trip escrow whose driver the rating contract knows
+ * (Stellar Testnet): the contract's rating and trips, and that they are from there. Otherwise our own, as always.
+ */
+function ratingFacts(bid: WhatsappBid): string {
+  if (!bid.stellar) return `${bid.driverRating.toFixed(1)}★`;
+  const trips = `${bid.stellar.trips} ${bid.stellar.trips === 1 ? 'trip' : 'trips'} on Stellar`;
+  return bid.stellar.rating === null ? trips : `${bid.stellar.rating.toFixed(1)}★ · ${trips}`;
+}
+
+type BidsOnChain = (riderId: string, driverIds: string[]) => Promise<Map<string, { rating: number | null; trips: number }>>;
+let bidsOnChain: BidsOnChain | null = null;
+/** Set by the gateway when the trip escrow is on; null (the default) leaves every bid as it was. */
+export function setBidsOnChain(lookup: BidsOnChain | null): void {
+  bidsOnChain = lookup;
+}
+/** The same bids, those of drivers the rating contract knows marked with what it has, for this rider only if they are a listed tester. Never throws. */
+export async function withOnChain(riderId: string | null | undefined, bids: WhatsappBid[]): Promise<WhatsappBid[]> {
+  if (!bidsOnChain || !riderId || bids.length === 0) return bids;
+  const found = await bidsOnChain(riderId, bids.map((b) => b.driverId)).catch(() => null);
+  if (!found || found.size === 0) return bids;
+  return bids.map((b) => { const on = found.get(b.driverId); return on ? { ...b, stellar: { rating: on.rating, trips: on.trips } } : b; });
+}
+
 function offerFacts(bid: WhatsappBid): string {
   const etaMin = Math.max(1, Math.ceil(bid.etaSeconds / 60));
-  return [bid.vehicleModel, bid.vehiclePlate, `${bid.driverRating.toFixed(1)}★`, `${etaMin} min away`].filter(Boolean).join(' · ');
+  return [bid.vehicleModel, bid.vehiclePlate, ratingFacts(bid), `${etaMin} min away`].filter(Boolean).join(' · ');
 }
 
 function firstName(name: string): string {
@@ -148,7 +172,7 @@ export async function sendOffersInChat(
   /** Whose offers these are. With it and a published form, the message's one button opens the offers form. */
   riderId?: string,
 ): Promise<'form' | 'buttons' | false> {
-  const buttons = buildOffersMessage(bids, riderOfferNgn, changes);
+  const buttons = buildOffersMessage(await withOnChain(riderId, bids), riderOfferNgn, changes);
   if (!buttons) return false;
 
   // WhatsApp allows reply buttons OR one form button. The form wins when there is
@@ -445,7 +469,7 @@ function formatBidList(
       bid.distanceKm !== undefined
         ? `${bid.distanceKm.toFixed(1)} km · ${etaMin} min away`
         : `${etaMin} min away`;
-    return `*${num}.* ${bid.driverName} — ₦${bid.counterOfferNgn.toLocaleString()}\n    ${bid.vehicleModel} · ${bid.driverRating.toFixed(1)}★ · ${away}`;
+    return `*${num}.* ${bid.driverName} — ₦${bid.counterOfferNgn.toLocaleString()}\n    ${bid.vehicleModel} · ${ratingFacts(bid)} · ${away}`;
   });
 
   // Lead with the shortest thing that works. Riders reply to a numbered list

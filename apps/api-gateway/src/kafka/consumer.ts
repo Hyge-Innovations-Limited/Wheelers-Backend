@@ -100,7 +100,7 @@ import {
   sendGroupRideDispatchNotification,
 } from '../whatsapp-flows/whatsapp-notifier';
 import type { WhatsappNotifierDeps } from '../whatsapp-flows/whatsapp-notifier';
-import { sendMetaLinkMessage } from '../whatsapp-flows/whatsapp-notifier';
+import { sendMetaLinkMessage, withOnChain } from '../whatsapp-flows/whatsapp-notifier';
 import { reactForRide, rideReactionsOn, type RideMoment } from '../whatsapp-flows/ride-reactions';
 import { clearOfferCount, hasOffersPageMessage, sendOffersPageMessage, showOfferCount } from '../whatsapp-flows/offers-page-message';
 import { loadTripChat } from '../trip-chat/access';
@@ -500,7 +500,7 @@ export async function announceOffers(
     if (sent === 'form') await markOffersMessageSent(deps.redisClient, rideId).catch(() => undefined);
     if (sent) return;
   }
-  await sendBidNotification(deps.whatsappNotifier, phone, bids, riderOfferNgn, changes);
+  await sendBidNotification(deps.whatsappNotifier, phone, await withOnChain(riderId, bids), riderOfferNgn, changes);
 }
 
 /**

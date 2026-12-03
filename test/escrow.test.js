@@ -17,6 +17,7 @@ const { EscrowRefused, createEscrowChain } = require('../apps/api-gateway/dist/s
 const S = require('../apps/api-gateway/dist/stellar/escrow/service.js');
 const { keypairAt } = require('../apps/api-gateway/dist/stellar/keys.js');
 const { handleStellarRoute } = require('../apps/api-gateway/dist/stellar/routes.js');
+const notifier = require('../apps/api-gateway/dist/whatsapp-flows/whatsapp-notifier.js');
 
 const HOUR = 3600_000;
 const T0 = new Date('2026-12-01T10:00:00Z');
@@ -807,6 +808,38 @@ test('no rating contract set: a rider\'s stars are kept and nothing is sent; a b
   assert.deepEqual(calls(s), []);
   assert.equal((await s.service.reputationOf([s.driver.driverId])).size, 0);
   assert.equal((await s.row()).stars, 5);
+});
+
+test('a bid in the chat: a listed tester reads the driver\'s rating and trips from the rating contract; anyone else, and any other driver, as before', async () => {
+  const bid = (o) => ({ bidId: randomUUID(), driverId: 'd-1', driverUserId: 'u-1', counterOfferNgn: 4500, driverName: 'Tunde Bello', driverRating: 4.2, vehiclePlate: 'ABC-123XY', vehicleModel: 'Toyota Corolla', etaSeconds: 200, distanceKm: 1.2, receivedAt: new Date().toISOString(), ...o });
+  const bids = [bid({}), bid({ driverId: 'd-2', driverName: 'Kunle', counterOfferNgn: 5000 }), bid({ driverId: 'd-3', driverName: 'Sade', counterOfferNgn: 5200 })];
+  const text = (list) => JSON.stringify(notifier.buildOffersMessage(list, 4000)) + notifier.formatBidList(list, 4000);
+  const before = text(bids);
+  assert.ok(before.includes('4.2★') && !before.includes('Stellar'));
+  // Nothing set (the escrow is off): the same bids come back.
+  notifier.setBidsOnChain(null);
+  assert.equal(await notifier.withOnChain('rider-1', bids), bids);
+  const asked = [];
+  notifier.setBidsOnChain(async (riderId, driverIds) => { asked.push([riderId, driverIds]); return riderId === 'tester' ? new Map([['d-1', { rating: 4.8, trips: 23, url: 'x' }], ['d-3', { rating: null, trips: 1, url: 'x' }]]) : new Map(); });
+  assert.equal(await notifier.withOnChain('someone', bids), bids, 'not a tester: untouched');
+  assert.equal(await notifier.withOnChain(undefined, bids), bids);
+  const seen = await notifier.withOnChain('tester', bids);
+  assert.deepEqual(asked.at(-1), ['tester', ['d-1', 'd-2', 'd-3']]);
+  assert.deepEqual(seen.map((b) => b.stellar), [{ rating: 4.8, trips: 23 }, undefined, { rating: null, trips: 1 }]);
+  assert.equal(bids[0].stellar, undefined, 'the bids themselves are not changed');
+  const after = text(seen);
+  assert.ok(after.includes('4.8★ · 23 trips on Stellar'), after);
+  assert.ok(after.includes('1 trip on Stellar') && !after.includes('★ · 1 trip on Stellar'), 'no rating yet: the trips alone');
+  const rows = notifier.formatBidList(seen, 4000).split('\n');
+  const under = (name) => rows[rows.findIndex((l) => l.includes(name)) + 1];
+  assert.ok(under('Kunle').includes('4.2★') && !under('Kunle').includes('Stellar'), 'the driver the contract does not know keeps our own rating');
+  assert.ok(under('Tunde').includes('4.8★ · 23 trips on Stellar') && !under('Tunde').includes('4.2★'));
+  // One offer alone (the Accept button's message).
+  assert.ok(JSON.stringify(notifier.buildOffersMessage([seen[0]], 4000)).includes('4.8★ · 23 trips on Stellar'));
+  // The look-up failing never costs the rider their offers.
+  notifier.setBidsOnChain(async () => { throw new Error('database down'); });
+  assert.equal(await notifier.withOnChain('tester', bids), bids);
+  notifier.setBidsOnChain(null);
 });
 
 /* ── a tester driver's own view, and test USDC sent out ── */

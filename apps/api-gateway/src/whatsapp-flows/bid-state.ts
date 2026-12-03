@@ -52,6 +52,11 @@ export const MAX_CHAT_STOPS = 3;
 export interface WhatsappBid {
   /** Durable DriverBid.id — acceptance names this exact bid and price. */
   bidId?: string;
+  /**
+   * Only ever added on the way to a message, never stored: the driver's rating and trips as the rating contract has
+   * them (Stellar Testnet), for a listed tester of the trip escrow.
+   */
+  stellar?: { rating: number | null; trips: number };
   driverId: string;
   driverUserId: string;
   counterOfferNgn: number;
