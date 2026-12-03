@@ -282,7 +282,7 @@ async function scene({ fareNgn = 4500, usdc = 100n, testers = true, lockWaitMs =
 test.after(async () => {
   const keys = (await prisma.stellarAccount.findMany({ where: { id: { in: made.accounts } }, select: { publicKey: true } })).map((a) => a.publicKey);
   const tripKeys = (await prisma.escrowTrip.findMany({ where: { rideId: { in: made.rides } }, select: { tripKey: true } })).map((t) => t.tripKey);
-  await prisma.stellarFeeLog.deleteMany({ where: { OR: [{ account: { in: keys } }, { tripKey: { in: tripKeys } }, { hash: { in: made.hashes } }] } });
+  await prisma.stellarFeeLog.deleteMany({ where: { OR: [{ account: { in: keys } }, { tripKey: { in: tripKeys } }, { hash: { in: made.hashes } }, { paidBy: PAYER }] } });
   await prisma.escrowWithdrawal.deleteMany({ where: { userId: { in: made.users } } });
   await prisma.escrowTrip.deleteMany({ where: { rideId: { in: made.rides } } });
   await prisma.driverReputation.deleteMany({ where: { driverId: { in: made.drivers } } });
