@@ -278,6 +278,7 @@ test.after(async () => {
   const keys = (await prisma.stellarAccount.findMany({ where: { id: { in: made.accounts } }, select: { publicKey: true } })).map((a) => a.publicKey);
   const tripKeys = (await prisma.escrowTrip.findMany({ where: { rideId: { in: made.rides } }, select: { tripKey: true } })).map((t) => t.tripKey);
   await prisma.stellarFeeLog.deleteMany({ where: { OR: [{ account: { in: keys } }, { tripKey: { in: tripKeys } }, { hash: { in: made.hashes } }] } });
+  await prisma.escrowWithdrawal.deleteMany({ where: { userId: { in: made.users } } });
   await prisma.escrowTrip.deleteMany({ where: { rideId: { in: made.rides } } });
   await prisma.driverReputation.deleteMany({ where: { driverId: { in: made.drivers } } });
   await prisma.driverSplit.deleteMany({ where: { driverId: { in: made.drivers } } });
@@ -806,6 +807,93 @@ test('no rating contract set: a rider\'s stars are kept and nothing is sent; a b
   assert.deepEqual(calls(s), []);
   assert.equal((await s.service.reputationOf([s.driver.driverId])).size, 0);
   assert.equal((await s.row()).stars, 5);
+});
+
+/* ── a tester driver's own view, and test USDC sent out ── */
+
+test('a tester driver sees their own fares, who shared each and their rating on chain; anyone else sees nothing new', async () => {
+  await noOtherFares();
+  const s = await scene({ split: true, rated: true }); linked(s);
+  const t = await released(s);
+  await escrowClient.rateRide(s.ride.id, s.rider.id, 5);
+  await rate(s);
+  const mine = await s.service.mine(s.driver.id);
+  const want = sharesOf(t);
+  assert.equal(mine.publicKey, s.driver.key);
+  assert.equal(mine.usdcUnits, want.driver);
+  assert.deepEqual(mine.score, { rating: 5, ratings: 1, trips: 1, contractId: REP });
+  assert.deepEqual(mine.trips.map((x) => [x.id, x.status, x.toDriverUnits, x.toFleetUnits, x.toAgentUnits, x.toTreasuryUnits]), [[t.id, 'RELEASED', want.driver, want.fleet, want.agent, t.commissionUnits]]);
+  // The rider has no fares as a driver; a stranger is told nothing at all.
+  assert.deepEqual((await s.service.mine(s.rider.id)).trips, []);
+  const stranger = await person('DRIVER', 'Sola');
+  assert.equal(await s.service.mine(stranger.id), null);
+  // Over HTTP, as the app asks: the driver's own token.
+  const server = http.createServer((req, res) => void handleStellarRoute(req, res, { jwtSecret: 'x'.repeat(40), adminApiKey: 'no', stellar: null, escrow: s.service }, new URL(req.url, 'http://x')));
+  await new Promise((r) => server.listen(0, r));
+  const get = async (userId) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/stellar/escrow/mine`, { headers: userId ? { authorization: `Bearer ${local.createLocalAccessToken(userId, 'x'.repeat(40), 600)}` } : {} }); return { status: r.status, body: await r.json() }; };
+  assert.equal((await get(null)).status, 401);
+  assert.deepEqual((await get(stranger.id)).body, { enabled: false });
+  const page = (await get(s.driver.id)).body;
+  assert.equal(page.enabled, true);
+  assert.equal(page.usdc, S.usdcText(want.driver));
+  assert.deepEqual([page.score.rating, page.score.trips], [5, 1]);
+  const row = page.trips[0];
+  assert.deepEqual([row.fare, row.you, row.wheelers, row.fleetOwner, row.agent, row.yourPercent, row.networkFee], [S.usdcText(t.amountUnits), S.usdcText(want.driver), S.usdcText(t.commissionUnits), { percent: 20, paid: S.usdcText(want.fleet) }, { percent: 5, paid: S.usdcText(want.agent) }, 75, 'Paid by Wheelers']);
+  assert.ok(row.tx.url.includes(t.txs.find((x) => x.call === 'release').hash));
+  const text = JSON.stringify(page);
+  assert.ok(!text.includes(s.rider.key) && !text.includes(s.rider.phone) && !text.includes('Ada'), 'nothing of the rider');
+  server.close();
+});
+
+test('a tester sends test USDC out: asked once, sent by the job, never more than they have; a wrong address is said at once', async () => {
+  await noOtherFares();
+  const s = await scene({ split: true });
+  await released(s);
+  const have = s.chain.purse.get(s.driver.key);
+  const out = sdk.Keypair.random().publicKey(); const noLine = sdk.Keypair.random().publicKey();
+  s.chain.purse.set(out, 0n);
+  const ask = (to, amount, who = s.driver.id) => s.service.askWithdrawal(who, to, amount);
+  const stranger = await person('DRIVER', 'Femi');
+  assert.match(await ask(out, 1, stranger.id), /listed testers/);
+  assert.match(await ask('nope', 1), /not a Stellar address/);
+  assert.match(await ask(s.driver.key, 1), /your own address/);
+  assert.match(await ask(noLine, 1), /cannot receive USDC/);
+  for (const bad of [0, -1, NaN, Infinity]) assert.match(await ask(out, bad), /Enter an amount/);
+  assert.match(await ask(out, Number(have) / 1e7 + 0.01), /You have .* USDC to send/);
+  assert.equal(await prisma.escrowWithdrawal.count({ where: { userId: s.driver.id } }), 0);
+
+  // The fake network's own USDC send: from one purse to another.
+  const moved = [];
+  s.chain.prepareUsdc = async (from, to, units) => { const hash = randomBytes(32).toString('hex'); moved.push({ hash, from: from.publicKey(), to, units }); return { hash, envelope: hash, kind: 'usdc', account: from.publicKey() }; };
+  const send = s.chain.send; const result = s.chain.result; const landed = new Set();
+  s.chain.send = async (p) => { if (p.kind !== 'usdc') return send(p); const m = moved.find((x) => x.hash === p.hash); s.chain.sent.push('usdc'); s.chain.purse.set(m.from, s.chain.purse.get(m.from) - m.units); s.chain.purse.set(m.to, s.chain.purse.get(m.to) + m.units); landed.add(p.hash); };
+  s.chain.result = async (h) => (landed.has(h) ? (s.chain.hold ? null : { ok: true, ledger: 3, feeStroops: 100n }) : result(h));
+
+  const first = await ask(out, 1);
+  assert.equal(first.amountUsdc, '1.00');
+  // What is waiting to go is not theirs to send again.
+  assert.match(await ask(out, Number(have) / 1e7), /You have .* USDC to send/);
+  s.chain.hold = true;
+  assert.equal(await s.service.withdrawStep(), 'waiting');
+  assert.equal(await s.service.withdrawStep(), 'waiting');
+  assert.equal(moved.length, 1, 'sent once, however long it takes to be seen');
+  s.chain.hold = false;
+  await s.service.withdrawStep();
+  const row = await prisma.escrowWithdrawal.findUnique({ where: { id: first.id } });
+  assert.deepEqual([row.status, row.txHash, row.pendingHash], ['DONE', moved[0].hash, null]);
+  assert.deepEqual([s.chain.purse.get(s.driver.key), s.chain.purse.get(out)], [have - 10_000_000n, 10_000_000n]);
+  assert.equal(await s.service.withdrawStep(), 'idle');
+  const fee = await prisma.stellarFeeLog.findUnique({ where: { hash: moved[0].hash } });
+  assert.deepEqual([fee.kind, fee.account, fee.paidBy], ['usdc', s.driver.key, PAYER]);
+  // Asked for, then the money went elsewhere before the job got to it: it fails, and says so; the job's own pass does the next.
+  const second = await ask(out, 0.5);
+  s.chain.purse.set(s.driver.key, 1n);
+  await s.service.pass();
+  assert.deepEqual((await prisma.escrowWithdrawal.findUnique({ where: { id: second.id } })).status, 'FAILED');
+  assert.equal(moved.length, 1);
+  const mine = await s.service.mine(s.driver.id);
+  assert.deepEqual(mine.sent.map((x) => x.status), ['FAILED', 'DONE']);
+  assert.equal(mine.waitingUnits, 0n);
 });
 
 /* ── the paymaster (grant deliverable 3) ── */

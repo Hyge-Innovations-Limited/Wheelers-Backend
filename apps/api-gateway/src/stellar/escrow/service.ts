@@ -1,5 +1,5 @@
  import { randomUUID } from 'node:crypto';
-import { nativeToScVal, xdr, type Keypair } from '@stellar/stellar-sdk';
+import { nativeToScVal, StrKey, xdr, type Keypair } from '@stellar/stellar-sdk';
 import { calculateRideFees } from '@wheleers/config';
 import { ESCROW_OPEN, escrowClient, prisma, rideClient, stellarClient, type EscrowTripRow } from '@wheleers/db';
 import { keypairAt } from '../keys';
@@ -361,6 +361,8 @@ export function createEscrowService(deps: EscrowDeps) {
         }
       }
       await rated();
+      // Test USDC a tester asked to send out: last, and one at a time like everything else.
+      for (let i = 0; i < 12 && (await withdrawStep().catch((error) => { console.warn('[escrow] USDC not sent out', { error: error instanceof Error ? error.message : String(error) }); return 'idle' as const; })) === 'waiting'; i += 1) await sleep(deps.lockWaitMs === 0 ? 0 : 900);
     } finally {
       busy = false;
     }
@@ -615,11 +617,82 @@ export function createEscrowService(deps: EscrowDeps) {
     return reputationOf(driverIds);
   }
 
+  /* ── a tester's own test USDC, sent out ── */
+
+  /**
+   * A listed tester asks to send test USDC from their own account to another Stellar address. Written down here and
+   * sent by the job, so it never crosses a fare's transaction. A string: why not.
+   */
+  async function askWithdrawal(userId: string, destination: string, amountUsdc: number): Promise<string | { id: string; amountUsdc: string }> {
+    if (!(await isTester(userId))) return 'This is for listed testers.';
+    const account = await stellarClient.accountForUser(userId);
+    if (!account?.openedAt) return 'Your Stellar account is not ready yet.';
+    const to = destination.trim();
+    if (!StrKey.isValidEd25519PublicKey(to)) return 'That is not a Stellar address (it starts with G).';
+    if (to === account.publicKey) return 'That is your own address.';
+    if (!(amountUsdc > 0) || !Number.isFinite(amountUsdc)) return 'Enter an amount.';
+    const units = BigInt(Math.floor(amountUsdc * 1e7 + 1e-6));
+    if (units <= 0n) return 'Enter an amount.';
+    const [have, waiting, line] = await Promise.all([chain.usdc(account.publicKey), escrowClient.withdrawalsWaiting(userId), chain.usdc(to).catch(() => null)]);
+    if (have === null || units > have - waiting) return `You have ${usdcText((have ?? 0n) - waiting > 0n ? (have ?? 0n) - waiting : 0n)} USDC to send.`;
+    // Sent to an address that cannot hold USDC, it would fail on the network: said now instead.
+    if (line === null) return 'That address cannot receive USDC yet (it has no USDC line).';
+    const row = await escrowClient.askWithdrawal({ userId, fromKey: account.publicKey, toKey: to, units });
+    return { id: row.id, amountUsdc: usdcText(units) };
+  }
+
+  /** One asked-for send: once, its hash kept first, and looked up until it is sure. */
+  async function withdrawStep(): Promise<'waiting' | 'idle'> {
+    const w = await escrowClient.pendingWithdrawal();
+    if (!w) return 'idle';
+    if (w.pendingHash) {
+      const seen = await chain.result(w.pendingHash);
+      if (!seen) {
+        if (w.pendingAt && now().getTime() - w.pendingAt.getTime() < LOST_MS) return 'waiting';
+        await escrowClient.updateWithdrawal(w.id, { pendingHash: null, pendingAt: null, lastError: 'sent, and never seen' });
+        return 'idle';
+      }
+      await escrowClient.updateWithdrawal(w.id, seen.ok
+        ? { status: 'DONE', txHash: w.pendingHash, pendingHash: null, pendingAt: null, lastError: null }
+        : { status: 'FAILED', pendingHash: null, pendingAt: null, lastError: 'it failed on the network' });
+      if (seen.ok) await escrowClient.logFee({ hash: w.pendingHash, kind: 'usdc', account: w.fromKey, feeStroops: seen.feeStroops, paidBy: await payer() });
+      return 'idle';
+    }
+    // The money may have been spent on something else since it was asked for.
+    const have = await chain.usdc(w.fromKey);
+    if (have === null || have < w.units) { await escrowClient.updateWithdrawal(w.id, { status: 'FAILED', lastError: 'not enough USDC any more' }); return 'idle'; }
+    const prepared = await chain.prepareUsdc(await signerFor(w.fromKey), w.toKey, w.units);
+    await escrowClient.updateWithdrawal(w.id, { pendingHash: prepared.hash, pendingAt: now(), lastError: null });
+    try {
+      await chain.send(prepared);
+    } catch (error) {
+      await escrowClient.updateWithdrawal(w.id, { lastError: error instanceof Error ? error.message : String(error) });
+    }
+    console.info('[escrow] USDC sent out', { hash: prepared.hash });
+    return 'waiting';
+  }
+
+  /**
+   * What a listed tester driver's app shows: their test USDC, their record on the rating contract, their fares through
+   * the escrow with who shared each, and what they have sent out. Null: not a listed tester.
+   */
+  async function mine(userId: string) {
+    if (!(await isTester(userId))) return null;
+    const account = await stellarClient.accountForUser(userId);
+    const key = account?.openedAt ? account.publicKey : null;
+    const rep = config.reputationContractId;
+    const [usdc, waiting, score, trips, sent] = await Promise.all([
+      key ? chain.usdc(key).catch(() => null) : null, escrowClient.withdrawalsWaiting(userId),
+      key && rep ? escrowClient.reputationByKey(key, rep) : null, escrowClient.forDriver(userId), escrowClient.withdrawalsFor(userId),
+    ]);
+    return { publicKey: key, usdcUnits: usdc, waitingUnits: waiting, score: score && score.trips > 0 ? { rating: score.ratings > 0 ? Math.round((score.stars / score.ratings) * 10) / 10 : null, ratings: score.ratings, trips: score.trips, contractId: rep! } : null, trips, sent };
+  }
+
   /** An owner decides a frozen fare; the job sends it. */
   const resolve = (id: string, outcome: 'REFUND_RIDER' | 'PAY_DRIVER', by: string, reason: string) =>
     escrowClient.updateIf(id, { status: 'FROZEN', resolveOutcome: null }, { resolveOutcome: outcome, resolvedBy: by.slice(0, 120), resolveReason: reason.slice(0, 300), nextTryAt: null });
 
-  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero, reputationStep, reputationOf, reputationForRider };
+  return { config, isTester, summary, lockFor, step, pass, readEvents, prepareAccounts, testers, resolve, accounts, ownKeys, chain, signerFor, sendAndSee, addPartner, askSplit, splitStep, keepsAtZero, reputationStep, reputationOf, reputationForRider, askWithdrawal, withdrawStep, mine };
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>;

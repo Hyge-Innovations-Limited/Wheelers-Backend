@@ -14,6 +14,8 @@ import { RESERVE_XLM, StellarUserError, type StellarService } from './service';
  *
  *   GET  /stellar/me         the signed-in person's testnet account, balance and recent transfers
  *   POST /stellar/withdraw   { destination, amountXlm }  send testnet XLM out
+ *   GET  /stellar/escrow/mine      a listed tester driver: their test USDC, rating on chain, fares and who shared each
+ *   POST /stellar/escrow/withdraw  { destination, amountUsdc }  a listed tester sends test USDC out; Wheelers pays the fee
  *   GET  /admin/stellar      every transfer, with explorer links, and the operations account
  *   GET  /admin/stellar/escrow?status        the trip escrow: its fares, what it holds, its testers
  *   GET  /admin/stellar/escrow/evidence      the same as one file: every fare, transaction, event and the summary
@@ -97,6 +99,46 @@ async function handleAdmin(req: IncomingMessage, res: ServerResponse, deps: Stel
 }
 
 /* ── the trip escrow ── */
+
+/** A tester driver's own view. `enabled: false`: the escrow is off, or they are not a listed tester (the app shows nothing new). */
+async function handleEscrowMine(req: IncomingMessage, res: ServerResponse, deps: StellarRouteDeps): Promise<void> {
+  const user = await authenticateHttpUser(req, deps.jwtSecret);
+  const mine = deps.escrow ? await deps.escrow.mine(user.id) : null;
+  if (!mine) return sendJson(res, 200, { enabled: false });
+  const units = (v: bigint | null) => (v === null ? null : usdcText(v));
+  sendJson(res, 200, {
+    enabled: true, network: 'testnet',
+    account: mine.publicKey ? { publicKey: mine.publicKey, explorerUrl: explorerAccount(EXPLORER, mine.publicKey) } : null,
+    usdc: units(mine.usdcUnits), usdcOnItsWay: mine.waitingUnits > 0n ? usdcText(mine.waitingUnits) : null,
+    // Their record on the rating contract; null until it has a released trip of theirs.
+    score: mine.score ? { rating: mine.score.rating, ratings: mine.score.ratings, trips: mine.score.trips, url: explorerContract(mine.score.contractId) } : null,
+    trips: mine.trips.map((t) => {
+      const release = t.txs.find((x) => x.call === 'release' || x.call === 'resolve' || x.call === 'cancel_by_rider' || x.call === 'cancel_by_driver') ?? null;
+      return {
+        id: t.id, status: t.status, at: (t.endedAt ?? t.lockedAt ?? t.createdAt).toISOString(), fareNgn: Number(t.fareNgn),
+        // The fare, and where each part of it went (null: not paid out yet).
+        fare: usdcText(t.amountUnits), you: units(t.toDriverUnits), wheelers: units(t.toTreasuryUnits),
+        fleetOwner: t.fleetKey ? { percent: (t.fleetBps ?? 0) / 100, paid: units(t.toFleetUnits) } : null,
+        agent: t.agentKey ? { percent: (t.agentBps ?? 0) / 100, paid: units(t.toAgentUnits) } : null,
+        yourPercent: t.splitContractId ? (10_000 - (t.fleetBps ?? 0) - (t.agentBps ?? 0)) / 100 : 100,
+        networkFee: 'Paid by Wheelers',
+        tx: release ? { hash: release.hash, url: explorerTx(EXPLORER, release.hash) } : null,
+      };
+    }),
+    sent: mine.sent.map((w) => ({ id: w.id, to: w.toKey, amount: usdcText(w.units), status: w.status, at: w.createdAt.toISOString(), tx: w.txHash ? { hash: w.txHash, url: explorerTx(EXPLORER, w.txHash) } : null, note: w.status === 'FAILED' ? w.lastError : null })),
+  });
+}
+
+async function handleEscrowWithdraw(req: IncomingMessage, res: ServerResponse, deps: StellarRouteDeps): Promise<void> {
+  const user = await authenticateHttpUser(req, deps.jwtSecret);
+  if (!deps.escrow) return sendJson(res, 404, { error: 'This is not switched on.', code: 'ESCROW_OFF' });
+  const body = await readJsonBody(req).catch(() => null);
+  const destination = isRecord(body) && typeof body.destination === 'string' ? body.destination : '';
+  const amountUsdc = isRecord(body) ? Number(body.amountUsdc) : NaN;
+  const asked = await deps.escrow.askWithdrawal(user.id, destination, amountUsdc);
+  if (typeof asked === 'string') return sendJson(res, 400, { error: asked });
+  sendJson(res, 202, { ok: true, id: asked.id, amount: asked.amountUsdc });
+}
 
 const explorerContract = (id: string) => `https://stellar.expert/explorer/testnet/contract/${id}`;
 const EXPLORER = { explorerBase: 'https://stellar.expert/explorer/testnet' };
@@ -239,6 +281,8 @@ export async function handleStellarRoute(req: IncomingMessage, res: ServerRespon
   const routes: Record<string, { method: string; run: () => Promise<void> }> = {
     '/stellar/me': { method: 'GET', run: () => handleMe(req, res, deps) },
     '/stellar/withdraw': { method: 'POST', run: () => handleWithdraw(req, res, deps) },
+    '/stellar/escrow/mine': { method: 'GET', run: () => handleEscrowMine(req, res, deps) },
+    '/stellar/escrow/withdraw': { method: 'POST', run: () => handleEscrowWithdraw(req, res, deps) },
     '/admin/stellar': { method: 'GET', run: () => handleAdmin(req, res, deps, url) },
   };
   const escrowPath = url.pathname === '/admin/stellar/escrow' || url.pathname.startsWith('/admin/stellar/escrow/');

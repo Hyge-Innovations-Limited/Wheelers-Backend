@@ -2547,3 +2547,24 @@ model DriverReputation {
 
   @@index([driverId])
 }
+
+/// Test USDC a listed tester sends out of their own account to another Stellar address. Asked for by them, sent by the
+/// job (one transaction at a time), the fee paid by Wheelers.
+model EscrowWithdrawal {
+  id          String    @id @default(uuid())
+  userId      String
+  fromKey     String
+  toKey       String
+  units       BigInt
+  /// PENDING: to be sent; DONE; FAILED.
+  status      String    @default("PENDING")
+  pendingHash String?
+  pendingAt   DateTime?
+  txHash      String?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status])
+  @@index([userId, createdAt])
+}

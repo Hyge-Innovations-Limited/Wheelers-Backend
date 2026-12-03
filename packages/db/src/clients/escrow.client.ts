@@ -109,6 +109,22 @@ export const escrowClient = {
     new Map((driverIds.length ? await prisma.driverReputation.findMany({ where: { driverId: { in: driverIds }, contractId } }) : []).map((r) => [r.driverId, r])),
   reputations: (contractId: string) => prisma.driverReputation.findMany({ where: { contractId }, orderBy: { trips: 'desc' } }),
 
+  /* ── a tester's own fares, and test USDC sent out ── */
+
+  /** A driver's fares through the escrow, newest first. */
+  forDriver: (driverUserId: string, take = 20) =>
+    prisma.escrowTrip.findMany({ where: { driverUserId, status: { notIn: ['FAILED', 'LOCKING'] } }, orderBy: { createdAt: 'desc' }, take, include: { txs: { orderBy: { createdAt: 'asc' } } } }),
+  oneForDriver: (id: string, driverUserId: string) =>
+    prisma.escrowTrip.findFirst({ where: { id, driverUserId, status: { notIn: ['FAILED', 'LOCKING'] } }, include: { txs: { orderBy: { createdAt: 'asc' } } } }),
+  reputationByKey: (driverKey: string, contractId: string) => prisma.driverReputation.findFirst({ where: { driverKey, contractId } }),
+  askWithdrawal: (data: { userId: string; fromKey: string; toKey: string; units: bigint }) => prisma.escrowWithdrawal.create({ data }),
+  /** What they have asked to send and is not gone yet: not theirs to send twice. */
+  withdrawalsWaiting: async (userId: string): Promise<bigint> =>
+    (await prisma.escrowWithdrawal.aggregate({ where: { userId, status: 'PENDING' }, _sum: { units: true } }))._sum.units ?? 0n,
+  pendingWithdrawal: () => prisma.escrowWithdrawal.findFirst({ where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' } }),
+  updateWithdrawal: (id: string, data: Prisma.EscrowWithdrawalUncheckedUpdateInput) => prisma.escrowWithdrawal.update({ where: { id }, data }),
+  withdrawalsFor: (userId: string, take = 10) => prisma.escrowWithdrawal.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take }),
+
   /* ── the paymaster's fee log ── */
 
   /** One row a transaction, whatever is tried twice. Never throws: a log that fails must not stop a fare. */
