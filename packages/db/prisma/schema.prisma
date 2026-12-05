@@ -2366,3 +2366,34 @@ model BlogImage {
   byName    String
   createdAt DateTime @default(now())
 }
+
+/// An event for the website's /event page that the events worker found on a ticket site whose terms allow reading
+/// (Timi, 5 Dec 2026). FOUND waits for a yes or a no on Telegram; LIVE is on the page; SKIPPED was a no; GONE was taken
+/// down or cancelled where it is sold. We sell nothing: ticketUrl is the organiser's own page. priceNgn: the lowest
+/// ticket, 0 when free, null when the site gives none.
+model EventListing {
+  id        String    @id @default(uuid())
+  source    String
+  sourceId  String
+  kind      String    @default("party")
+  name      String
+  startsAt  DateTime
+  venue     String
+  area      String
+  lat       Float?
+  lng       Float?
+  priceNgn  Int?
+  soldOut   Boolean   @default(false)
+  imageUrl  String?
+  ticketUrl String
+  status    String    @default("FOUND")
+  askedAt   DateTime?
+  decidedAt DateTime?
+  decidedBy String?
+  seenAt    DateTime  @default(now())
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @default(now()) @updatedAt
+
+  @@unique([source, sourceId])
+  @@index([status, startsAt])
+}

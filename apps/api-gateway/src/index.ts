@@ -87,6 +87,7 @@ import { handleFeedRoute } from "./http/feed.route";
 import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
 import { handleBlogRoute } from "./http/blog.route";
+import { handleEventsRoute } from "./http/events.route";
 import { createBlogImageStore } from "./blog/blog-images";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
@@ -156,6 +157,7 @@ import { startBusynessJob } from "./pricing/busyness";
 import { startSurgeJob } from "./pricing/surge";
 import { handleAdminDeskRoute } from "./http/admin-desk.route";
 import { startHourCurveJob } from "./pricing/hour-curve-job";
+import { startEventsJob } from "./events/worker";
 import { startWeatherJob } from "./pricing/weather";
 import { recordAdminRequest } from "./admin/activity";
 import { createHorizonNetwork } from "./stellar/network";
@@ -1732,6 +1734,11 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    // The website's events page: the list, and the team's yes or no to a new find.
+    if (await handleEventsRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '' }, url)) {
+      return;
+    }
+
     // The blog: what readers see, and writing it.
     if (await handleBlogRoute(req, res, { images: blogImages }, url)) {
       return;
@@ -2946,6 +2953,7 @@ async function bootstrap(): Promise<void> {
   const stopBusynessJob = startBusynessJob(redisCommandClient, leader.isLeader);
   const stopSurgeJob = startSurgeJob(redisCommandClient, leader.isLeader);
   const stopHourCurveJob = startHourCurveJob(leader.isLeader);
+  const stopEventsJob = startEventsJob(redisCommandClient, leader.isLeader);
   // Rain at each zone every 15 minutes, for pricing (needs the Weather API enabled on the Google key).
   const stopWeatherJob = startWeatherJob(redisCommandClient, gatewayEnv.GOOGLE_MAPS_API_KEY, leader.isLeader);
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());
@@ -3046,6 +3054,7 @@ async function bootstrap(): Promise<void> {
     stopBusynessJob();
     stopSurgeJob();
     stopHourCurveJob();
+    stopEventsJob();
     stopWeatherJob();
     stopPaperReminders();
     stopPricingSync();

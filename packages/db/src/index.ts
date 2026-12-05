@@ -49,6 +49,7 @@ export type { TripCallStatus } from './clients/trip-call.client';
 export { riderKycClient }       from './clients/rider-kyc.client';
 export { adminClient }          from './clients/admin.client';
 export { blogClient, type BlogDraft, type BlogListName } from './clients/blog.client';
+export { eventListingClient, type EventFacts, type EventStatus } from './clients/event-listing.client';
 export { adminActivityClient }  from './clients/admin-activity.client';
 export { pricingClient }        from './clients/pricing.client';
 export type { WeatherReadingInput } from './clients/pricing.client';
