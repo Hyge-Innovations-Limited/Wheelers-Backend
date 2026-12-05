@@ -28,6 +28,7 @@ export const QUICK_ACTION_IDS = {
   addMoney: 'qa_deposit',
   withdraw: 'qa_withdraw',
   support: 'qa_support',
+  events: 'qa_events',
 } as const;
 
 /** A row in the History list: `qa_hist:<rideId>`; the follow-up buttons: `qa_again:<rideId>` / `qa_back:<rideId>`. */
@@ -41,6 +42,21 @@ export const isQuickActionId = (id: string | undefined): boolean =>
 /** "menu", "options", "what can you do" — the words that open this without a button. */
 export function asksForMenu(message: string): boolean {
   return /^(actions?|menu|options?|quick actions?|what can (you|u) do|help me|show (menu|actions)|main menu)[\s!?.]*$/i.test(message.trim());
+}
+
+/** "events", "parties": the words that open the events page without the menu. */
+export function asksForEvents(message: string): boolean {
+  return /^(events?|parties)[\s!?.]*$/i.test(message.trim());
+}
+
+/** The chat's one message for Events (Timi, 5 Dec 2026): a line and a button to the events page. Nothing is listed in the chat. */
+export const EVENTS_BUTTON = 'See events';
+export const NO_EVENTS_REPLY = 'No events right now.';
+/** "Lagos this December" while the next event is this month in Lagos, "Events in Lagos" otherwise. */
+export function eventsLine(nextDate: string | undefined, now: Date): string {
+  const month = new Date(now.getTime() + 3_600_000).toISOString().slice(0, 7);
+  if (!nextDate || nextDate.slice(0, 7) !== month) return 'Events in Lagos';
+  return `Lagos this ${new Date(`${nextDate.slice(0, 7)}-15T12:00:00Z`).toLocaleString('en-GB', { month: 'long', timeZone: 'UTC' })}`;
 }
 
 /** A completed trip, as the history needs it: both ends, the stops in order, what it cost. */
@@ -85,6 +101,8 @@ interface MenuInput {
   /** A search or trip is live: Book/Repeat make no sense, "your current trip" does. */
   busy: boolean;
   supportContact: string | null;
+  /** There is an event to show: the Events row. Never mid-ride. */
+  events?: boolean;
 }
 
 /** The one line under which the button sits — the same whether the button opens the form or the list. */
@@ -122,6 +140,9 @@ export function buildQuickActions(input: MenuInput): Record<string, unknown> {
           { id: QUICK_ACTION_IDS.addMoney, title: 'Add money', description: 'Your account number for transfers' },
           ...(input.busy ? [] : [{ id: QUICK_ACTION_IDS.withdraw, title: 'Withdraw', description: 'Send money to your bank' }]),
         ] },
+        ...(input.events && !input.busy ? [{ title: 'Lagos', rows: [
+          { id: QUICK_ACTION_IDS.events, title: 'Events', description: 'Parties and conferences in Lagos' },
+        ] }] : []),
         ...(input.supportContact && !input.busy ? [{ title: 'Help', rows: [
           { id: QUICK_ACTION_IDS.support, title: 'Contact support', description: 'Talk to a person' },
         ] }] : []),

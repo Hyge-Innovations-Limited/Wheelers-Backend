@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#FEFAEF">
+<meta name="format-detection" content="telephone=no">
+<link rel="preload" href="../shared/fonts/BricolageGrotesque_800ExtraBold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="events.css">
+<title>Events · Wheelers</title>
+</head>
+<body>
+<!-- The app's Events screen (Wheelersapp app/events.tsx). -->
+<div class="shell">
+  <h1 class="title">Events</h1>
+  <div class="chips" id="chips" role="group" aria-label="Show" hidden>
+    <button class="chip" type="button" data-show="all" aria-pressed="true">All</button>
+    <button class="chip" type="button" data-show="party" aria-pressed="false">Parties</button>
+    <button class="chip" type="button" data-show="conference" aria-pressed="false">Conferences</button>
+  </div>
+
+  <section data-view="loading">
+    <div class="state" aria-live="polite"><span class="spinner" role="status" aria-label="Loading"></span></div>
+  </section>
+
+  <section data-view="list" hidden>
+    <div class="list" id="list"></div>
+  </section>
+
+  <section data-view="empty" hidden>
+    <div class="state"><p class="muted">No events right now.</p></div>
+  </section>
+
+  <section data-view="failed" hidden>
+    <div class="state">
+      <p class="muted">This didn't load</p>
+      <button class="btn md ghost retry" type="button" id="retry">Try again</button>
+    </div>
+  </section>
+
+  <section data-view="fatal" hidden>
+    <div class="state">
+      <p class="muted" id="fatal-message"></p>
+      <p class="small muted">Send "events" on WhatsApp for a new one.</p>
+    </div>
+  </section>
+</div>
+<script src="../wallet/common.js"></script>
+<script src="events.js"></script>
+</body>
+</html>

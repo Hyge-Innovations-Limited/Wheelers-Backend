@@ -1,5 +1,6 @@
 import { userClient, virtualAccountClient } from '@wheleers/db';
-import { QUICK_ACTION_IDS, HISTORY_ROW, REPEAT_ROW, REVERSE_ROW, recentTrips, reversed, buildQuickActions, buildHistoryList, buildRepeatButtons, quickActionsBody, type PastTrip } from '../http/quick-actions';
+import { QUICK_ACTION_IDS, HISTORY_ROW, REPEAT_ROW, REVERSE_ROW, EVENTS_BUTTON, NO_EVENTS_REPLY, eventsLine, recentTrips, reversed, buildQuickActions, buildHistoryList, buildRepeatButtons, quickActionsBody, type PastTrip } from '../http/quick-actions';
+import { eventsNow } from '../events/list';
 import { provisionDepositAccount } from '../onboarding/user-onboarding';
 import { appendWhatsappConversation } from '../LLM/conversation-store';
 import { whatsappWindowEnd, getRideState, getRideMeta, getAcceptedBid, storePendingRoute, storePendingGeoChoices, clearPendingGeoChoices, clearPendingFarPlace, clearBookingMisses } from '../whatsapp-flows/bid-state';
@@ -8,7 +9,7 @@ import { signFlowToken } from '../whatsapp-flows/encryption';
 import { MetaWhatsappRouteDeps } from './deps';
 import { createOffersFormChatHooks, sendCurrentOffers } from './ride-card';
 import { replyAndLog, sendInteractive, sendMetaLinkButton, sendMetaReply, sendMetaText } from './send';
-import { BOOKING_START_PROMPT, BUSY_REPLY, planRouteSafe, ridePageUrl, sendSearchStarted, sendTripConfirmation, type RidePageStep } from './trip';
+import { BOOKING_START_PROMPT, BUSY_REPLY, eventsPageUrl, planRouteSafe, ridePageUrl, sendSearchStarted, sendTripConfirmation, type RidePageStep } from './trip';
 import { referralShareMessage } from './referral';
 import { sendWalletPageButton } from './wallet';
 
@@ -43,7 +44,7 @@ export async function sendQuickActions(deps: MetaWhatsappRouteDeps, user: { id: 
       return;
     }
   }
-  const trips = await recentTrips(user.id, 1);
+  const [trips, events] = await Promise.all([recentTrips(user.id, 1), activeRideId || !deps.appBaseUrl ? [] : eventsNow()]);
   const menu = buildQuickActions({
     bodyText,
     greeting,
@@ -51,6 +52,7 @@ export async function sendQuickActions(deps: MetaWhatsappRouteDeps, user: { id: 
     lastTrip: trips[0] ?? null,
     busy: Boolean(activeRideId),
     supportContact: supportContact(),
+    events: events.length > 0,
   });
   await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: log }, { role: 'assistant', content: '[sent the quick actions menu]' }]);
   if (await sendInteractive(deps, phone, menu)) return;
@@ -92,6 +94,19 @@ export async function bookFromPastTrip(deps: MetaWhatsappRouteDeps, user: { id: 
 
 export const shortAddress = (address: string) => address.split(',')[0]?.trim() || address;
 
+/**
+ * Events (Timi, 5 Dec 2026): one message, a line and the See events button, which opens the events page. No event is
+ * listed in the chat. With nothing on, it says so.
+ */
+export async function sendEventsButton(deps: MetaWhatsappRouteDeps, user: { id: string }, phone: string, log: string): Promise<void> {
+  const now = new Date();
+  const events = await eventsNow(now);
+  const url = events.length > 0 ? eventsPageUrl(deps, user.id) : null;
+  if (!url) return replyAndLog(deps, phone, log, NO_EVENTS_REPLY);
+  await sendMetaLinkButton(deps, phone, eventsLine(events[0]?.date, now), EVENTS_BUTTON, url);
+  await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: log }, { role: 'assistant', content: '[sent the See events button: the events page]' }]);
+}
+
 /** A tap on the menu, the history list, or a Repeat/Reverse button. */
 export async function handleQuickAction(deps: MetaWhatsappRouteDeps, user: { id: string }, phone: string, replyId: string, incoming: string, activeRideId: string | null): Promise<void> {
   const log = incoming || `[tapped ${replyId}]`;
@@ -120,6 +135,7 @@ export async function handleQuickAction(deps: MetaWhatsappRouteDeps, user: { id:
     return replyAndLog(deps, phone, log, BUSY_REPLY);
   }
   if (replyId === QUICK_ACTION_IDS.book) return replyAndLog(deps, phone, log, BOOKING_START_PROMPT);
+  if (replyId === QUICK_ACTION_IDS.events) return sendEventsButton(deps, user, phone, log);
   if (replyId === QUICK_ACTION_IDS.history) {
     const trips = await recentTrips(user.id, 5);
     const list = buildHistoryList(trips);
@@ -165,7 +181,9 @@ export async function handleQuickAction(deps: MetaWhatsappRouteDeps, user: { id:
  */
 export { referralShareMessage } from './referral';
 
-export interface OpenPageMessage { body: string; button: string; step?: RidePageStep }
+export interface OpenPageMessage { body: string; button: string; step?: RidePageStep; /** The events page in place of the ride page. */ page?: 'events' }
+const pageUrl = (deps: MetaWhatsappRouteDeps, userId: string, message: OpenPageMessage | null) =>
+  (message?.page === 'events' ? eventsPageUrl(deps, userId) : ridePageUrl(deps, userId, message?.step));
 const openPageKey = (userId: string) => `whatsapp:user:${userId}:open-page`;
 
 /** A form completed to open their window again (onOpenPage 'after_reply'): the button it was for, once. */
@@ -174,10 +192,12 @@ export async function sendPageAfterReply(deps: MetaWhatsappRouteDeps, userId: st
   await deps.redisClient.del(openPageKey(userId)).catch(() => undefined);
   let message: OpenPageMessage | null = null;
   try { message = raw ? JSON.parse(raw) as OpenPageMessage : null; } catch { message = null; }
-  const url = ridePageUrl(deps, userId, message?.step);
+  const url = pageUrl(deps, userId, message);
   if (!url) return sendQuickActions(deps, { id: userId }, phone, null, '[closed a form]');
   await sendMetaLinkButton(deps, phone, message?.body ?? 'Where are you going?', message?.button ?? 'Book a ride', url);
-  await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: '[chose a trip in an old form]' }, { role: 'assistant', content: '[sent the ride page button]' }]);
+  await appendWhatsappConversation(deps.redisClient, phone, message?.page === 'events'
+    ? [{ role: 'user', content: '[chose Events in an old form]' }, { role: 'assistant', content: '[sent the See events button: the events page]' }]
+    : [{ role: 'user', content: '[chose a trip in an old form]' }, { role: 'assistant', content: '[sent the ride page button]' }]);
 }
 
 export function createQuickActionsChatHooks(deps: MetaWhatsappRouteDeps) {
@@ -214,7 +234,7 @@ export function createQuickActionsChatHooks(deps: MetaWhatsappRouteDeps) {
     },
     /** A trip, a search or a ride chosen in a form, however old: the chat gets one button, and it opens where they are now. */
     onOpenPage: async (userId: string, message: OpenPageMessage): Promise<boolean | 'after_reply'> => {
-      const url = ridePageUrl(deps, userId, message.step);
+      const url = pageUrl(deps, userId, message);
       if (!url) return false;
       const phone = (await userClient.findById(userId).catch(() => null))?.phone;
       if (!phone) return false;
@@ -231,7 +251,9 @@ export function createQuickActionsChatHooks(deps: MetaWhatsappRouteDeps) {
         await deps.redisClient.del(key).catch(() => undefined);
         return false;
       }
-      await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: '[chose a trip in Quick Actions]' }, { role: 'assistant', content: `[sent the ${message.button} button: the ride page]` }]);
+      await appendWhatsappConversation(deps.redisClient, phone, message.page === 'events'
+        ? [{ role: 'user', content: '[chose Events in Quick Actions]' }, { role: 'assistant', content: '[sent the See events button: the events page]' }]
+        : [{ role: 'user', content: '[chose a trip in Quick Actions]' }, { role: 'assistant', content: `[sent the ${message.button} button: the ride page]` }]);
       return true;
     },
     onBookInChat: async (userId: string): Promise<void> => {

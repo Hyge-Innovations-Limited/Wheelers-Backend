@@ -41,6 +41,8 @@ function makeElement(id) {
 /** The page, loaded. `server.state` is what /ride-page/state answers; `server.accept` answers /ride-page/accept. */
 async function loadPage(server, hash = '#t=tok') {
   const elements = {};
+  // The two boxes of Plan your trip say which they are in the page's own markup (ride.html).
+  for (const [id, field] of [['plan-from', 'pickup'], ['plan-to', 'destination']]) { elements[id] = makeElement(id); elements[id].attrs['data-plan-input'] = field; }
   const timers = [];
   const clock = { skew: 0 };
   const RealDate = Date;
@@ -186,4 +188,46 @@ test('an expired link asks once for a fresh one and says so only when it went', 
     if (sent) assert.equal(page.el('expired-sent').hidden, false);
     assert.equal(page.el('expired-back').attrs.href, 'https://wa.me/1', 'the way back is always there');
   }
+});
+
+
+// Book a ride on the events page (Timi, 5 Dec 2026): the link names where they are going, in words.
+const VENUE = 'The Lekki Coliseum, Lekki Phase 1';
+const toVenue = `#t=tok&go=plan&to=${encodeURIComponent(VENUE)}`;
+const searched = (page) => page.calls.filter((c) => c.url.startsWith('/ride-page/suggest')).map((c) => new URL(c.url, 'https://x').searchParams.get('q'));
+
+test('go=plan with to=: Plan your trip opens with the venue typed in the To box, and its places are looked up', async () => {
+  const page = await loadPage(makeServer(idle({ pinned: A })), toVenue);
+  assert.equal(page.el('plan-from').value, A.address, 'the pickup is theirs, as always');
+  assert.equal(page.el('plan-to').value, VENUE);
+  await page.poll();
+  assert.deepEqual(searched(page), [VENUE], 'looked up once, as if they had typed it');
+});
+
+test('go=plan with to= over a trip waiting for its price: its own boxes, the venue typed over its destination; nothing is dropped', async () => {
+  const page = await loadPage(makeServer(price()), toVenue);
+  assert.equal(page.el('plan-from').value, A.address);
+  assert.equal(page.el('plan-to').value, VENUE);
+  assert.ok(!page.calls.some((c) => c.method !== 'GET' && /discard|cancel|clear/.test(c.url)), 'the trip is still theirs until they pick a place');
+});
+
+test('to= with a search or a ride already on: that is shown, and nothing is typed anywhere', async () => {
+  const page = await loadPage(makeServer({ phase: 'confirmed', rideId: 'r', balanceNgn: 0, offerNgn: 1, route: { pickupAddress: 'A', destAddress: 'B', stopAddresses: [] }, driver: { name: 'T', rating: 5, fareNgn: 1 }, trip: { status: 'DRIVER_EN_ROUTE' } }), toVenue);
+  assert.equal(page.el('plan-to').value || '', '');
+  await page.poll();
+  assert.deepEqual(searched(page), []);
+});
+
+test('to= that is not words (broken, empty, or without go=plan) changes nothing; a long one is cut', async () => {
+  for (const hash of ['#t=tok&go=plan&to=%E0%A4%A', '#t=tok&go=plan&to=', '#t=tok&go=plan&to=%20%20']) {
+    const page = await loadPage(makeServer(idle({ pinned: A })), hash);
+    assert.equal(page.el('plan-from').value, A.address, hash);
+    assert.equal(page.el('plan-to').value, '', hash);
+    await page.poll();
+    assert.deepEqual(searched(page), [], hash);
+  }
+  const alone = await loadPage(makeServer(idle()), `#t=tok&to=${encodeURIComponent(VENUE)}`);
+  assert.equal(alone.el('plan-to').value || '', '', 'no go=plan: Home, nothing typed');
+  const long = await loadPage(makeServer(idle()), `#t=tok&go=plan&to=${encodeURIComponent('x'.repeat(400))}`);
+  assert.equal(long.el('plan-to').value.length, 160);
 });

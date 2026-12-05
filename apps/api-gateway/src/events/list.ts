@@ -64,6 +64,11 @@ export function shownEvents(listed: ListedEvent[], live: EventListing[], off: st
     .sort((a, b) => lagos(a.date, a.time ?? '23:59') - lagos(b.date, b.time ?? '23:59'));
 }
 
+/** The one list as it is now, for the bot's menu and button; empty when it could not be read (then no Events row). */
+export async function eventsNow(now = new Date()): Promise<ShownEvent[]> {
+  return eventsPage(now).then((page) => page.all, () => []);
+}
+
 /** What GET /events answers: the worker's own two lists (the website merges them itself), and the one list. */
 export async function eventsPage(now: Date): Promise<{ live: EventListing[]; off: string[]; all: ShownEvent[] }> {
   const { live, off } = await eventListingClient.page(now);

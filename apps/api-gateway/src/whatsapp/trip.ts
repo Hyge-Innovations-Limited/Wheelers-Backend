@@ -102,6 +102,16 @@ export function ridePageUrl(deps: MetaWhatsappRouteDeps, userId: string, step?: 
 }
 
 /**
+ * The rider's link to the events page (Timi, 5 Dec 2026). It carries the ride page's own link token, so Book a ride
+ * there opens the ride page with no trip back to the chat. The list itself is public and needs none.
+ */
+export function eventsPageUrl(deps: MetaWhatsappRouteDeps, userId: string): string | null {
+  if (!deps.appBaseUrl) return null;
+  const token = createWalletPageToken(userId, 'ride', deps.jwtSecret, RIDE_PAGE_TOKEN_TTL_SECONDS);
+  return `${deps.appBaseUrl.replace(/\/+$/, '')}/widget/events/events.html#t=${encodeURIComponent(token)}`;
+}
+
+/**
  * A fare quote, with a button to name the price on the bidding page. Typing
  * the price in the chat still works — it is the fallback for a phone that will
  * not open the page — so the text says so.

@@ -28,6 +28,17 @@ delete process.env.GEMINI_API_KEY;
 // (Lagos only, on by default) is tested in test/service-area.test.js.
 process.env.SERVICE_AREA = 'off';
 
+// Events (5 Dec 2026): both menus carry an Events row while there is an event to show. In this file there is none
+// unless a test turns one on (eventsOn), so the rows asserted here do not change with the calendar.
+const { eventListingClient } = require('@wheleers/db');
+let eventsOn = false;
+const testEvent = () => ({
+  id: '00000000-0000-4000-8000-00000000e001', source: 'nairabox', sourceId: 'test-night', name: 'Test Night', kind: 'party',
+  startsAt: new Date(Date.now() + 3 * 86400e3), venue: 'The Lekki Coliseum', area: 'Lekki Phase 1', priceNgn: 5000, soldOut: false,
+  imageUrl: null, ticketUrl: 'https://www.nairabox.com/events/test-night', status: 'LIVE',
+});
+eventListingClient.page = async () => { if (!eventsOn) throw new Error('no events in this test'); return { live: [testEvent()], off: [] }; };
+
 const prisma = new PrismaClient();
 const realFetch = global.fetch;
 const realConsole = { log: console.log, info: console.info, warn: console.warn, error: console.error };
@@ -242,7 +253,7 @@ const textOf = (message) => message?.text?.body ?? message?.interactive?.body?.t
 const last = (sent) => sent.at(-1);
 
 test.beforeEach(() => { if (!process.env.LOUD) console.log = console.info = console.warn = console.error = () => {}; resetPlacesAvailability(); });
-test.afterEach(() => { Object.assign(console, realConsole); global.fetch = realFetch; });
+test.afterEach(() => { Object.assign(console, realConsole); global.fetch = realFetch; eventsOn = false; });
 // Searches this file left open would sit in the admin dispatch queue (the 50 OLDEST unmatched rides)
 // for a day and crowd another file's ride out of it. Close them.
 const startedAt = new Date();
@@ -3462,4 +3473,116 @@ test('"3 of us", "with my dog", "with luggage" typed in the chat: kept for the s
   } finally {
     delete process.env.WHATSAPP_TRIP_DETAILS_CHAT;
   }
+});
+
+
+/* ── Events (Timi, 5 Dec 2026): a row in Quick Actions, one button to the events page ── */
+
+const EVENTS_PAGE = /^https:\/\/app\.wheelersng\.com\/widget\/events\/events\.html#t=[^&]+$/;
+const linkButton = (message) => message?.interactive?.type === 'cta_url' ? message.interactive.action.parameters : null;
+
+test('EVENTS · the menu has an Events row only while there is an event, and never mid-ride', async () => {
+  process.env.SUPPORT_CONTACT = '+2348000000000';
+  const { deps, sent, who, redis, user } = await riderWithHistory();
+  const rowsNow = () => last(sent).interactive.action.sections.flatMap((s) => s.rows).map((r) => r.id);
+  await say(deps, who, 'menu');
+  assert.ok(!rowsNow().includes('qa_events'), 'no event: no row');
+
+  eventsOn = true;
+  await say(deps, who, 'menu');
+  assert.deepEqual(rowsNow(), ['qa_book', 'qa_repeat', 'qa_reverse', 'qa_history', 'qa_deposit', 'qa_withdraw', 'qa_events', 'qa_support']);
+  const row = last(sent).interactive.action.sections.flatMap((s) => s.rows).find((r) => r.id === 'qa_events');
+  assert.deepEqual([row.title, row.description], ['Events', 'Parties and conferences in Lagos']);
+
+  await bidState.setActiveRide(redis, user.id, require('node:crypto').randomUUID());
+  await say(deps, who, 'menu');
+  assert.deepEqual(rowsNow(), ['qa_current', 'qa_deposit'], 'mid-ride the menu is the trip and money for it');
+});
+
+test('EVENTS · tapping the row, or typing events or parties, sends ONE message: a line and See events, which opens the events page', async () => {
+  const { deps, sent, who } = await riderWithHistory();
+  eventsOn = true;
+  for (const act of [() => tap(deps, who, 'qa_events', 'Events'), () => say(deps, who, 'events'), () => say(deps, who, 'Parties!')]) {
+    const before = sent.length;
+    await act();
+    assert.equal(sent.length, before + 1, 'one message');
+    const button = linkButton(last(sent));
+    assert.equal(button.display_text, 'See events');
+    assert.match(button.url, EVENTS_PAGE);
+    assert.match(textOf(last(sent)), /^(Lagos this [A-Z][a-z]+|Events in Lagos)$/, 'a line, never a list of events');
+  }
+  // The link's token is the ride page's own, so Book a ride on the page needs no trip back to the chat.
+  const token = decodeURIComponent(/#t=([^&]+)$/.exec(linkButton(last(sent)).url)[1]);
+  const { verifyWalletPageToken } = require('../apps/api-gateway/dist/auth/local.js');
+  assert.equal(verifyWalletPageToken(token, deps.jwtSecret).scope, 'ride');
+});
+
+test('EVENTS · with nothing on, an old row or the word says so in one line; a longer sentence is not the word', async () => {
+  const { deps, sent, who } = await riderWithHistory();
+  await tap(deps, who, 'qa_events', 'Events');
+  assert.equal(textOf(last(sent)), 'No events right now.');
+  await say(deps, who, 'events');
+  assert.equal(textOf(last(sent)), 'No events right now.');
+  eventsOn = true;
+  const before = sent.length;
+  await say(deps, who, 'I am going to an events centre in Ikeja');
+  assert.ok(!sent.slice(before).some((m) => linkButton(m)?.display_text === 'See events'), 'only the bare word opens it');
+});
+
+test('EVENTS · mid-ride the word is left to the ride, and an old row says a ride is on', async () => {
+  const { deps, sent, who, redis, user } = await riderWithHistory();
+  eventsOn = true;
+  await bidState.setActiveRide(redis, user.id, require('node:crypto').randomUUID());
+  const before = sent.length;
+  await tap(deps, who, 'qa_events', 'Events');
+  await say(deps, who, 'events');
+  assert.ok(!sent.slice(before).some((m) => linkButton(m)?.display_text === 'See events'));
+});
+
+test('EVENTS · the form has the row; choosing it closes the form and the chat gets the See events button, once', async () => {
+  const at = await riderWithHistory();
+  const form = menuForm(at, { onPage: true });
+  const without = await form('INIT');
+  assert.ok(!without.data.choices.some((c) => c.id === 'events'), 'no event: no row');
+
+  eventsOn = true;
+  const menu = await form('INIT');
+  const row = menu.data.choices.find((c) => c.id === 'events');
+  assert.deepEqual([row.title, row.description], ['Events', 'Parties and conferences in Lagos']);
+  const before = at.sent.length;
+  const done = await form('data_exchange', { action: 'menu_choice', choice: 'events' }, 'MENU');
+  assert.equal(done.screen, 'NOTE');
+  assert.match(JSON.stringify(done.data), /Tap See events in the chat\./);
+  // A double tap (or Meta sending the request again): still one button.
+  await form('data_exchange', { action: 'menu_choice', choice: 'events' }, 'MENU');
+  const added = at.sent.slice(before);
+  assert.equal(added.length, 1, 'one chat message');
+  assert.equal(linkButton(added[0]).display_text, 'See events');
+  assert.match(linkButton(added[0]).url, EVENTS_PAGE);
+});
+
+test('EVENTS · the form without the page hooks has no row, and a choice with nothing on answers on the menu', async () => {
+  const at = await riderWithHistory();
+  eventsOn = true;
+  const bare = await menuForm(at)('INIT');
+  assert.ok(!bare.data.choices.some((c) => c.id === 'events'), 'the chat could not send its button: no row');
+  eventsOn = false;
+  const answered = await menuForm(at, { onPage: true })('data_exchange', { action: 'menu_choice', choice: 'events' }, 'MENU');
+  assert.equal(answered.screen, 'MENU');
+  assert.equal(answered.data.error, 'No events right now.');
+});
+
+test('EVENTS · chosen in a form over a day old: the form completes, and the button goes out on that answer, to the events page', async () => {
+  const at = await riderWithHistory();
+  eventsOn = true;
+  const hooks = createQuickActionsChatHooks(at.deps);
+  // Their last message is over 24 hours old: WhatsApp would drop a message from us.
+  await bidState.markWhatsappInbound(at.redis, at.user.id, Date.now() - 25 * 3600e3);
+  const before = at.sent.length;
+  assert.equal(await hooks.onOpenPage(at.user.id, { body: 'Lagos this December', button: 'See events', page: 'events' }), 'after_reply');
+  assert.equal(at.sent.length, before, 'nothing sent yet');
+  const { sendPageAfterReply } = require('../apps/api-gateway/dist/whatsapp/menu.js');
+  await sendPageAfterReply(at.deps, at.user.id, at.who.phone);
+  assert.equal(linkButton(last(at.sent)).display_text, 'See events');
+  assert.match(linkButton(last(at.sent)).url, EVENTS_PAGE);
 });

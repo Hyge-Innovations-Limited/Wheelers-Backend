@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { groupRideClient, walletClient, walletSecurityClient, withdrawalClient, rideClient } from '@wheleers/db';
 import { RideRequestedEvent, RideCancelledEvent, FeedbackLoggedEvent } from '@wheleers/kafka-schemas';
-import { QUICK_ACTION_IDS, isQuickActionId, asksForMenu } from './quick-actions';
+import { QUICK_ACTION_IDS, isQuickActionId, asksForMenu, asksForEvents } from './quick-actions';
 import { onboardWhatsappUser } from '../onboarding/user-onboarding';
 import { appendWhatsappConversation, getWhatsappConversation } from '../LLM/conversation-store';
 import { WhatsappBotService } from '../LLM/whatsapp-bot.service';
@@ -46,7 +46,7 @@ import { CANCELLATION_REASON_PROMPT, MetaMessageInfo, NONE_OF_THESE, extractMeta
 import { askIfFarPlaceIsMeant, bookingIntentGroq, sendPlaceChoices, takePickedPlace } from '../whatsapp/places';
 import { BOOKING_START_PROMPT, ROUTE_PLAN_FAILED_REPLY, TIMED_OUT_REPLY, buildGroupSuggestionLine, forgetBookingInProgress, handleTripTap, planRouteSafe, replanPendingRoute, ridePageUrl, samePlacePair, sendQuoteWithPriceButton, startBookingOver } from '../whatsapp/trip';
 import { CHAT_REPLY_ID, SOS_CANCEL_REPLY_ID, SOS_REPLY_ID, TRACK_REPLY_ID, handleRideCardTap } from '../whatsapp/ride-card';
-import { sendPageAfterReply, handleQuickAction, sendQuickActions } from '../whatsapp/menu';
+import { sendPageAfterReply, handleQuickAction, sendEventsButton, sendQuickActions } from '../whatsapp/menu';
 import { sendWalletPageButton } from '../whatsapp/wallet';
 import { requirePrivacyConsent } from '../whatsapp/consent';
 import { cancelGroupRide, convertGroupToNormalRide, handleGroupSelfie, handleGroupStageText, sendGroupStatus, startGroupRideFlow } from '../whatsapp/group';
@@ -98,6 +98,7 @@ const MENU_TITLE_TO_ID: Record<string, string> = {
   'Book a ride': QUICK_ACTION_IDS.book, 'Repeat last ride': QUICK_ACTION_IDS.repeat, 'Reverse last ride': QUICK_ACTION_IDS.reverse,
   'Ride history': QUICK_ACTION_IDS.history, 'Your current trip': QUICK_ACTION_IDS.currentTrip,
   'Add money': QUICK_ACTION_IDS.addMoney, 'Withdraw': QUICK_ACTION_IDS.withdraw, 'Contact support': QUICK_ACTION_IDS.support,
+  'Events': QUICK_ACTION_IDS.events,
 };
 
 const RIDE_CARD_REPLIES: ReadonlySet<string> = new Set([TRACK_REPLY_ID, CHAT_REPLY_ID, SOS_REPLY_ID, SOS_CANCEL_REPLY_ID]);
@@ -274,6 +275,13 @@ export async function handleIncomingMetaMessage(
     // in place of Book; a picker that is waiting for a number is not it.
     if (!isLocation && asksForMenu(incomingMessage) && !(await getPendingGeoChoices(deps.redisClient, user.id))) {
       await sendQuickActions(deps, user, phone, activeRideId, incomingMessage);
+      return;
+    }
+
+    // "events" or "parties" with nothing going on: the events page's button. Mid-search or mid-trip the word is
+    // left to what is going on, and a picker waiting for a number is not it.
+    if (!isLocation && !activeRideId && asksForEvents(incomingMessage) && !(await getPendingGeoChoices(deps.redisClient, user.id))) {
+      await sendEventsButton(deps, user, phone, incomingMessage);
       return;
     }
 

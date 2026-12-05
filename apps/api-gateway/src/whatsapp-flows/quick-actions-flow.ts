@@ -2,7 +2,8 @@ import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { referralClient, rideClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import QRCode from 'qrcode';
 import { referralLinkText, referralShareLink, referralShareUrl } from '../whatsapp/referral';
-import { recentTrips, reversed, shortPlace, type PastTrip } from '../http/quick-actions';
+import { EVENTS_BUTTON, NO_EVENTS_REPLY, eventsLine, recentTrips, reversed, shortPlace, type PastTrip } from '../http/quick-actions';
+import { eventsNow } from '../events/list';
 import { logActivity } from '../analytics/log-activity';
 import type { RedisClient } from '../redis/client';
 import type { GatewayPublisher } from '../websocket/publisher';
@@ -86,7 +87,7 @@ export interface QuickActionsFlowDeps {
   /** Book a ride on the ride page (the app's screens): the chat gets its one button. False when the page is not available. */
   onBookOnPage?: (userId: string) => Promise<boolean>;
   /** Booking is on the ride page (Timi, 30 Nov 2026): the chat gets one button that opens it. False: no page, or it did not go. */
-  onOpenPage?: (userId: string, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination' }) => Promise<boolean | 'after_reply'>;
+  onOpenPage?: (userId: string, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination'; page?: 'events' }) => Promise<boolean | 'after_reply'>;
   /** The request's own token (a form completed to open the rider's 24 h window names it). */
   flowToken?: string;
   /** Their own referral code saved here: the chat gets it as a message to forward. */
@@ -103,7 +104,7 @@ export const MENU_IDS = {
   resume: 'resume', searchAgain: 'search_again', book: 'book', repeat: 'repeat', reverse: 'reverse', history: 'history',
   current: 'current', deposit: 'deposit', withdraw: 'withdraw', support: 'support',
   changePickup: 'change_pickup', changeDestination: 'change_destination', startAgain: 'start_again', cancelBooking: 'cancel_booking',
-  bookFromPin: 'book_from_pin', referral: 'referral', myCode: 'my_code',
+  bookFromPin: 'book_from_pin', referral: 'referral', myCode: 'my_code', events: 'events',
 } as const;
 
 /** What NEXT (the list after a cancelled search) may offer: only rows whose screens it can reach. */
@@ -206,7 +207,7 @@ const PAGE_HEADLINE = 'Swipe down to continue';
 const PAGE_CTA = { trip: 'Name your price', ride: 'See your ride', search: 'See driver offers', again: 'Search again', plan: 'Book a ride', edit: 'Change trip' } as const;
 
 /** The chat's button to the ride page, and the form's last word; null when it did not go. */
-async function openPage(userId: string, deps: QuickActionsFlowDeps, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination' }): Promise<FlowScreen | null> {
+async function openPage(userId: string, deps: QuickActionsFlowDeps, message: { body: string; button: string; step?: 'plan' | 'edit' | 'pickup' | 'destination'; page?: 'events' }): Promise<FlowScreen | null> {
   const sent = await deps.onOpenPage?.(userId, message).catch(() => false);
   if (sent === 'after_reply') return closeToReply(deps.flowToken ?? '');
   return sent ? doneScreen(PAGE_HEADLINE, `Tap ${message.button} in the chat.`, false) : null;
@@ -382,6 +383,10 @@ export async function menuScreen(userId: string, deps: QuickActionsFlowDeps, err
         { id: MENU_IDS.history, title: 'Ride history', description: 'Book a past trip again' },
       );
     }
+    // Events (Timi, 5 Dec 2026): only while there is one to show, and only where the chat can send its button.
+    if (deps.onOpenPage && (await eventsNow()).length > 0) {
+      choices.push({ id: MENU_IDS.events, title: 'Events', description: 'Parties and conferences in Lagos' });
+    }
     // Shown until a code is on the account: one per person.
     if (!(await referralClient.hasAppliedCode(userId).catch(() => true))) {
       choices.push({ id: MENU_IDS.referral, title: 'Enter referral code', description: 'Got a code from a driver or a friend? Add it here' });
@@ -506,6 +511,14 @@ async function menuChoice(choice: string, userId: string, deps: QuickActionsFlow
     const opened = await openPage(userId, deps, { body: 'Where are you going?', button: PAGE_CTA.plan });
     if (opened) return opened;
     return startBooking(deps, userId);
+  }
+  if (choice === MENU_IDS.events) {
+    // One button in the chat opens the events page; nothing of a booking is touched.
+    const now = new Date();
+    const events = await eventsNow(now);
+    if (events.length === 0) return menuScreen(userId, deps, NO_EVENTS_REPLY);
+    const opened = await openPage(userId, deps, { body: eventsLine(events[0]?.date, now), button: EVENTS_BUTTON, page: 'events' });
+    return opened ?? menuScreen(userId, deps, "This didn't open. Try again.");
   }
   if (choice === MENU_IDS.repeat || choice === MENU_IDS.reverse) {
     const [last] = await recentTrips(userId, 1);

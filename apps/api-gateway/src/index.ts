@@ -95,6 +95,7 @@ import { handleDriverPhoneRoute } from "./http/driver-phone.route";
 import { handleSupportChatRoute } from "./http/support-chat.route";
 import { startPaperReminderJob } from "./drivers/paper-notify";
 import { ridePageCsp } from "./http/ride-page-csp";
+import { eventsPageCsp } from "./events/page-csp";
 import { createDriverPhotoResolver, setDriverPhotoResolver } from "./drivers/driver-photo";
 import {
   handleAdminListDriversRoute,
@@ -362,6 +363,9 @@ const WIDGET_CSP =
   // system font stack, so Google Fonts is no longer allowed either.
   `default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: ${MAP_TILE_ORIGIN}; connect-src 'self' ${WIDGET_SOCKET_ORIGIN}; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
 
+// The events page shows each organiser's poster from the organiser's own address: there, an image may be any https one.
+const EVENTS_PAGE_CSP = eventsPageCsp(WIDGET_CSP);
+
 // The ride page draws its maps with Google Maps (as the app does): Google's own
 // list of hosts for its script, tiles and data. Its <style> tags need inline styles.
 
@@ -401,7 +405,7 @@ async function serveWidgetFile(pathname: string, res: ServerResponse): Promise<v
       // The ride page's map is Google's, and its key is locked to our address:
       // that page sends its origin (the link token is in the #fragment, never sent).
       "Referrer-Policy": relative.startsWith("ride/") ? "origin" : "no-referrer",
-      "Content-Security-Policy": relative.startsWith("ride/") ? ridePageCsp(process.env.R2_ACCOUNT_ID) : WIDGET_CSP,
+      "Content-Security-Policy": relative.startsWith("ride/") ? ridePageCsp(process.env.R2_ACCOUNT_ID) : relative.startsWith("events/") ? EVENTS_PAGE_CSP : WIDGET_CSP,
     });
     res.end(data);
   } catch {

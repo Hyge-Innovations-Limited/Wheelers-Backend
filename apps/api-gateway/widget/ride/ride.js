@@ -109,6 +109,9 @@
   // Where the chat's button asked the page to open (read before the address is wiped), once: the trip's edit boxes, or
   // Plan your trip. Anything else the state says instead (a search, a ride) wins.
   var goStep = (/(?:^#|&)go=(plan|edit|pickup|destination)(?:&|$)/.exec(window.location.hash) || [])[1] || null;
+  // With go=plan, where they are going, in words (the events page's Book a ride): typed into the To box for them, once.
+  var goTo = null;
+  try { goTo = decodeURIComponent((/(?:^#|&)to=([^&]*)/.exec(window.location.hash) || [])[1] || '').replace(/\s+/g, ' ').trim().slice(0, 160) || null; } catch (e) { goTo = null; }
 
   if (!W.takeToken('wheelers.ride.page.token')) { W.fatal('This link is not valid.'); return; }
 
@@ -4981,12 +4984,24 @@
   function takeGoStep() {
     if (!goStep || !state) return;
     var step = goStep;
+    var to = step === 'plan' ? goTo : null;
     goStep = null;
+    goTo = null;
     if (step === 'plan') {
-      if (state.phase === 'idle' && !topScreen()) openPlan({});
+      if (state.phase === 'idle' && !topScreen()) { openPlan(to ? { field: 'destination' } : {}); typeTo(to); }
+      // A trip already waiting for its price: its own boxes, with the new place being typed over its destination.
+      else if (to && state.phase === 'price' && !topScreen()) { editTrip('destination'); typeTo(to); }
     } else if (state.phase === 'price') {
       editTrip(step === 'edit' ? null : step);
     }
+  }
+
+  /** Words put in the To box as if typed: the places for them are listed, and one is picked as always. */
+  function typeTo(words) {
+    if (!words || topScreen() !== 'plan') return;
+    var box = W.$('plan-to');
+    box.value = words;
+    onPlanTyping.call(box);
   }
 
   /* the NIN popup (Timi, 18 Nov 2026): when the server says it is due, once per visit, on Home or the price step,
