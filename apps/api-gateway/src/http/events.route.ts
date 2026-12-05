@@ -2,14 +2,16 @@ import { timingSafeEqual } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { EventListing } from '@prisma/client';
 import { eventListingClient } from '@wheleers/db';
+import { eventsPage } from '../events/list';
 import { eventPrice } from '../events/worker';
 import { readJsonBody, sendJson } from './utils';
 
 /**
  * Events for the website's /event page (events/worker.ts keeps them):
- *   GET  /events           { events, off }   no sign-in. `events` are those a person said yes to and that are not
- *                                            over; `off` are ticket links refused, taken down or cancelled, so the
- *                                            website drops one it lists by hand.
+ *   GET  /events           { events, off, all }   no sign-in. `events` are those a person said yes to and that are
+ *                                            not over; `off` are ticket links refused, taken down or cancelled, so
+ *                                            the website drops one it lists by hand. `all` is the one list a rider
+ *                                            is shown (events/list.ts): the rider app reads only this.
  *   POST /events/decide    { id, yes, by }   the team's Add / Leave out tap, sent by the Telegram bot on this
  *                                            server (scripts/watchdog.mjs) with x-admin-key. The first answer counts.
  */
@@ -39,9 +41,9 @@ export async function handleEventsRoute(req: IncomingMessage, res: ServerRespons
   try {
     if (path === '/events') {
       if (req.method !== 'GET' && req.method !== 'HEAD') { sendJson(res, 405, { error: 'Method not allowed' }); return true; }
-      const { live, off } = await eventListingClient.page(new Date());
+      const { live, off, all } = await eventsPage(new Date());
       res.setHeader('cache-control', 'public, max-age=300');
-      sendJson(res, 200, { events: live.map(eventCard), off });
+      sendJson(res, 200, { events: live.map(eventCard), off, all });
       return true;
     }
     if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }); return true; }

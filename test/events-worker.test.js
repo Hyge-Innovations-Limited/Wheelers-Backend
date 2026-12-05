@@ -11,6 +11,8 @@ const { prisma, eventListingClient } = require('@wheleers/db');
 const S = require('../apps/api-gateway/dist/events/sources.js');
 const W = require('../apps/api-gateway/dist/events/worker.js');
 const { handleEventsRoute } = require('../apps/api-gateway/dist/http/events.route.js');
+const { shownEvents } = require('../apps/api-gateway/dist/events/list.js');
+const { LISTED_EVENTS } = require('../apps/api-gateway/dist/events/listed.js');
 const sites = require('./fixtures/event-sites.json');
 
 const RUN = `t${randomUUID().slice(0, 8)}`;
@@ -316,6 +318,61 @@ test('the question: the facts, safe to show, two buttons that fit', async () => 
   const buttons = m.extra.reply_markup.inline_keyboard[0];
   assert.deepEqual(buttons.map((b) => b.callback_data.slice(0, 5)), ['ev:y:', 'ev:n:']);
   for (const b of buttons) assert.ok(Buffer.byteLength(b.callback_data) <= 64);
+});
+
+/* ── the one list a rider is shown ──────────────────────────────────────── */
+
+test('the one list: the hand-checked events, kept true by the worker, the soonest first', async () => {
+  const NOW = new Date('2026-12-05T11:00:00Z');
+  const row = (ticketUrl, over = {}) => ({ source: 'nairabox', sourceId: 'x', kind: 'party', name: 'THE SITE NAME', startsAt: new Date('2026-12-19T16:00:00Z'), venue: 'THE SITE VENUE', area: 'Lagos', priceNgn: 35000, soldOut: false, imageUrl: 'https://x.test/p.webp', ticketUrl, status: 'LIVE', ...over });
+  const get = (list, id) => list.find((e) => e.id === id);
+  const BNXN = 'https://www.nairabox.com/events/the-captain-bnxn';
+
+  // Nothing from the worker: the 23 as written, in order, none sold out.
+  const plain = shownEvents(LISTED_EVENTS, [], [], NOW);
+  assert.equal(plain.length, 23);
+  assert.deepEqual([plain[0].id, plain[22].id], ['trade-shift', 'big-performer']);
+  assert.deepEqual(plain.filter((e) => e.date === '2026-12-21').map((e) => e.id), ['plug-the-ox', 'rhythm-unplugged', 'detty-lauryn-hill']);
+  assert.equal(plain.every((e) => e.soldOut === false), true);
+  assert.equal(new Set(plain.map((e) => e.id)).size, 23);
+  for (const e of plain) { assert.match(e.ticketUrl, /^https:\/\//); assert.match(e.image, /^https:\/\//); assert.match(e.date, /^2026-12-\d\d$/); assert.ok(e.name && e.venue && e.area); }
+
+  // Followed and unchanged: our words and poster, exactly as written.
+  assert.deepEqual(get(shownEvents(LISTED_EVENTS, [row(BNXN)], [], NOW), 'captain-bnxn'), { ...get(plain, 'captain-bnxn') });
+  // The site moved it, changed the price, sold out: the card follows; the name, act and place stay ours.
+  const moved = get(shownEvents(LISTED_EVENTS, [row(BNXN, { startsAt: new Date('2026-12-20T17:30:00Z'), priceNgn: 40000, soldOut: true })], [], NOW), 'captain-bnxn');
+  assert.deepEqual([moved.date, moved.time, moved.price, moved.soldOut, moved.name, moved.act, moved.venue], ['2026-12-20', '18:30', 'From ₦40,000', true, 'The Captain BNXN', 'BNXN', 'The Lekki Coliseum']);
+  // "Free before 5:30 PM" stays while the site says free; a price where we wrote none is filled in; no price from the site keeps ours.
+  const HOME = 'https://www.nairabox.com/events/lagos-homecoming';
+  assert.equal(get(shownEvents(LISTED_EVENTS, [row(HOME, { startsAt: new Date('2026-12-23T15:00:00Z'), priceNgn: 0 })], [], NOW), 'lagos-homecoming').price, 'Free before 5:30 PM');
+  assert.equal(get(shownEvents(LISTED_EVENTS, [row(HOME, { startsAt: new Date('2026-12-23T15:00:00Z'), priceNgn: 5000 })], [], NOW), 'lagos-homecoming').price, 'From ₦5,000');
+  const RAVE = 'https://tivavo.com/events/party-like-lagos-with-dj-muziaskill';
+  assert.equal(get(plain, 'voltage-rave').price, undefined);
+  assert.equal(get(shownEvents(LISTED_EVENTS, [row(RAVE, { startsAt: new Date('2026-12-19T18:00:00Z'), priceNgn: 2000 })], [], NOW), 'voltage-rave').price, 'From ₦2,000');
+  assert.equal(get(shownEvents(LISTED_EVENTS, [row(BNXN, { priceNgn: null })], [], NOW), 'captain-bnxn').price, 'From ₦35,000');
+  // Taken down, cancelled or refused: it leaves.
+  const off = shownEvents(LISTED_EVENTS, [], ['https://www.nairabox.com/events/blownboy'], NOW);
+  assert.deepEqual([off.length, get(off, 'blownboy')], [22, undefined]);
+  // One the team said yes to joins in its place by time, with what the site gives.
+  const kizz = row('https://www.nairabox.com/events/kizz-daniel-live', { sourceId: 'kizz-daniel-live', name: 'KIZZ DANIEL LIVE', startsAt: new Date('2026-12-29T21:00:00Z'), venue: 'Eko Hotel And Suites', priceNgn: 50000 });
+  const joined = shownEvents(LISTED_EVENTS, [kizz], [], NOW);
+  assert.deepEqual(joined.slice(-2).map((e) => e.id), ['nairabox-kizz-daniel-live', 'big-performer']);
+  assert.deepEqual(get(joined, 'nairabox-kizz-daniel-live'), { id: 'nairabox-kizz-daniel-live', kind: 'party', name: 'KIZZ DANIEL LIVE', date: '2026-12-29', time: '22:00', venue: 'Eko Hotel And Suites', area: 'Lagos', soldOut: false, ticketUrl: 'https://www.nairabox.com/events/kizz-daniel-live', price: 'From ₦50,000', image: 'https://x.test/p.webp' });
+  // A party stays through its night and leaves at 6 the next morning in Lagos; after the last one, nothing.
+  const ids = (at) => shownEvents(LISTED_EVENTS, [], [], new Date(at)).map((e) => e.id);
+  assert.equal(ids('2026-12-12T04:59:00Z').includes('lagos-feat-paris'), true);
+  assert.equal(ids('2026-12-12T05:00:00Z').includes('lagos-feat-paris'), false);
+  assert.deepEqual(ids('2026-12-31T05:00:00Z'), []);
+
+  // The route hands the same list over, beside what the website already reads.
+  const s = site('all', { events: [event('far', 20, { priceNgn: 0 })] });
+  await run([s], teller());
+  await eventListingClient.decide((await rowOf(s, 'far')).id, true, 'Timi', new Date());
+  const body = (await call('GET', '/events')).body;
+  assert.deepEqual(Object.keys(body).sort(), ['all', 'events', 'off']);
+  const far = body.all.find((e) => e.id === `${s.name}-far`);
+  assert.deepEqual([far.kind, far.price, far.soldOut, far.venue, far.time], ['party', 'Free', false, 'The Hall', '17:00']);
+  assert.deepEqual(body.all.map((e) => `${e.date} ${e.time ?? '23:59'}`), [...body.all.map((e) => `${e.date} ${e.time ?? '23:59'}`)].sort());
 });
 
 /* ── when it runs ───────────────────────────────────────────────────────── */
