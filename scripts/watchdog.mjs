@@ -23,6 +23,8 @@
  *   /mute [MIN]     hold alerts back (an hour by default); /unmute
  *   /people         who gets the alerts; /leave stops them in this chat
  *
+ * And it takes the taps on Add / Leave out under a new event the events worker found (event-buttons.mjs).
+ *
  * Needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (npm run alerts).
  */
 import { execFile } from 'node:child_process';
@@ -30,6 +32,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+
+import { eventButton, isEventButton } from './event-buttons.mjs';
 
 const require = createRequire(import.meta.url);
 const config = require('../packages/config/dist/index.js');
@@ -301,6 +305,19 @@ async function answer(message) {
   } else await say(chat, MENU);
 }
 
+/** The team's yes or no to a new event, handed to the gateway on this server. null: it knows no such event. */
+async function decideEvent(id, yes, by) {
+  const res = await fetch(`http://127.0.0.1:${PORT}/events/decide`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-key': process.env.ADMIN_API_KEY ?? '' },
+    body: JSON.stringify({ id, yes, by }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 async function listen() {
   if (!TOKEN) return;
   const api = (method, body) => fetch(`https://api.telegram.org/bot${TOKEN}/${method}`, {
@@ -322,10 +339,15 @@ async function listen() {
   let offset = 0;
   for (;;) {
     try {
-      const res = await api('getUpdates', { offset, timeout: 50, allowed_updates: ['message'] });
+      const res = await api('getUpdates', { offset, timeout: 50, allowed_updates: ['message', 'callback_query'] });
       for (const update of res.result ?? []) {
         offset = update.update_id + 1;
         if (update.message) await answer(update.message).catch((error) => console.warn('[watchdog] command failed', error instanceof Error ? error.message : error));
+        // A tap on Add / Leave out under a new event (event-buttons.mjs).
+        if (update.callback_query && isEventButton(update.callback_query)) {
+          await eventButton(update.callback_query, { isMember: (chat) => config.alertChats().includes(chat), decide: decideEvent, api })
+            .catch((error) => console.warn('[watchdog] event button failed', error instanceof Error ? error.message : error));
+        }
       }
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 5000));

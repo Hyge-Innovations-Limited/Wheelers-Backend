@@ -1,0 +1,317 @@
+{
+ "nairaboxList": {
+  "success": true,
+  "data": {
+   "items": [
+    {
+     "id": "706a29d3-787e-4143-860e-68fa1a708a5b",
+     "name": "Wave beach Family Park",
+     "slug": "wave-beach-family-park",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "Wave Beach Lagos, Wave Beach Lagos, Wave Beach Lagos, Oba Elegushi Beach, Lekki Phase I, Lagos 106104, Lagos, Nigeria",
+      "locationName": "Wave Beach Lagos",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.422898,
+      "longitude": 3.4852256,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/ca86f481-a2f3-475a-8936-dc7b4ba7f0d0.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/57822c08-0662-421b-a65e-2fc045cd5484.webp",
+     "thumbnailFocalPoint": "56.09756097560976% 4.342557848655409%",
+     "bannerFocalPoint": "55.12820512820513% 11.794871794871794%",
+     "date": "2026-12-05T12:00:00Z",
+     "sessionCount": 27,
+     "fromPrice": {
+      "amount": 30000,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "c693a08d-b909-4632-a12d-1981a0f5c4a9",
+     "name": "Lagos feat. Paris Festival",
+     "slug": "lagos-featparis-festival",
+     "description": "",
+     "isFeatured": true,
+     "status": "published",
+     "venue": {
+      "venueAddress": "By J.K. Randle Rd, Onikan Round About, Lagos Island, Onikan 102273, Lagos, Nigeria",
+      "locationName": "J. Randle Centre for Yorùbá Culture & History",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.4433869,
+      "longitude": 3.4027978,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/d8258c2b-50e9-4cf9-a206-eea6a7598370.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/22e213d0-02ec-435f-b61c-bae3aa4fd271.webp",
+     "thumbnailFocalPoint": "50% 50%",
+     "bannerFocalPoint": "50% 50%",
+     "date": "2026-12-11T18:00:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 39500,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "6344ccb6-626f-492f-955b-5364154d1658",
+     "name": "Lagos feat. Paris Festival",
+     "slug": "lagos-feat-paris-festival",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "J. Randle Centre for Yorùbá Culture & History, By J.K. Randle Rd, Onikan Round About, Lagos Island, Onikan 102273, Lagos, Nigeria",
+      "locationName": "J. Randle Centre for Yorùbá Culture & History",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.4433869,
+      "longitude": 3.4027978,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/a05f387c-b127-4f49-91d0-470500b3ebd8.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/62bf2f32-2094-42ef-9310-c2b7e02ad074.webp",
+     "thumbnailFocalPoint": "50% 50%",
+     "bannerFocalPoint": "69.44444444444444% 55.38461538461539%",
+     "date": "2026-12-11T18:00:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 39500,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "a96ae4be-6030-4135-972d-b881489188ee",
+     "name": "Final spark",
+     "slug": "final-spark",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "Ogun state",
+      "country": "Nigeria",
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/de70e0cd-1394-41a1-88b4-ed776ddb3d92.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/1146996c-7129-4235-808e-fe6d6e7e9d61.webp",
+     "thumbnailFocalPoint": "50% 50%",
+     "bannerFocalPoint": "50% 50%",
+     "date": "2026-12-12T15:30:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 2000,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "286a97ec-a4d4-47be-abd3-eea140dad784",
+     "name": "Final Christmas Salsa Party of the Year",
+     "slug": "final-christmas-salsa-party-of-the-year",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "El Centro Cultural Azúcar, El Centro Cultural Azúcar, El Centro Cultural Azúcar, Ogidi St, Achara, Enugu 400102, Enugu, Nigeria",
+      "locationName": "El Centro Cultural Azúcar",
+      "city": "Enugu",
+      "state": "Enugu",
+      "country": "Nigeria",
+      "latitude": 6.4407299,
+      "longitude": 7.497623,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/be815b67-40e4-450f-8f28-7f334f5bf285.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/90347122-0152-4ab3-a4ad-c1a223abe7ca.webp",
+     "thumbnailFocalPoint": "50% 50%",
+     "bannerFocalPoint": "50% 50%",
+     "date": "2026-12-18T21:30:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 0,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "4f470fc2-15c0-46ce-8822-1041b18ae33f",
+     "name": "The Captain BNXN",
+     "slug": "the-captain-bnxn",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "Plot 14, Providence Street Off Admiralty Way, Lekki Phase 1 Lekki, Lekki Phase I, Lagos 106104, Lagos, Nigeria",
+      "locationName": "THE LEKKI COLISEUM (TLC)",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.4315677,
+      "longitude": 3.4643046,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/c93b122e-3c9b-40f5-aed3-234c41ac6ee0.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/3350edeb-f984-4098-9d9e-9ae60ea99503.webp",
+     "thumbnailFocalPoint": "49.93741986987595% 26.26199161305147%",
+     "bannerFocalPoint": "48.148150321764824% 78.71795654296875%",
+     "date": "2026-12-19T16:00:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 35000,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "c009faf3-6479-4c60-8037-c134877ffe50",
+     "name": "LAGOS HOMECOMING💫",
+     "slug": "lagos-homecoming",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, KYMA BEACH LAGOS, Elegushi Beach, Ikate, Lagos 234100, Lagos, Nigeria",
+      "locationName": "KYMA BEACH LAGOS",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.4227028,
+      "longitude": 3.4843411,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/07ed64de-395e-4145-988e-34f87ffe7416.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/86716a21-9745-44f6-b039-0365d7fc99d6.webp",
+     "thumbnailFocalPoint": "50% 50%",
+     "bannerFocalPoint": "50% 50%",
+     "date": "2026-12-23T15:00:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 0,
+      "currencyCode": "NGN"
+     }
+    },
+    {
+     "id": "9c18d146-88ee-489c-b43e-378f9a78326f",
+     "name": "KIZZ DANIEL LIVE",
+     "slug": "kizz-daniel-live",
+     "description": "",
+     "isFeatured": false,
+     "status": "published",
+     "venue": {
+      "venueAddress": "Eko Hotel And Suites, Eko Hotel And Suites, Eko Hotel And Suites, Eko Hotel And Suites, 1415 Adetokunbo Ademola Street, Victoria Island, Lagos 106104, Lagos, Nigeria",
+      "locationName": "Eko Hotel And Suites",
+      "city": "Lagos",
+      "state": "Lagos",
+      "country": "Nigeria",
+      "latitude": 6.4266006,
+      "longitude": 3.4301193,
+      "reservedSeatingEnabled": false
+     },
+     "virtual": {},
+     "bannerImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/0bbf4a4b-2af1-44a8-9231-208884145627.webp",
+     "thumbnailImageUrl": "https://onburdstorageaccount.blob.core.windows.net/nairabox/events/4ecb35b9-a245-469b-adef-c008a3a44983.webp",
+     "thumbnailFocalPoint": "45.03307481751825% 26.74498175182482%",
+     "bannerFocalPoint": "41.86448317307692% 80.53285256410257%",
+     "date": "2026-12-29T21:00:00Z",
+     "sessionCount": 1,
+     "fromPrice": {
+      "amount": 50000,
+      "currencyCode": "NGN"
+     }
+    }
+   ],
+   "total": 8,
+   "page": 1,
+   "pageSize": 100,
+   "totalPages": 1
+  }
+ },
+ "nairaboxEvent": {
+  "success": true,
+  "data": {
+   "slug": "the-captain-bnxn",
+   "status": "published",
+   "categories": [
+    {
+     "name": "Music & Performances",
+     "slug": "music-and-performances"
+    }
+   ]
+  }
+ },
+ "tivavoEvent": {
+  "@context": "https://schema.org",
+  "@type": "Event",
+  "name": "PARTY LIKE LAGOS WITH DJ MUZIASKILL: Voltage Rave Experience 1.0",
+  "startDate": "2026-12-19T18:00:00Z",
+  "endDate": "2026-12-20T04:00:00Z",
+  "eventStatus": "https://schema.org/EventScheduled",
+  "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode",
+  "image": "https://res.cloudinary.com/rx29o48g/image/upload/v1795453172/tivavo/events/posters/ece686db-a182-4244-bfbf-438b6385cc4d.jpg",
+  "url": "https://tivavo.com/events/party-like-lagos-with-dj-muziaskill",
+  "location": {
+   "@type": "Place",
+   "address": {
+    "@type": "PostalAddress",
+    "streetAddress": "Km 22 Lagos - Badagry Expressway, 102101",
+    "addressLocality": "Lagos",
+    "addressRegion": "Lagos",
+    "addressCountry": "Nigeria"
+   },
+   "name": "Km 22 Lagos - Badagry Expy By Beno Hotel",
+   "geo": {
+    "@type": "GeoCoordinates",
+    "latitude": 6.48844,
+    "longitude": 3.1632239
+   }
+  },
+  "offers": [
+   {
+    "@type": "Offer",
+    "name": "Regular Girls",
+    "price": "2000.00",
+    "priceCurrency": "NGN",
+    "availability": "https://schema.org/InStock"
+   },
+   {
+    "@type": "Offer",
+    "name": "Regular Guys",
+    "price": "5000.00",
+    "priceCurrency": "NGN",
+    "availability": "https://schema.org/InStock"
+   },
+   {
+    "@type": "Offer",
+    "name": "VIP",
+    "price": "50000.00",
+    "priceCurrency": "NGN",
+    "availability": "https://schema.org/InStock"
+   },
+   {
+    "@type": "Offer",
+    "name": "VVIP",
+    "price": "100000.00",
+    "priceCurrency": "NGN",
+    "availability": "https://schema.org/InStock"
+   },
+   {
+    "@type": "Offer",
+    "name": "Sponsorship Table",
+    "price": "200000.00",
+    "priceCurrency": "NGN",
+    "availability": "https://schema.org/InStock"
+   }
+  ]
+ }
+}
