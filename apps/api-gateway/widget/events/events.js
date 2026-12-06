@@ -7,7 +7,10 @@
  *   Get ticket    the organiser's own page. Wheelers sells no ticket, and nothing is asked first.
  *   Book a ride   the ride page's Plan your trip with the venue in the To box (its link's `to`). Nothing goes to the chat.
  *
- * The link's token is the ride page's own: this page only hands it on. The list is public.
+ * The link's token is the ride page's own: this page hands it on, and signs the tap count with it. The list is public.
+ *
+ * Each tap on the two buttons is counted (POST /events/tap), so an organiser can be told what their listing did.
+ * The count never holds the tap up: it is sent as the page leaves, and a count that fails is dropped.
  */
 (function () {
   'use strict';
@@ -95,6 +98,18 @@
     return node;
   }
 
+  /** Count one tap. Sent to outlive the page it leaves; nothing waits for it and nothing is shown if it fails. */
+  function countTap(event, tap) {
+    try {
+      fetch('/events/tap', {
+        method: 'POST',
+        keepalive: true,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: event.id, tap: tap })
+      }).catch(function () {});
+    } catch (error) { /* an old browser: the tap still goes where it was going */ }
+  }
+
   function card(event) {
     var day = eventDay(event.date);
     var box = el('article', 'event');
@@ -143,10 +158,12 @@
     ticket.setAttribute('href', event.ticketUrl);
     ticket.setAttribute('rel', 'noopener noreferrer');
     ticket.setAttribute('aria-label', 'Get ticket for ' + event.name);
+    ticket.addEventListener('click', function () { countTap(event, 'get_ticket'); });
     actions.appendChild(ticket);
     var ride = el('a', 'btn', 'Book a ride');
     ride.setAttribute('href', rideUrl(event));
     ride.setAttribute('aria-label', 'Book a ride to ' + event.venue);
+    ride.addEventListener('click', function () { countTap(event, 'book_ride'); });
     actions.appendChild(ride);
     box.appendChild(actions);
     return box;

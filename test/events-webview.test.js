@@ -38,6 +38,8 @@ async function openPage(answer, hash = '#t=ride-token') {
   elements.chips.hidden = true;
   for (const show of ['all', 'party', 'conference']) { const b = makeElement('button'); b.attrs['data-show'] = show; elements.chips.children.push(b); }
   const asked = [];
+  const taps = [];
+  let tapsFail = false;
   const stored = {};
   const window = { location: { hash, pathname: '/widget/events/events.html' }, addEventListener() {}, scrollTo() { window.scrolled = (window.scrolled || 0) + 1; } };
   const document = {
@@ -51,6 +53,11 @@ async function openPage(answer, hash = '#t=ride-token') {
     history: { replaceState() { window.location.hash = ''; }, pushState() {} },
     sessionStorage: { getItem: (k) => stored[k] || null, setItem: (k, v) => { stored[k] = v; } },
     fetch: async (url, init) => {
+      if (url === '/events/tap') {
+        taps.push({ ...init, body: JSON.parse(init.body) });
+        if (tapsFail) throw new Error('offline');
+        return { ok: true, status: 202, json: async () => ({ ok: true, kept: true }) };
+      }
       asked.push({ url, headers: (init && init.headers) || null });
       const said = await answer();
       return { ok: said.status === 200, status: said.status, json: async () => said.json };
@@ -63,7 +70,8 @@ async function openPage(answer, hash = '#t=ride-token') {
   const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
   await settle();
   return {
-    elements, asked, settle, window,
+    elements, asked, taps, settle, window,
+    failTaps: () => { tapsFail = true; },
     view: () => views.filter((v) => !v.hidden).map((v) => v.attrs['data-view']).join(','),
     cards: () => byClass(elements.list, 'event'),
     names: () => byClass(elements.list, 'event-name').map((n) => n.textContent),
@@ -125,6 +133,29 @@ test('Get ticket goes straight to the organiser; Book a ride opens the ride page
   assert.equal(ride.attrs.href, `../ride/ride.html#t=${encodeURIComponent('ride+token')}&go=plan&to=${encodeURIComponent('The Lekki Coliseum, Lekki Phase 1')}`);
   assert.equal(page.window.location.hash, '', 'the token is wiped from the address');
   assert.ok(!byClass(page.cards()[0], 'btn').some((b) => /follow/i.test(b.textContent)), 'nothing is asked first');
+});
+
+test('each tap on the two buttons is counted, signed with the link, sent to outlive the page; a count that fails changes nothing', async () => {
+  const page = await openPage(says([headstart, captain]), '#t=ride-token');
+  assert.equal(page.taps.length, 0, 'opening the page counts nothing');
+  const [ticket, ride] = byClass(page.cards()[1], 'btn');
+  ticket.click();
+  ride.click();
+  await page.settle();
+  assert.deepEqual(page.taps.map((t) => t.body), [{ id: 'the-captain-bnxn', tap: 'get_ticket' }, { id: 'the-captain-bnxn', tap: 'book_ride' }]);
+  for (const tap of page.taps) {
+    assert.equal(tap.method, 'POST');
+    assert.equal(tap.keepalive, true, 'the tap leaves the page: the count must outlive it');
+    assert.deepEqual({ ...tap.headers }, { Authorization: 'Bearer ride-token', 'Content-Type': 'application/json' });
+  }
+  assert.equal(ticket.attrs.href, captain.ticketUrl, 'the button still goes where it went');
+
+  page.failTaps();
+  byClass(page.cards()[0], 'btn')[0].click();
+  await page.settle();
+  assert.equal(page.taps.length, 3);
+  assert.equal(page.view(), 'list', 'a count that did not send shows nothing');
+  assert.equal(page.asked.length, 1, 'and the list is not asked for again');
 });
 
 test('All / Parties / Conferences only when there is something of each; a tap filters without jumping to the top', async () => {

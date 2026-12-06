@@ -1745,8 +1745,8 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    // The website's events page: the list, and the team's yes or no to a new find.
-    if (await handleEventsRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '' }, url)) {
+    // Events: the list, the team's yes or no to a new find, and a rider's tap on an event.
+    if (await handleEventsRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
       return;
     }
 

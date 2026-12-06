@@ -101,6 +101,21 @@ export const activityClient = {
       select: { userId: true, metadata: true, createdAt: true },
     }),
 
+  /**
+   * Taps on events since a cutoff (POST /events/tap): for each event, where and which tap, how many taps and how
+   * many different people. The busiest first.
+   */
+  eventTaps: async (since: Date) => {
+    const rows = await prisma.$queryRaw<Array<{ eventId: string | null; name: string | null; eventType: string; source: string; taps: bigint; people: bigint }>>`
+      SELECT "metadata"->>'eventId' AS "eventId", MAX("metadata"->>'name') AS "name", "eventType", "source",
+             COUNT(*) AS "taps", COUNT(DISTINCT "userId") AS "people"
+      FROM "UserActivityEvent"
+      WHERE "eventType" IN ('events_get_ticket', 'events_book_ride') AND "createdAt" >= ${since}
+      GROUP BY 1, "eventType", "source"
+      ORDER BY "taps" DESC`;
+    return rows.map((row) => ({ eventId: row.eventId ?? '', name: row.name ?? '', eventType: row.eventType, source: row.source, taps: Number(row.taps), people: Number(row.people) }));
+  },
+
   /** Event counts by type since a cutoff — the dashboard's 24h pulse. */
   countsByType: async (since: Date) => {
     const rows = await prisma.userActivityEvent.groupBy({

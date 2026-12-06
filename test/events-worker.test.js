@@ -7,7 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { randomUUID } = require('node:crypto');
-const { prisma, eventListingClient } = require('@wheleers/db');
+const { prisma, eventListingClient, activityClient } = require('@wheleers/db');
+const { createLocalAccessToken, createWalletPageToken } = require('../apps/api-gateway/dist/auth/local.js');
 const S = require('../apps/api-gateway/dist/events/sources.js');
 const W = require('../apps/api-gateway/dist/events/worker.js');
 const { handleEventsRoute } = require('../apps/api-gateway/dist/http/events.route.js');
@@ -18,6 +19,14 @@ const sites = require('./fixtures/event-sites.json');
 const RUN = `t${randomUUID().slice(0, 8)}`;
 const SEEN_ON = new Date('2026-12-05T10:00:00Z'); // when the fixtures were taken
 const KEY = 'events-test-admin-key';
+const SECRET = 'events-test-secret-events-test-secret';
+/** The counter the tap limit keeps, as Redis would: INCR and EXPIRE are all it asks for. */
+const counts = new Map();
+const redis = { send: async (command, key) => { if (command !== 'INCR') return 1; counts.set(key, (counts.get(key) ?? 0) + 1); return counts.get(key); } };
+const tap = async (token, body) => {
+  const res = await fetch(`${base}/events/tap`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  return { status: res.status, body: await res.json() };
+};
 const DAY = 86_400_000;
 let server; let base;
 
@@ -55,13 +64,14 @@ test.before(async () => {
   server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     const adminApiKey = url.searchParams.get('nokey') ? '' : KEY;
-    handleEventsRoute(req, res, { adminApiKey }, url).then((done) => { if (!done) { res.statusCode = 404; res.end(); } });
+    handleEventsRoute(req, res, { adminApiKey, jwtSecret: SECRET, redis }, url).then((done) => { if (!done) { res.statusCode = 404; res.end(); } });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
 test.after(async () => {
   await prisma.eventListing.deleteMany({ where: { source: { startsWith: RUN } } });
+  await prisma.userActivityEvent.deleteMany({ where: { userId: { startsWith: RUN } } });
   await new Promise((resolve) => server.close(resolve));
   await prisma.$disconnect();
 });
@@ -451,4 +461,60 @@ test('the buttons: only the team, the first tap decides, the buttons go once ans
     await eventButton(tap(data), w.deps);
     assert.equal(w.decided.length, 0);
   }
+});
+
+/* ── the taps ───────────────────────────────────────────────────────────── */
+
+test('a tap on Get ticket or Book a ride is counted: from the app or the WhatsApp page, only for an event on the list', async () => {
+  const s = site('taps', { events: [event('on', 5), event('waiting', 6)] });
+  await run([s], teller());
+  await call('POST', '/events/decide', { id: (await rowOf(s, 'on')).id, yes: true, by: 'Timi' }, KEY);
+  const id = `${s.name}-on`;
+  const ada = `${RUN}-ada`; const bola = `${RUN}-bola`;
+  const app = (user) => createLocalAccessToken(user, SECRET);
+  const page = (user) => createWalletPageToken(user, 'ride', SECRET);
+  const kept = () => prisma.userActivityEvent.findMany({ where: { userId: { startsWith: RUN } }, orderBy: { createdAt: 'asc' } });
+
+  // Nobody, a made-up token, another secret's token, a wallet link: not counted, and told so.
+  assert.equal((await tap(null, { id, tap: 'get_ticket' })).status, 401);
+  assert.equal((await tap('a.b.c', { id, tap: 'get_ticket' })).status, 401);
+  assert.equal((await tap(createLocalAccessToken(ada, `${SECRET}-other`), { id, tap: 'get_ticket' })).status, 401);
+  assert.equal((await tap(createWalletPageToken(ada, 'wallet', SECRET), { id, tap: 'get_ticket' })).status, 401);
+  // Not a tap we count, no event named, not JSON.
+  assert.equal((await tap(app(ada), { id, tap: 'follow' })).status, 400);
+  assert.equal((await tap(app(ada), { id, tap: 'constructor' })).status, 400);
+  assert.equal((await tap(app(ada), { tap: 'get_ticket' })).status, 400);
+  assert.equal((await tap(app(ada), '{')).status, 400);
+  assert.equal((await fetch(`${base}/events/tap`)).status, 405);
+  // An event that is not on the list (never listed, or still waiting for a yes): answered, not kept.
+  assert.deepEqual(await tap(app(ada), { id: 'no-such-event', tap: 'get_ticket' }), { status: 202, body: { ok: true, kept: false } });
+  assert.deepEqual(await tap(app(ada), { id: `${s.name}-waiting`, tap: 'get_ticket' }), { status: 202, body: { ok: true, kept: false } });
+  assert.equal((await kept()).length, 0);
+
+  assert.deepEqual(await tap(app(ada), { id, tap: 'get_ticket', name: 'typed in', userId: bola }), { status: 202, body: { ok: true, kept: true } });
+  assert.equal((await tap(app(ada), { id, tap: 'get_ticket' })).body.kept, true);
+  assert.equal((await tap(app(ada), { id, tap: 'book_ride' })).body.kept, true);
+  assert.equal((await tap(page(bola), { id, tap: 'get_ticket' })).body.kept, true);
+  const rows = await kept();
+  assert.deepEqual(rows.map((r) => [r.userId, r.eventType, r.source]), [
+    [ada, 'events_get_ticket', 'app'], [ada, 'events_get_ticket', 'app'], [ada, 'events_book_ride', 'app'], [bola, 'events_get_ticket', 'events_page'],
+  ]);
+  assert.deepEqual(rows[0].metadata, { eventId: id, name: `Party ${RUN} on`, kind: 'party' }, 'the list\'s own name: nothing typed in is stored');
+  assert.equal(rows.every((r) => r.rideId === null), true);
+
+  // The count: per event, per tap, per place; taps and different people.
+  const mine = (await activityClient.eventTaps(new Date(Date.now() - 60_000))).filter((r) => r.eventId === id);
+  const line = (eventType, source) => { const r = mine.find((x) => x.eventType === eventType && x.source === source); return r ? [r.name, r.taps, r.people] : null; };
+  assert.deepEqual(line('events_get_ticket', 'app'), [`Party ${RUN} on`, 2, 1]);
+  assert.deepEqual(line('events_book_ride', 'app'), [`Party ${RUN} on`, 1, 1]);
+  assert.deepEqual(line('events_get_ticket', 'events_page'), [`Party ${RUN} on`, 1, 1]);
+  assert.equal(mine.length, 3);
+  assert.equal((await activityClient.eventTaps(new Date(Date.now() + 60_000))).length, 0);
+
+  // More than a thumb sends in a minute: answered all the same, no longer kept; another person is not held back.
+  const before = (await kept()).length;
+  counts.set(`events:tap:${ada}`, 30);
+  assert.deepEqual(await tap(app(ada), { id, tap: 'get_ticket' }), { status: 202, body: { ok: true, kept: false } });
+  assert.equal((await tap(page(bola), { id, tap: 'book_ride' })).body.kept, true);
+  assert.equal((await kept()).length, before + 1);
 });
