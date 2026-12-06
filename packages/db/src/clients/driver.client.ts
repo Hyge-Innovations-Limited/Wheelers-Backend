@@ -72,7 +72,7 @@ interface NearbyRow {
   vehiclePlate: string | null;
   vehicleModel: string | null;
   distanceKm:   number;
-  /** Owes Wheelers past the cash limit: sent the request to look at, never to take (see OWING_WATCHERS). */
+  /** Owes Wheelers past the cash limit: sent the request to look at, never to take. */
   owing?:       boolean;
 }
 
@@ -82,21 +82,19 @@ interface NearbyRow {
  *
  * Timi, 6 Dec 2026: they still SEE requests ("he'll see me till he pays"), so they know what they are missing; the
  * rider never sees them. So findNearby returns them marked `owing`, after the drivers who can take the ride and
- * never in place of one: they are not counted in `limit`, and there are at most OWING_WATCHERS of them. The gateway
- * refuses their bid (rides/cash-owed.ts) and leaves them out of what the rider is told. A driver with no wallet owes
- * nothing.
+ * never in place of one: they are not counted in `limit`. Every one of them in the radius is returned, with no cap of
+ * their own (Timi, 6 Dec 2026: "you don't need to cap"). The gateway refuses their bid (rides/cash-owed.ts) and leaves
+ * them out of what the rider is told. A driver with no wallet owes nothing.
  */
-export const OWING_WATCHERS = 25;
 const owesPastLimit = (balanceNgn: unknown): boolean => balanceNgn !== null && balanceNgn !== undefined && Number(balanceNgn) < -CASH_OWED_LIMIT_NGN;
 
-/** The nearest `limit` who can take the ride, then the nearest OWING_WATCHERS who owe. `rows` is nearest first. */
+/** The nearest `limit` who can take the ride, then everyone who owes. `rows` is nearest first. */
 function takersThenWatchers<T extends { owing?: boolean }>(rows: T[], limit: number): T[] {
   const takers: T[] = [];
   const watchers: T[] = [];
   for (const row of rows) {
-    if (row.owing) { if (watchers.length < OWING_WATCHERS) watchers.push(row); }
+    if (row.owing) watchers.push(row);
     else if (takers.length < limit) takers.push(row);
-    if (takers.length >= limit && watchers.length >= OWING_WATCHERS) break;
   }
   return [...takers, ...watchers];
 }
@@ -108,7 +106,13 @@ const LIVE_WINDOW_SECONDS = 90;
 // from inside the window, nearest first. This is how matching worked before
 // presence moved to Redis, and it is what answers when Redis cannot.
 const findNearbyInPostgres = async (lat: number, lng: number, radiusKm: number, limit: number, windowSeconds: number): Promise<NearbyRow[]> => {
+  // The limit is on those who can take the ride only; those who owe all come back (the inner list is ranked
+  // within each kind, nearest first, so the database stops at `limit` takers and never reads the rest out).
   const rows = await prisma.$queryRaw<NearbyRow[]>`
+    SELECT id, "userId", lat, lng, rating, "vehiclePlate", "vehicleModel", "owing", "distanceKm"
+    FROM (
+    SELECT near.*, ROW_NUMBER() OVER (PARTITION BY near."owing" ORDER BY near."distanceKm" ASC) AS "place"
+    FROM (
     SELECT
       d.id,
       d."userId",
@@ -144,9 +148,11 @@ const findNearbyInPostgres = async (lat: number, lng: number, radiusKm: number, 
           sin(radians(${lat})) * sin(radians(d.lat))
         )
       ) <= ${radiusKm}
-    -- Those who can take the ride first, so the ones who owe never push one of them past the limit.
+    ) near
+    ) ranked
+    WHERE "owing" OR "place" <= ${limit}
+    -- Those who can take the ride first, then the ones who owe.
     ORDER BY "owing" ASC, "distanceKm" ASC
-    LIMIT ${limit + OWING_WATCHERS}
   `;
   return takersThenWatchers(rows.map((row) => ({ ...row, owing: row.owing === true ? true : undefined })), limit);
 };

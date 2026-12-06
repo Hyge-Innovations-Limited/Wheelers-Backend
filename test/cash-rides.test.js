@@ -249,6 +249,17 @@ test('a driver owing past ₦1,000 is found to LOOK: marked owing, after those w
   };
   await look('Postgres');
 
+  // No cap on those who owe (Timi, 6 Dec 2026): thirty of them near, all thirty are found, and still one taker.
+  const many = [];
+  for (let i = 0; i < 30; i += 1) many.push(await driver({ balanceNgn: -1500, ...north(0.8 + i * 0.01) }));
+  const manyIds = new Set(many.map((d) => d.id));
+  const lookMany = async (label, limit) => {
+    const rows = await driverClient.findNearby(at.lat, at.lng, 2, limit);
+    assert.equal(rows.filter((row) => manyIds.has(row.id) && row.owing === true).length, 30, `${label}: every one who owes is found`);
+    assert.equal(rows.filter((row) => !row.owing).length, Math.min(limit, 2), `${label}: the limit still holds for those who can take it`);
+  };
+  await lookMany('Postgres', 1);
+
   // Redis presence answers who is near; the database says, in the same read, who owes.
   const redis = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15');
   await redis.connect();
@@ -258,6 +269,9 @@ test('a driver owing past ₦1,000 is found to LOOK: marked owing, after those w
     await driverPresence.noteLocation(atLimit.id, north(0.3).lat, at.lng, Date.now());
     await driverPresence.noteLocation(clean.id, north(0.6).lat, at.lng, Date.now());
     await look('Redis presence');
+    for (const [i, d] of many.entries()) await driverPresence.noteLocation(d.id, north(0.8 + i * 0.01).lat, at.lng, Date.now());
+    // Presence reads the nearest limit × 5 (at least 25) before the database is asked: 10 here covers all 33.
+    await lookMany('Redis presence', 10);
   } finally {
     driverPresence.configure(null);
     await redis.send('FLUSHDB').catch(() => {});
