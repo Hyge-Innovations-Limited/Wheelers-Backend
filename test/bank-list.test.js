@@ -35,6 +35,54 @@ test('Paystack: every page of banks, each bank once', async () => {
   }
 });
 
+// The wallet screen names the bank of the last payout account on every open: it must not wait on Paystack for a
+// list that rarely changes (Health page, 6 Dec 2026: 291 ms on Paystack per wallet open).
+test('the bank list: a kept list answers at once; an old one is fetched again behind the answer; only no list at all waits', async () => {
+  const { getBanks, BANKS_CACHE_KEY } = require('../apps/api-gateway/dist/payments/banks.js');
+  const store = new Map();
+  const kept = [];
+  const redis = { get: async (key) => store.get(key) ?? null, set: async (key, value, ttl) => { store.set(key, value); kept.push(ttl); } };
+  let calls = 0;
+  let release;
+  let list = [{ name: 'Access Bank', code: '044', uuid: 'a' }];
+  const paystack = { listBanks: async () => { calls += 1; if (release === undefined) return list; await new Promise((r) => { release = r; }); return list; } };
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  // Nothing kept: this one waits, and two asking together make one fetch.
+  const [a, b] = await Promise.all([getBanks(paystack, redis), getBanks(paystack, redis)]);
+  assert.deepEqual([a.length, b.length, calls], [1, 1, 1]);
+  assert.ok(kept[0] >= 7 * 24 * 60 * 60, 'kept for days, not hours');
+
+  // Kept and fresh: answered from the copy, Paystack not asked.
+  assert.equal((await getBanks(paystack, redis))[0].code, '044');
+  assert.equal(calls, 1);
+
+  // Kept but seven hours old: answered at once from the copy while Paystack is still thinking; the new list is there next time.
+  store.set(BANKS_CACHE_KEY, JSON.stringify({ banks: list, at: Date.now() - 7 * 60 * 60 * 1000 }));
+  list = [{ name: 'Access Bank', code: '044', uuid: 'a' }, { name: 'New MFB', code: '777', uuid: 'n' }];
+  release = null;
+  assert.equal((await getBanks(paystack, redis)).length, 1, 'the old list, without waiting');
+  assert.equal((await getBanks(paystack, redis)).length, 1, 'a second ask while it fetches starts no second fetch');
+  await settle();
+  assert.equal(calls, 2);
+  release();
+  await settle(); await settle();
+  assert.equal((await getBanks(paystack, redis)).length, 2);
+  assert.equal(calls, 2);
+
+  // A copy kept by the server before this change (no time on it) counts as old; Paystack failing leaves it in place.
+  store.set(BANKS_CACHE_KEY, JSON.stringify({ banks: list }));
+  const failing = { listBanks: async () => { calls += 1; throw new Error('Paystack is down'); } };
+  assert.equal((await getBanks(failing, redis)).length, 2);
+  await settle();
+  assert.equal(calls, 3);
+  assert.equal(JSON.parse(store.get(BANKS_CACHE_KEY)).banks.length, 2);
+
+  // No Redis: straight from Paystack, as before.
+  release = undefined;
+  assert.equal((await getBanks(paystack, null)).length, 2);
+});
+
 const widget = path.join(__dirname, '..', 'apps', 'api-gateway', 'widget');
 function loadBanks() {
   const window = {};
