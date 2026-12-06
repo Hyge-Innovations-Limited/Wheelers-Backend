@@ -23,6 +23,13 @@ function shouldLogPrismaQueries(): boolean {
  *
  * The number of connections does not change: a connection past its time was already kept open until something
  * asked for it, and then replaced one for one.
+ *
+ * What it costs, tried on the laptop by dropping a pool's own connections as a database restart does: with either
+ * setting a dropped connection fails the one read that finds it, is thrown away, and the next read is fine. With
+ * five minutes, a dropped connection older than that was replaced before use and failed nothing; with the hour it
+ * fails that one read. So after the database alone restarts (the services still up), a few more single reads
+ * fail, once each, at most one per open connection. A deploy or a server reboot starts the services, and their
+ * pools, afresh.
  */
 export const CONNECTION_LIFETIME_SECONDS = 60 * 60;
 
