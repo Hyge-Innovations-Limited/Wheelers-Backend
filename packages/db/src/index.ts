@@ -1,5 +1,5 @@
 // Singleton client — import this if you ever need raw Prisma access
-export { prisma } from './prisma';
+export { prisma, buildDatasourceUrl, CONNECTION_LIFETIME_SECONDS } from './prisma';
 
 // Scoped clients — import only the one your service owns
 export { userClient }           from './clients/user.client';

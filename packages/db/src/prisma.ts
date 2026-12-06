@@ -11,13 +11,29 @@ function shouldLogPrismaQueries(): boolean {
   return process.env['PRISMA_LOG_QUERIES'] === 'true';
 }
 
-function buildDatasourceUrl(): string | undefined {
-  const base = process.env['DATABASE_URL'];
+/**
+ * How long a database connection is kept before Prisma replaces it, in seconds. Prisma's own default is 300.
+ *
+ * Why an hour (Timi, 6 Dec 2026: make it faster). Watched on the laptop, connection by connection: Prisma throws a
+ * connection away 300 seconds after it was OPENED, used or not, and the next read opens a new one. A new connection
+ * has run nothing yet, so every read's first run on it is slow (the database has to load what it knows about the
+ * table and plan the query again): 60 to 90 ms a read in a burst, against 8 ms on one that has run it before. So
+ * every five minutes every screen was "the first time" again, and a rarely opened screen always was: the Health
+ * page showed bids, earnings and ride history at about 70 ms a read where Postgres itself took 1 ms.
+ *
+ * The number of connections does not change: a connection past its time was already kept open until something
+ * asked for it, and then replaced one for one.
+ */
+export const CONNECTION_LIFETIME_SECONDS = 60 * 60;
+
+/** DATABASE_URL with the pool's settings added. Whatever the URL already sets itself is left as it is. */
+export function buildDatasourceUrl(base: string | undefined = process.env['DATABASE_URL']): string | undefined {
   if (!base) return undefined;
-  // Append connection pool params if not already present
-  if (base.includes('connection_limit')) return base;
-  const sep = base.includes('?') ? '&' : '?';
-  return `${base}${sep}connection_limit=20&pool_timeout=30`;
+  const add: string[] = [];
+  if (!base.includes('connection_limit')) add.push('connection_limit=20', 'pool_timeout=30');
+  if (!base.includes('max_idle_connection_lifetime')) add.push(`max_idle_connection_lifetime=${CONNECTION_LIFETIME_SECONDS}`);
+  if (add.length === 0) return base;
+  return `${base}${base.includes('?') ? '&' : '?'}${add.join('&')}`;
 }
 
 export const prisma =
