@@ -1,5 +1,5 @@
-import { driverClient, groupRideClient, rideClient, scheduledRideClient, SEARCH_TIMED_OUT_REASON, studioCaptureClient } from '@wheleers/db';
-import { RIDE, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow } from '@wheleers/config';
+import { driverClient, groupRideClient, rideClient, scheduledRideClient, SEARCH_TIMED_OUT_REASON, studioCaptureClient, walletClient } from '@wheleers/db';
+import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow } from '@wheleers/config';
 import type { RideEnv } from '@wheleers/config';
 import type { MessageContext } from '@wheleers/kafka-client';
 import {
@@ -484,9 +484,12 @@ export function createRideRequestedConsumer(params: {
       vehiclePlate: row.vehiclePlate ?? '',
       vehicleModel: row.vehicleModel ?? '',
     };
-    const withDistance = { ...driver, distanceKm: haversineKm(pending.rideRequested.pickup.lat, pending.rideRequested.pickup.lng, driver.lat, driver.lng) };
-    // A new list, never a push into one an offer already went out with.
-    if (!pending.candidates.some((c) => c.driverId === event.driverId)) pending.candidates = [...pending.candidates, withDistance];
+    // One who owes past the cash limit is sent it to look at, like any request (the rider's side leaves them out).
+    const wallet = await walletClient.findByUserId(row.userId).catch(() => null);
+    const owing = wallet && owesPastLimit(Number(wallet.balanceNgn)) ? true : undefined;
+    const withDistance = { ...driver, owing, distanceKm: haversineKm(pending.rideRequested.pickup.lat, pending.rideRequested.pickup.lng, driver.lat, driver.lng) };
+    // A new list, never a push into one an offer already went out with. In as they are now (owing or not).
+    pending.candidates = [...pending.candidates.filter((c) => c.driverId !== event.driverId), withDistance];
     await rideEventsProducer.broadcastRideOffer({
       drivers: [withDistance],
       rideRequested: pending.rideRequested,

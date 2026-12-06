@@ -419,6 +419,11 @@ test('the ride service: one who owes gets the request marked watchOnly; a search
     // The rider changes the price: both hear it, the mark stays on the one who owes.
     await consumer.handle(JSON.stringify({ eventType: 'RIDE_RIDER_COUNTER_OFFER', rideId: r.id, riderId, counterOfferNgn: 3500, timestamp: new Date().toISOString() }), { topic: 'ride.events' });
     assert.deepEqual(offers().slice(2).sort(), [[owing.id, true, true], [taker.id, false, true]].sort());
+
+    // An operator sends it to the one who owes (the live map's Nudge): shown, still marked.
+    await consumer.handle(JSON.stringify({ eventType: 'RIDE_DISPATCH_DIRECTED', rideId: r.id, driverId: owing.id, driverUserId: owing.userId, timestamp: new Date().toISOString() }), { topic: 'ride.events' });
+    assert.deepEqual(offers().slice(4), [[owing.id, true, false]]);
+    assert.equal(state.pendingMatchesByRideId.get(r.id).candidates.filter((d) => d.driverId === owing.id).length, 1, 'in the list once');
   } finally {
     for (const p of state.pendingMatchesByRideId.values()) if (p.timeout) clearTimeout(p.timeout);
   }
