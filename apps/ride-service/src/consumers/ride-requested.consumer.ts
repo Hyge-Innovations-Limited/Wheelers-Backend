@@ -18,6 +18,7 @@ import {
   type GroupTripFormedEvent,
 } from '@wheleers/kafka-schemas';
 
+import { whoCanTake } from '../index';
 import type { PendingRideMatch, RideServiceState } from '../index';
 import type { RideEventsProducer } from '../producers/ride-events.producer';
 import { matchDriver } from '../handlers/match-driver.handler';
@@ -81,16 +82,22 @@ export function createRideRequestedConsumer(params: {
   async function rescanEmptySearches(): Promise<number> {
     let sent = 0;
     for (const [rideId, pending] of state.pendingMatchesByRideId) {
-      if (pending.candidates.length > 0 || state.assignedDriversByRideId.has(rideId) || pending.group) continue;
+      // A driver who owes past the cash limit only looks: a search that has reached only such drivers has reached nobody.
+      if (whoCanTake(pending.candidates).length > 0 || state.assignedDriversByRideId.has(rideId) || pending.group) continue;
       if (pending.closesAt && pending.closesAt <= Date.now()) continue;
       const result = await matchDriver({ rideEnv, onlineDrivers: state.onlineDrivers, rideRequested: pending.rideRequested }).catch(() => null);
       if (!result?.ok) continue;
-      const fresh = result.drivers.filter((d) => !pending.attemptedDriverIds.has(d.driverId));
+      // New to this search, or one who owed when it reached them and has topped up since (sent again, as a driver who can take it).
+      const had = new Map(pending.candidates.map((c) => [c.driverId, c]));
+      const fresh = result.drivers.filter((d) => !pending.attemptedDriverIds.has(d.driverId) && (!had.has(d.driverId) || (had.get(d.driverId)!.owing && !d.owing)));
       if (fresh.length === 0) continue;
-      pending.candidates = [...pending.candidates, ...fresh];
+      const sentAgain = new Set(fresh.map((d) => d.driverId));
+      pending.candidates = [...pending.candidates.filter((c) => !sentAgain.has(c.driverId)), ...fresh];
       await rideEventsProducer.broadcastRideOffer({ drivers: fresh, rideRequested: pending.rideRequested, expiresAt: searchClock(pending) });
-      void studioCaptureClient.notePings(rideId, fresh.map((d) => d.driverId), 1);
-      console.log(`[ride-service] search ${rideId} had reached nobody; sent now to ${fresh.length} driver(s)`);
+      const takers = whoCanTake(fresh);
+      if (takers.length === 0) continue;
+      void studioCaptureClient.notePings(rideId, takers.map((d) => d.driverId), 1);
+      console.log(`[ride-service] search ${rideId} had reached nobody; sent now to ${takers.length} driver(s)`);
       sent += 1;
     }
     return sent;
@@ -369,7 +376,7 @@ export function createRideRequestedConsumer(params: {
       rideRequested: event,
     });
     // Analytics (not awaited, never fails the search): free drivers found at the start.
-    void studioCaptureClient.noteDriversFound(event.rideId, result.ok ? result.drivers.filter((d) => !d.afterCurrentTrip).length : 0);
+    void studioCaptureClient.noteDriversFound(event.rideId, result.ok ? whoCanTake(result.drivers).filter((d) => !d.afterCurrentTrip).length : 0);
     // …and the rider's device the request came from.
     void studioCaptureClient.noteRideDevice(event.rideId, event.riderId, event.channel);
 
@@ -403,9 +410,9 @@ export function createRideRequestedConsumer(params: {
       expiresAt: searchClock(state.pendingMatchesByRideId.get(event.rideId)),
     });
 
-    console.log(`[ride-service] broadcasted ride ${event.rideId} to ${result.drivers.length} drivers`);
-    // Analytics (not awaited): who it went to, round 1.
-    void studioCaptureClient.notePings(event.rideId, result.drivers.map((d) => d.driverId), 1);
+    console.log(`[ride-service] broadcasted ride ${event.rideId} to ${whoCanTake(result.drivers).length} drivers (${result.drivers.length - whoCanTake(result.drivers).length} more who owe and only look)`);
+    // Analytics (not awaited): who it went to, round 1. Only drivers who could take it.
+    void studioCaptureClient.notePings(event.rideId, whoCanTake(result.drivers).map((d) => d.driverId), 1);
   }
 
   /**
@@ -582,7 +589,7 @@ export function createRideRequestedConsumer(params: {
         );
         console.log(`[ride-service] rider counter-offer on ride ${event.rideId} sent to ${pending.candidates.length} drivers: ₦${event.counterOfferNgn}`);
         // Analytics (not awaited): the search went out again, one round more.
-        const candidates = pending.candidates.map((d) => d.driverId);
+        const candidates = whoCanTake(pending.candidates).map((d) => d.driverId);
         void studioCaptureClient.lastRound(event.rideId).then((round) => studioCaptureClient.notePings(event.rideId, candidates, Math.max(1, round) + 1));
       }
     }
@@ -1054,11 +1061,11 @@ export function createRideRequestedConsumer(params: {
   async function redispatchAfterDriverCancel(event: RideCancelledEvent): Promise<void> {
     const pending = await rebuildPending(event.rideId, { excludeDriverId: event.driverId ?? undefined, resetStatus: true });
     if (!pending) return;
-    if (pending.candidates.length === 0) {
+    if (whoCanTake(pending.candidates).length === 0) {
       console.log(`[ride-service] driver ${event.driverId} cancelled ride ${event.rideId}; no other drivers available`);
       return;
     }
-    console.log(`[ride-service] driver ${event.driverId} cancelled ride ${event.rideId} — re-broadcast to ${pending.candidates.length} drivers`);
+    console.log(`[ride-service] driver ${event.driverId} cancelled ride ${event.rideId} — re-broadcast to ${whoCanTake(pending.candidates).length} drivers`);
   }
 
   function clearPendingMatch(rideId: string): void {

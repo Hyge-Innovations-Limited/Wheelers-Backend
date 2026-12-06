@@ -61,7 +61,13 @@ interface GraceMeta {
 /** Takes a withdrawn bid off a WhatsApp search's list too (the offers page and the chat read it). */
 export type DropWithdrawnBid = (rideId: string, riderId: string, driverId: string) => Promise<void>;
 
-export async function withdrawDriverFromMarket(registry: SocketRegistry, driverUserId: string, dropBid?: DropWithdrawnBid): Promise<void> {
+export async function withdrawDriverFromMarket(
+  registry: SocketRegistry,
+  driverUserId: string,
+  dropBid?: DropWithdrawnBid,
+  /** Why, for the driver's own app: gone offline, or owing past the cash limit (rides/cash-owed.ts). */
+  reason: 'driver_offline' | 'driver_owes' = 'driver_offline',
+): Promise<void> {
   const affected = await driverBidClient.withdrawAllPendingForDriver(driverUserId).catch(() => []);
   for (const bid of affected) {
     // The ride page and the chat's offer list read the search's own list, not the bids table:
@@ -76,7 +82,7 @@ export async function withdrawDriverFromMarket(registry: SocketRegistry, driverU
     // "waiting on rider" for half an hour.
     void registry.sendToUser(driverUserId, 'ride:bid_withdrawn', {
       rideId: bid.rideId,
-      reason: 'driver_offline',
+      reason,
     });
   }
 }

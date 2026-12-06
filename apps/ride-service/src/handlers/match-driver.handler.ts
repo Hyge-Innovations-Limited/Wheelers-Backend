@@ -38,7 +38,7 @@ export async function matchDriver(params: {
     );
 
     const toDriver = (
-      d: { id: string; userId: string; lat: number; lng: number; vehiclePlate: string | null; vehicleModel: string | null; distanceKm: number },
+      d: { id: string; userId: string; lat: number; lng: number; vehiclePlate: string | null; vehicleModel: string | null; distanceKm: number; owing?: boolean },
       afterCurrentTrip: boolean,
     ): OnlineDriver => {
       const inMemory = onlineDrivers.get(d.id);
@@ -50,26 +50,30 @@ export async function matchDriver(params: {
         vehiclePlate: d.vehiclePlate ?? '',
         vehicleModel: d.vehicleModel ?? '',
       };
-      return { ...base, distanceKm: d.distanceKm, ...(afterCurrentTrip ? { afterCurrentTrip } : {}) };
+      // `owing` is read fresh each time: a driver who has topped up is a driver like any other on the next look.
+      return { ...base, owing: d.owing === true ? true : undefined, distanceKm: d.distanceKm, ...(afterCurrentTrip ? { afterCurrentTrip } : {}) };
     };
 
-    const drivers = candidates.map((d) => toDriver(d, false));
+    // Those who can take the ride, then those who owe past the cash limit and may only look (never counted in `limit`).
+    const takers = candidates.filter((d) => !d.owing).map((d) => toDriver(d, false));
+    const watchers = candidates.filter((d) => d.owing).map((d) => toDriver(d, false));
 
     // Nobody free nearby, or not enough of them? A driver already dropping off
     // in this area can queue it — their card says so, and a free driver is
     // always ranked first because they can come NOW.
-    if (drivers.length < limit) {
+    if (takers.length < limit) {
       const finishing = await driverClient
         .findFinishingNearby(
           rideRequested.pickup.lat,
           rideRequested.pickup.lng,
           radiusKm,
-          limit - drivers.length,
+          limit - takers.length,
           FINISHING_WITHIN_KM,
         )
         .catch(() => []);
-      for (const d of finishing) drivers.push(toDriver(d, true));
+      for (const d of finishing) takers.push(toDriver(d, true));
     }
+    const drivers = [...takers, ...watchers];
 
     if (drivers.length > 0) return { ok: true, drivers };
   } catch {

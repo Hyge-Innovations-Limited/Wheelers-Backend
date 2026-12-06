@@ -37,6 +37,12 @@ interface WalletRouteDeps {
   /** See APP_WITHDRAWAL_PIN_POLICY. Defaults to "required". */
   pinPolicy?: PinPolicy;
   redisClient?: RedisClient;
+  /**
+   * The overview found this driver past the cash limit. The live wallet's news takes their bids back the moment
+   * they cross it (rides/cash-owed.ts); this is the same thing asked again whenever their app loads the wallet,
+   * for the one time that news was missed.
+   */
+  onDriverOwing?: (userId: string) => void;
 }
 
 // ─── Constants ─────────────────────────────────────────────────────
@@ -407,6 +413,7 @@ export async function handleWalletOverviewRoute(
 
     const balanceNgn = decimalToNumber(wallet.balanceNgn) ?? 0;
     const lockedNgn = decimalToNumber(wallet.lockedNgn) ?? 0;
+    if (owedOf(balanceNgn).paused) deps.onDriverOwing?.(user.id);
 
     sendJson(res, 200, {
       walletId: wallet.id,

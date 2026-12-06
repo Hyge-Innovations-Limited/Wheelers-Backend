@@ -1,7 +1,9 @@
 // Pay with cash (Timi, 18 Nov 2026). Any rider may pay the driver in cash once the price is agreed: nothing is held.
 // At the end Wheelers' share of the fare is taken from the driver's wallet, below zero if it has to (only a wallet
-// marked mayOwe may go below zero). A driver owing more than ₦1,000 gets no new requests and their bids are refused
-// until a deposit brings the wallet back. A group trip's row is CASH too, and is never charged.
+// marked mayOwe may go below zero). A driver owing more than ₦1,000 cannot take a ride until a deposit brings the
+// wallet back (Timi, 6 Dec 2026): they still see requests, a tap is refused with "Top up your wallet to continue",
+// the rider never sees them, and the bids they had out are taken back. A group trip's row is CASH too, and is never
+// charged.
 // Real Postgres; Redis in memory (the booking paths) or database 15 (presence).
 //
 //   npm -w @wheleers/config run build && npm -w @wheleers/db run build && npm -w @wheleers/api-gateway run build && npm -w @wheleers/wallet-service run build
@@ -18,7 +20,17 @@ const { calculateRideFees, CASH_OWED_LIMIT_NGN, depositNeededFor } = require('..
 const { createRideEventsConsumer } = require('../apps/wallet-service/dist/consumers/ride-events.consumer.js');
 const { handleRideMessage } = require('../apps/api-gateway/dist/websocket/handlers/ride.handler.js');
 const { confirmRideWithOffer } = require('../apps/api-gateway/dist/rides/whatsapp-ride.service.js');
-const { owedOf, owedMessage, assertNotOwingPastLimit } = require('../apps/api-gateway/dist/rides/cash-owed.js');
+const { owedOf, OWES_MESSAGE, DRIVER_OWES_CODE, assertNotOwingPastLimit, pullBidsOfOwingDriver } = require('../apps/api-gateway/dist/rides/cash-owed.js');
+const { withdrawDriverFromMarket } = require('../apps/api-gateway/dist/websocket/driver-offline-grace.js');
+const { handleRideEvent, SEARCH_STATUS_DELAY_MS } = require('../apps/api-gateway/dist/kafka/consumer.js');
+const { getSearchStatus, offeredDriverUsers } = require('../apps/api-gateway/dist/rides/search-status.js');
+const { situationForRide } = require('../apps/api-gateway/dist/rides/search-situation.js');
+const { handleWalletOverviewRoute } = require('../apps/api-gateway/dist/http/wallet.route.js');
+const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.js');
+const { matchDriver } = require('../apps/ride-service/dist/handlers/match-driver.handler.js');
+const { createRideRequestedConsumer } = require('../apps/ride-service/dist/consumers/ride-requested.consumer.js');
+const { createRideEventsProducer } = require('../apps/ride-service/dist/producers/ride-events.producer.js');
+const http = require('node:http');
 const { rideDetailsText } = require('../apps/api-gateway/dist/whatsapp/ride-card.js');
 const bidState = require('../apps/api-gateway/dist/whatsapp-flows/bid-state.js');
 
@@ -213,37 +225,54 @@ test('owing: up to ₦1,000 is fine; past it, a deposit to get back to ₦0 (fee
   const past = owedOf(-1400);
   assert.equal(past.paused, true);
   assert.equal(past.depositNgn, depositNeededFor(1400));
-  assert.match(owedMessage(past), /^You owe Wheelers ₦1,400 from cash trips\. Deposit ₦[\d,]+ to keep driving\.$/);
+  assert.equal(OWES_MESSAGE, 'Top up your wallet to continue.', 'no amount in the words (Timi, 6 Dec)');
 
   const owing = await driver({ balanceNgn: -1400 });
   const fine = await driver({ balanceNgn: -1000 });
-  await assert.rejects(assertNotOwingPastLimit(owing.userId), /You owe Wheelers ₦1,400/);
+  await assert.rejects(assertNotOwingPastLimit(owing.userId), (error) => error.message === OWES_MESSAGE && error.code === DRIVER_OWES_CODE && error.code === 'DRIVER_OWES');
   await assertNotOwingPastLimit(fine.userId);
   await assertNotOwingPastLimit((await driver()).userId);   // no wallet: owes nothing
 });
 
-test('a driver owing past ₦1,000 is not found for new requests (Postgres and Redis presence); at ₦1,000 they are', async () => {
+test('a driver owing past ₦1,000 is found to LOOK: marked owing, after those who can take the ride, never in place of one; at ₦1,000 they are a driver like any other', async () => {
   // Far from any other test's drivers: Lekki Free Trade Zone.
   const at = { lat: 6.4321, lng: 3.9876 };
-  const owing = await driver({ balanceNgn: -1001, ...at });
-  const atLimit = await driver({ balanceNgn: -1000, ...at });
-  const clean = await driver({ ...at });
-  const ids = (rows) => rows.map((row) => row.id).filter((id) => [owing.id, atLimit.id, clean.id].includes(id)).sort();
-  const expected = [atLimit.id, clean.id].sort();
-  assert.deepEqual(ids(await driverClient.findNearby(at.lat, at.lng, 2, 50)), expected, 'Postgres');
+  const north = (km) => ({ lat: at.lat + km / 111, lng: at.lng });
+  const owing = await driver({ balanceNgn: -1001, ...north(0.1) });      // the nearest of all
+  const atLimit = await driver({ balanceNgn: -1000, ...north(0.3) });
+  const clean = await driver({ ...north(0.6) });
+  const mine = (rows) => rows.filter((row) => [owing.id, atLimit.id, clean.id].includes(row.id)).map((row) => [row.id, row.owing === true]);
+  const all = [[atLimit.id, false], [clean.id, false], [owing.id, true]];
+  const look = async (label) => {
+    assert.deepEqual(mine(await driverClient.findNearby(at.lat, at.lng, 2, 50)), all, `${label}: those who can take it nearest first, then the one who owes`);
+    assert.deepEqual(mine(await driverClient.findNearby(at.lat, at.lng, 2, 1)), [[atLimit.id, false], [owing.id, true]], `${label}: a limit of one is one who can take it; the one who owes is extra`);
+  };
+  await look('Postgres');
 
-  // Redis presence answers who is near; the database then leaves out the one who owes.
+  // Redis presence answers who is near; the database says, in the same read, who owes.
   const redis = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15');
   await redis.connect();
   driverPresence.configure((...args) => redis.send(...args));
   try {
-    for (const d of [owing, atLimit, clean]) await driverPresence.noteLocation(d.id, at.lat, at.lng, Date.now());
-    assert.deepEqual(ids(await driverClient.findNearby(at.lat, at.lng, 2, 50)), expected, 'Redis presence');
+    await driverPresence.noteLocation(owing.id, north(0.1).lat, at.lng, Date.now());
+    await driverPresence.noteLocation(atLimit.id, north(0.3).lat, at.lng, Date.now());
+    await driverPresence.noteLocation(clean.id, north(0.6).lat, at.lng, Date.now());
+    await look('Redis presence');
   } finally {
     driverPresence.configure(null);
     await redis.send('FLUSHDB').catch(() => {});
     await redis.disconnect().catch(() => {});
   }
+
+  // The matcher: the same order, the mark carried; topped up, the mark is gone on the next look.
+  const env = { MATCH_RADIUS_KM: '2', MAX_MATCH_ATTEMPTS: '50' };
+  const match = async () => {
+    const result = await matchDriver({ rideEnv: env, onlineDrivers: new Map(), rideRequested: { rideId: randomUUID(), pickup: { ...at, address: 'Test pickup' } } });
+    return result.drivers.filter((d) => [owing.id, atLimit.id, clean.id].includes(d.driverId)).map((d) => [d.driverId, d.owing === true]);
+  };
+  assert.deepEqual(await match(), all);
+  await prisma.wallet.update({ where: { userId: owing.userId }, data: { balanceNgn: 0 } });
+  assert.deepEqual(await match(), [[owing.id, false], [atLimit.id, false], [clean.id, false]], 'topped up: nearest, and able to take it');
 });
 
 // ── Booking with cash ─────────────────────────────────────────────────────
@@ -316,9 +345,167 @@ test('a driver owing past ₦1,000 cannot bid (driver:accept)', async () => {
   const riderId = await rider(0);
   const r = await ride(riderId);
   const owing = await driver({ balanceNgn: -2500 });
-  await assert.rejects(
-    handleRideMessage('driver:accept', { rideId: r.id, agreedFareNgn: 5000, etaSeconds: 300 }, { userId: owing.userId, driverId: owing.id, role: 'DRIVER' }, w.publisher, {}, w.redis),
-    /You owe Wheelers ₦2,500 from cash trips/,
-  );
+  // Taking the rider's price and naming their own go through the one door.
+  for (const agreedFareNgn of [5000, 6200]) {
+    await assert.rejects(
+      handleRideMessage('driver:accept', { rideId: r.id, agreedFareNgn, etaSeconds: 300 }, { userId: owing.userId, driverId: owing.id, role: 'DRIVER' }, w.publisher, {}, w.redis),
+      (error) => error.message === 'Top up your wallet to continue.' && error.code === 'DRIVER_OWES' && !/₦|\d/.test(error.message),
+    );
+  }
   assert.equal(w.published.length, 0);
+  assert.equal(await prisma.driverBid.count({ where: { rideId: r.id } }), 0, 'no bid is kept: the rider has nothing to see');
+});
+
+// ── A driver who owes sees requests; the rider never sees them (Timi, 6 Dec 2026) ───────────────
+
+async function testRedis() {
+  const client = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15');
+  await client.connect();
+  return client;
+}
+function gateway(redisClient) {
+  const toApp = [];
+  return {
+    toApp,
+    deps: {
+      registry: { sendToUser: async (userId, type, payload) => { toApp.push({ userId, type, payload }); }, hasUser: () => true, isUserConnected: async () => true },
+      redisClient,
+      publisher: { publishRideEvent: async () => {}, publishNotificationEvent: async () => {}, publishWalletEvent: async () => {}, publishDriverEvent: async () => {} },
+    },
+  };
+}
+
+test('the ride service: one who owes gets the request marked watchOnly; a search that reached only them has reached nobody and keeps looking', async () => {
+  const PICK = { lat: 9.2731, lng: 7.5986, address: 'Test pickup far from Lagos' };
+  const DROP = { lat: 9.2579, lng: 7.6951, address: 'Test drop' };
+  const riderId = await rider(0);
+  const r = await ride(riderId, { pickupLat: PICK.lat, pickupLng: PICK.lng, pickupAddress: PICK.address, destLat: DROP.lat, destLng: DROP.lng, destAddress: DROP.address, riderOfferNgn: 3000, fareEstimateNgn: 3000, distanceKm: 8, paymentMethod: 'WALLET' });
+  const owing = await driver({ balanceNgn: -3000, lat: PICK.lat + 0.005, lng: PICK.lng });
+  const far = { lat: PICK.lat + 0.5, lng: PICK.lng };
+  const taker = await driver({ ...far });
+
+  const state = { onlineDrivers: new Map(), assignedDriversByRideId: new Map(), rideParticipantsByRideId: new Map(), gpsByRideId: new Map(), routeByRideId: new Map(), pendingMatchesByRideId: new Map() };
+  // The real producer over a list: what goes on the wire, one event per driver.
+  const wire = [];
+  const producer = createRideEventsProducer({ send: async (_topic, value) => { wire.push(value); }, sendBatch: async (batch) => { for (const m of batch) wire.push(m.value); } });
+  const consumer = createRideRequestedConsumer({ state, rideEnv: { MATCH_RADIUS_KM: '5', MAX_MATCH_ATTEMPTS: '5' }, rideEventsProducer: producer });
+  const offers = () => wire.filter((e) => e.eventType === 'RIDE_OFFER_SENT' && e.rideId === r.id).map((e) => [e.driverId, e.watchOnly === true, e.repriced === true]);
+  await consumer.handle(JSON.stringify({ eventType: 'RIDE_REQUESTED', rideId: r.id, riderId, pickup: PICK, destination: DROP, stops: [], fareEstimateNgn: 3000, paymentMethod: 'WALLET', riderOfferNgn: 3000, suggestedFareNgn: 3000, minOfferNgn: 2000, ratePerKmNgn: 300, timestamp: new Date().toISOString() }), { topic: 'ride.events' });
+  try {
+    assert.deepEqual(offers(), [[owing.id, true, false]], 'the one who owes is shown it, marked');
+    assert.equal(await consumer.rescanEmptySearches(), 0, 'nobody who can take it yet');
+    assert.equal(offers().length, 1, 'and the one who owes is not sent it again every thirty seconds');
+
+    // A driver who can take it drives in: the search reaches them.
+    await prisma.driver.update({ where: { id: taker.id }, data: { lat: PICK.lat + 0.01, lng: PICK.lng, lastSeenAt: new Date() } });
+    assert.equal(await consumer.rescanEmptySearches(), 1);
+    assert.deepEqual(offers()[1], [taker.id, false, false]);
+    assert.equal(await consumer.rescanEmptySearches(), 0, 'reached someone: the rescan is done');
+
+    // The rider changes the price: both hear it, the mark stays on the one who owes.
+    await consumer.handle(JSON.stringify({ eventType: 'RIDE_RIDER_COUNTER_OFFER', rideId: r.id, riderId, counterOfferNgn: 3500, timestamp: new Date().toISOString() }), { topic: 'ride.events' });
+    assert.deepEqual(offers().slice(2).sort(), [[owing.id, true, true], [taker.id, false, true]].sort());
+  } finally {
+    for (const p of state.pendingMatchesByRideId.values()) if (p.timeout) clearTimeout(p.timeout);
+  }
+});
+
+test('the ride service: one who owed when the search reached them and has topped up is sent it again as a driver who can take it', async () => {
+  const PICK = { lat: 9.4731, lng: 7.7986, address: 'Test pickup far from Lagos 2' };
+  const DROP = { lat: 9.4579, lng: 7.8951, address: 'Test drop 2' };
+  const riderId = await rider(0);
+  const r = await ride(riderId, { pickupLat: PICK.lat, pickupLng: PICK.lng, pickupAddress: PICK.address, destLat: DROP.lat, destLng: DROP.lng, destAddress: DROP.address, riderOfferNgn: 3000, fareEstimateNgn: 3000, distanceKm: 8, paymentMethod: 'WALLET' });
+  const owing = await driver({ balanceNgn: -3000, lat: PICK.lat + 0.005, lng: PICK.lng });
+  const state = { onlineDrivers: new Map(), assignedDriversByRideId: new Map(), rideParticipantsByRideId: new Map(), gpsByRideId: new Map(), routeByRideId: new Map(), pendingMatchesByRideId: new Map() };
+  const wire = [];
+  const producer = createRideEventsProducer({ send: async (_topic, value) => { wire.push(value); }, sendBatch: async (batch) => { for (const m of batch) wire.push(m.value); } });
+  const consumer = createRideRequestedConsumer({ state, rideEnv: { MATCH_RADIUS_KM: '5', MAX_MATCH_ATTEMPTS: '5' }, rideEventsProducer: producer });
+  await consumer.handle(JSON.stringify({ eventType: 'RIDE_REQUESTED', rideId: r.id, riderId, pickup: PICK, destination: DROP, stops: [], fareEstimateNgn: 3000, paymentMethod: 'WALLET', riderOfferNgn: 3000, suggestedFareNgn: 3000, minOfferNgn: 2000, ratePerKmNgn: 300, timestamp: new Date().toISOString() }), { topic: 'ride.events' });
+  try {
+    await prisma.wallet.update({ where: { userId: owing.userId }, data: { balanceNgn: 500 } });
+    assert.equal(await consumer.rescanEmptySearches(), 1);
+    assert.deepEqual(wire.filter((e) => e.eventType === 'RIDE_OFFER_SENT').map((e) => [e.driverId, e.watchOnly === true]), [[owing.id, true], [owing.id, false]]);
+    assert.deepEqual(state.pendingMatchesByRideId.get(r.id).candidates.map((c) => [c.driverId, c.owing === true]), [[owing.id, false]], 'once in the search, as they are now');
+    assert.equal(await consumer.rescanEmptySearches(), 0);
+  } finally {
+    for (const p of state.pendingMatchesByRideId.values()) if (p.timeout) clearTimeout(p.timeout);
+  }
+});
+
+test('the gateway: one who owes gets the card; the rider is not told they have it, their no is not counted, and their card closes with the search', async () => {
+  const redis = await testRedis();
+  try {
+    const riderId = await rider(0);
+    const r = await ride(riderId);
+    const takerA = await driver(); const takerB = await driver();
+    const owing = await driver({ balanceNgn: -2000 });
+    const { deps, toApp } = gateway(redis);
+    const closes = new Date(Date.now() + 1_800_000).toISOString();
+    const sent = (d, extra = {}) => ({ eventType: 'RIDE_OFFER_SENT', rideId: r.id, riderId, driverId: d.id, driverUserId: d.userId, pickup: { address: 'Opebi' }, destination: { address: 'Surulere' }, riderOfferNgn: 5000, expiresAt: closes, bidsCloseAt: closes, ...extra });
+    const wait = () => new Promise((resolve) => setTimeout(resolve, SEARCH_STATUS_DELAY_MS + 100));
+
+    // Only the one who owes has it: their app shows the card, the rider hears nothing.
+    await handleRideEvent(sent(owing, { watchOnly: true }), deps, new Map());
+    await wait();
+    assert.deepEqual(toApp.filter((m) => m.type === 'ride:offer').map((m) => m.userId), [owing.userId], 'the card, as any driver gets it');
+    assert.equal(toApp.filter((m) => m.type === 'ride:search_status').length, 0);
+    assert.equal((await getSearchStatus(redis, r.id)).driversNotified, null, 'nobody the rider is told about');
+    assert.deepEqual(await offeredDriverUsers(redis, r.id), [owing.userId], 'but among those the request reached, so their card closes when it ends');
+
+    // Two who can take it: the rider's count is two, not three.
+    await handleRideEvent(sent(takerA), deps, new Map());
+    await handleRideEvent(sent(takerB), deps, new Map());
+    await handleRideEvent(sent(owing, { watchOnly: true, repriced: true }), deps, new Map());
+    await wait();
+    assert.equal((await getSearchStatus(redis, r.id)).driversNotified, 2);
+    assert.deepEqual(toApp.filter((m) => m.type === 'ride:search_status').map((m) => m.payload.driversNotified), [2]);
+
+    // The one who owes says no: not a driver who passed at this price. One who could have taken it says no: counted.
+    const no = (d) => ({ eventType: 'RIDE_DRIVER_REJECTED', rideId: r.id, riderId, driverId: d.id, reason: 'manual_reject', timestamp: new Date().toISOString() });
+    await handleRideEvent(no(owing), deps, new Map());
+    assert.equal((await situationForRide(redis, r.id, { offerNgn: 5000, usualNgn: 5000, asks: [] })).declined, 0);
+    await handleRideEvent(no(takerA), deps, new Map());
+    assert.equal((await situationForRide(redis, r.id, { offerNgn: 5000, usualNgn: 5000, asks: [] })).declined, 1);
+  } finally {
+    await redis.send('FLUSHDB').catch(() => {});
+    await redis.disconnect().catch(() => {});
+  }
+});
+
+test('crossing the limit takes back the bids they had out: each rider\'s list drops the offer, the driver\'s cards say so, once', async () => {
+  const d = await driver({ balanceNgn: -1500 });
+  const other = await driver({ balanceNgn: 200 });
+  const r1 = await ride(await rider(0)); const r2 = await ride(await rider(0));
+  await bidRow(r1, d, 5200); await bidRow(r2, d, 5400); await bidRow(r1, other, 5000);
+  const sentTo = []; const dropped = [];
+  const registry = { sendToUser: async (userId, type, payload) => { sentTo.push({ userId, type, payload }); } };
+  const pull = (userId) => withdrawDriverFromMarket(registry, userId, async (rideId, riderId, driverId) => { dropped.push([rideId, riderId, driverId]); }, 'driver_owes');
+  const redis = memoryRedis();
+
+  // Both gateway processes hear the same balance news: one of them does it.
+  assert.deepEqual(await Promise.all([pullBidsOfOwingDriver(redis, d.userId, pull), pullBidsOfOwingDriver(redis, d.userId, pull)]), [true, false]);
+  const status = async (r, who) => (await prisma.driverBid.findFirst({ where: { rideId: r.id, driverUserId: who.userId } })).status;
+  assert.deepEqual([await status(r1, d), await status(r2, d), await status(r1, other)], ['WITHDRAWN', 'WITHDRAWN', 'PENDING'], 'theirs only');
+  assert.deepEqual(dropped.sort(), [[r1.id, r1.riderId, d.id], [r2.id, r2.riderId, d.id]].sort(), 'off the ride page\'s and the chat\'s list too');
+  const told = (type) => sentTo.filter((m) => m.type === type).map((m) => [m.userId, m.payload.rideId, m.payload.driverId ?? null, m.payload.reason]).sort();
+  assert.deepEqual(told('ride:driver_rejected'), [[r1.riderId, r1.id, d.id, 'driver_unavailable'], [r2.riderId, r2.id, d.id, 'driver_unavailable']].sort(), 'each rider\'s offers drop theirs');
+  assert.deepEqual(told('ride:bid_withdrawn'), [[d.userId, r1.id, null, 'driver_owes'], [d.userId, r2.id, null, 'driver_owes']].sort(), 'their own cards stop waiting on the rider');
+});
+
+test('the wallet overview asks for the same pull whenever a driver past the limit loads it (a missed balance notice); never for one who is not', async () => {
+  const past = await driver({ balanceNgn: -1200 });
+  const fine = await driver({ balanceNgn: -900 });
+  const SECRET = 'test-secret-that-is-at-least-32-characters-long';
+  const asked = [];
+  const server = http.createServer((req, res) => { void handleWalletOverviewRoute(req, res, { jwtSecret: SECRET, publisher: {}, paymentsClient: {}, onDriverOwing: (userId) => asked.push(userId) }); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const overview = async (userId) => (await fetch(`http://127.0.0.1:${server.address().port}/wallet/overview`, { headers: { authorization: `Bearer ${createLocalAccessToken(userId, SECRET)}` } })).json();
+    const a = await overview(past.userId);
+    assert.deepEqual([a.driverPaused, a.owedNgn], [true, 1200]);
+    assert.equal((await overview(fine.userId)).driverPaused, false);
+    assert.deepEqual(asked, [past.userId]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

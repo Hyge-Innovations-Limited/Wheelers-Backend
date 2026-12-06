@@ -135,6 +135,9 @@ export const RideOfferSentEvent = BaseRideEvent.extend({
   // pickup is near their drop-off. Their app labels the card so nobody
   // abandons the rider they have; the distances above are from that drop-off.
   afterCurrentTrip:      z.boolean().optional(),
+  // This driver owes Wheelers past the cash limit: they are shown the request and cannot take it until they top
+  // up. The gateway leaves them out of the rider's "N drivers have your request" and of the declines it counts.
+  watchOnly:             z.boolean().optional(),
   // The rider changed their price: this re-sends the offer to a driver who had it.
   // The gateway pushes "New price ₦X" to a driver whose app is not connected.
   repriced:              z.boolean().optional(),

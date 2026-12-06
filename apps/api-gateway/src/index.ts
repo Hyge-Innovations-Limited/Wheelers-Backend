@@ -140,6 +140,8 @@ import { handleNinPromptRoute, handleRiderNinRoute } from "./http/rider-nin.rout
 import { handleDriverFaceCheckRoute } from "./http/driver-face-check.route";
 import { sweepFaceChecks, type FaceCheckDeps } from "./face/face-check";
 import { startWalletLive } from "./wallet/live";
+import { pullBidsOfOwingDriver } from "./rides/cash-owed";
+import { withdrawDriverFromMarket } from "./websocket/driver-offline-grace";
 import { setRidePageStateBuilder } from "./rides/ride-page-live";
 import { ADMIN_LOCKED_BODY, adminAreaLocked, handleAdminAreaLockRoute, isLockedAdminPath } from "./admin/area-lock";
 import { createTripChatService } from "./trip-chat/service";
@@ -678,8 +680,17 @@ async function bootstrap(): Promise<void> {
 
   // The live wallet (wallet/live.ts): every balance, hold and money-history change, from the database, to the person's
   // open app on this process. No app polls for it.
+  // A driver whose new balance is past the cash limit (rides/cash-owed.ts): the bids they have out are taken back at
+  // once. Set further down, when the market's own withdrawal can be built; news before that changes no bid.
+  let onDriverOwing: ((userId: string) => void) | null = null;
   const walletLive = process.env["DATABASE_URL"]
-    ? startWalletLive({ databaseUrl: process.env["DATABASE_URL"], deliver: (userId, type, payload) => registry.sendToOwnSockets(userId, type, payload) })
+    ? startWalletLive({
+        databaseUrl: process.env["DATABASE_URL"],
+        deliver: (userId, type, payload) => {
+          registry.sendToOwnSockets(userId, type, payload);
+          if (payload["driverPaused"] === true) onDriverOwing?.(userId);
+        },
+      })
     : null;
 
   // The driver's face check before every ride (face/face-check.ts; FACE_CHECK off | shadow | on). Frames apart from papers.
@@ -787,6 +798,7 @@ async function bootstrap(): Promise<void> {
     paymentsClient,
     redisClient: redisCommandClient,
     pinPolicy: gatewayEnv.APP_WITHDRAWAL_PIN_POLICY,
+    onDriverOwing: (userId: string) => onDriverOwing?.(userId),
   };
 
   const kycDeps = {
@@ -2927,10 +2939,16 @@ async function bootstrap(): Promise<void> {
         }
       : undefined;
 
+  const dropWithdrawnBid = (rideId: string, riderId: string, driverId: string) =>
+    dropBidFromWhatsappRide({ redisClient: redisCommandClient, whatsappNotifier: whatsappSenderForBids }, rideId, riderId, driverId);
+  onDriverOwing = (userId) => {
+    void pullBidsOfOwingDriver(redisCommandClient, userId, (driverUserId) => withdrawDriverFromMarket(registry, driverUserId, dropWithdrawnBid, 'driver_owes'))
+      .catch((error) => console.warn('[cash] could not take back an owing driver\'s bids', { userId, error: error instanceof Error ? error.message : String(error) }));
+  };
+
   createGatewayWebSocketServer({
     server,
-    dropWithdrawnBid: (rideId: string, riderId: string, driverId: string) =>
-      dropBidFromWhatsappRide({ redisClient: redisCommandClient, whatsappNotifier: whatsappSenderForBids }, rideId, riderId, driverId),
+    dropWithdrawnBid,
     jwtSecret: gatewayEnv.JWT_SECRET,
     allowedOrigins,
     idleTimeoutMs: Number(gatewayEnv.WS_IDLE_TIMEOUT_MS),

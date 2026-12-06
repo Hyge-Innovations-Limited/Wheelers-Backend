@@ -54,6 +54,15 @@ export async function noteOfferSent(
   return { driversNotified: count > 0 ? count : null, bidsCloseAt: closes, changed: Number(added) === 1 || closeChanged };
 }
 
+/**
+ * Whether this driver is one the rider was told has the request. A driver who owes past the cash limit is sent it
+ * to look at and is not. When Redis cannot say, yes: that is what was true before the question existed.
+ */
+export async function wasNotified(redis: RedisClient, rideId: string, driverId: string): Promise<boolean> {
+  const is = await redis.send('SISMEMBER', notifiedKey(rideId), driverId).catch(() => 1);
+  return Number(is) === 1;
+}
+
 /** The driver account the request reached, so a cancelled search can be cleared from every screen it is on. */
 export async function noteOfferedDriverUser(redis: RedisClient, rideId: string, driverUserId: string): Promise<void> {
   await redis.send('SADD', offeredUsersKey(rideId), driverUserId).catch(() => undefined);

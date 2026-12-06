@@ -1,4 +1,4 @@
-import { GoogleMapsRoutePlanner, RIDE, VITALS_KEEP_MS, VITALS_KEY, createVitalsSampler, loadWorkspaceEnv, startAlerts, validateRideEnv, validateSharedEnv } from '@wheleers/config';
+import { GoogleMapsRoutePlanner, RIDE, owesPastLimit, VITALS_KEEP_MS, VITALS_KEY, createVitalsSampler, loadWorkspaceEnv, startAlerts, validateRideEnv, validateSharedEnv } from '@wheleers/config';
 import { hostname } from 'node:os';
 import { createConsumer, createProducer, onShutdown } from '@wheleers/kafka-client';
 import { safeParseKafkaEvent, TOPICS } from '@wheleers/kafka-schemas';
@@ -17,7 +17,7 @@ import { startScheduledRideDispatcher } from './handlers/scheduled-rides.handler
 import { createTripLifecycleHandler } from './handlers/trip-lifecycle.handler';
 import type { RideRequestedEvent } from '@wheleers/kafka-schemas';
 import IORedis from 'ioredis';
-import { driverPresence, pricingClient } from '@wheleers/db';
+import { driverPresence, pricingClient, walletClient } from '@wheleers/db';
 
 export type OnlineDriver = {
   driverId: string;
@@ -34,7 +34,16 @@ export type OnlineDriver = {
    * abandons a rider for it; distanceKm is measured from that drop-off.
    */
   afterCurrentTrip?: boolean;
+  /**
+   * Owes Wheelers past the cash limit (driverClient.findNearby): sent the request to look at, never to take. The
+   * gateway refuses their bid and leaves them out of what the rider is told; here they do not count as a driver
+   * the search has reached.
+   */
+  owing?: boolean;
 };
+
+/** The drivers of a list who can take the ride: not the ones who owe past the cash limit. */
+export const whoCanTake = <T extends { owing?: boolean }>(drivers: T[]): T[] => drivers.filter((d) => !d.owing);
 
 export type RideGpsState = {
   rideId: string;
@@ -220,8 +229,13 @@ async function bootstrap(): Promise<void> {
     onDriverOnline: async (event) => {
       // Check pending ride searches and send offers to this newly-online driver
       const radiusKm = Number(rideEnv.MATCH_RADIUS_KM);
-      const driver = state.onlineDrivers.get(event.driverId);
-      if (!driver) return;
+      const online = state.onlineDrivers.get(event.driverId);
+      if (!online) return;
+      if (state.pendingMatchesByRideId.size === 0) return;
+      // Owes past the cash limit: they are sent the open searches to look at, marked so the rider's side leaves them out.
+      // One read per driver coming online, and only while a search is open.
+      const wallet = await walletClient.findByUserId(online.userId).catch(() => null);
+      const driver: OnlineDriver = wallet && owesPastLimit(Number(wallet.balanceNgn)) ? { ...online, owing: true } : online;
 
       for (const [rideId, pending] of state.pendingMatchesByRideId) {
         // A group ride whose driver already accepted is not still "pending" —
@@ -243,9 +257,8 @@ async function bootstrap(): Promise<void> {
         );
         // In range, or sent to this driver by an operator (however far).
         if (dist <= radiusKm || pending.directedDriverIds?.has(event.driverId)) {
-          if (!pending.candidates.some((c) => c.driverId === event.driverId)) {
-            pending.candidates.push(driver);
-          }
+          // In as they are now: one who owed the last time and has topped up is a driver who can take it.
+          pending.candidates = [...pending.candidates.filter((c) => c.driverId !== event.driverId), driver];
           // The search's own clock: a driver coming back online sees the time
           // actually left, not a fresh half hour.
           const expiresAt = new Date(pending.closesAt ?? Date.now() + RIDE.OFFER_TTL_SECONDS * 1000);

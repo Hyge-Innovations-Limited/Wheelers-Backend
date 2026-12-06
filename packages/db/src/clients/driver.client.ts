@@ -72,13 +72,34 @@ interface NearbyRow {
   vehiclePlate: string | null;
   vehicleModel: string | null;
   distanceKm:   number;
+  /** Owes Wheelers past the cash limit: sent the request to look at, never to take (see OWING_WATCHERS). */
+  owing?:       boolean;
 }
 
 /**
- * Pay with cash (Timi, 18 Nov 2026): a driver who owes Wheelers more than CASH_OWED_LIMIT_NGN (their wallet below
- * -₦1,000) is not sent new requests. A driver with no wallet owes nothing.
+ * Pay with cash (Timi, 18 Nov 2026): a driver's wallet goes below zero by Wheelers' share of each cash ride. One who
+ * owes more than CASH_OWED_LIMIT_NGN (their wallet below -₦1,000) cannot take a ride until they top up.
+ *
+ * Timi, 6 Dec 2026: they still SEE requests ("he'll see me till he pays"), so they know what they are missing; the
+ * rider never sees them. So findNearby returns them marked `owing`, after the drivers who can take the ride and
+ * never in place of one: they are not counted in `limit`, and there are at most OWING_WATCHERS of them. The gateway
+ * refuses their bid (rides/cash-owed.ts) and leaves them out of what the rider is told. A driver with no wallet owes
+ * nothing.
  */
-const NOT_OWING_PAST_LIMIT = { NOT: { user: { wallet: { is: { balanceNgn: { lt: -CASH_OWED_LIMIT_NGN } } } } } };
+export const OWING_WATCHERS = 25;
+const owesPastLimit = (balanceNgn: unknown): boolean => balanceNgn !== null && balanceNgn !== undefined && Number(balanceNgn) < -CASH_OWED_LIMIT_NGN;
+
+/** The nearest `limit` who can take the ride, then the nearest OWING_WATCHERS who owe. `rows` is nearest first. */
+function takersThenWatchers<T extends { owing?: boolean }>(rows: T[], limit: number): T[] {
+  const takers: T[] = [];
+  const watchers: T[] = [];
+  for (const row of rows) {
+    if (row.owing) { if (watchers.length < OWING_WATCHERS) watchers.push(row); }
+    else if (takers.length < limit) takers.push(row);
+    if (takers.length >= limit && watchers.length >= OWING_WATCHERS) break;
+  }
+  return [...takers, ...watchers];
+}
 
 /** Matching has always required a driver to have been heard from this recently. */
 const LIVE_WINDOW_SECONDS = 90;
@@ -86,8 +107,8 @@ const LIVE_WINDOW_SECONDS = 90;
 // Haversine inside raw SQL: ONLINE, approved drivers within radiusKm, heard
 // from inside the window, nearest first. This is how matching worked before
 // presence moved to Redis, and it is what answers when Redis cannot.
-const findNearbyInPostgres = (lat: number, lng: number, radiusKm: number, limit: number, windowSeconds: number) =>
-  prisma.$queryRaw<NearbyRow[]>`
+const findNearbyInPostgres = async (lat: number, lng: number, radiusKm: number, limit: number, windowSeconds: number): Promise<NearbyRow[]> => {
+  const rows = await prisma.$queryRaw<NearbyRow[]>`
     SELECT
       d.id,
       d."userId",
@@ -96,6 +117,8 @@ const findNearbyInPostgres = (lat: number, lng: number, radiusKm: number, limit:
       d.rating,
       d."vehiclePlate",
       d."vehicleModel",
+      -- Owes Wheelers more than the cash limit (cash rides' fees): sent the request to look at only.
+      EXISTS (SELECT 1 FROM "Wallet" w WHERE w."userId" = d."userId" AND w."balanceNgn" < ${-CASH_OWED_LIMIT_NGN}) AS "owing",
       ROUND(CAST(
         6371 * acos(
           cos(radians(${lat})) * cos(radians(d.lat)) *
@@ -114,8 +137,6 @@ const findNearbyInPostgres = (lat: number, lng: number, radiusKm: number, limit:
       -- Ghost drivers absorbed candidate slots and swallowed offers into
       -- dead sockets while live drivers saw silence.
       AND d."lastSeenAt" > now() - (${windowSeconds} * interval '1 second')
-      -- Owes Wheelers more than the cash limit (cash rides' fees): no new requests until a deposit.
-      AND NOT EXISTS (SELECT 1 FROM "Wallet" w WHERE w."userId" = d."userId" AND w."balanceNgn" < ${-CASH_OWED_LIMIT_NGN})
       AND (
         6371 * acos(
           cos(radians(${lat})) * cos(radians(d.lat)) *
@@ -123,9 +144,12 @@ const findNearbyInPostgres = (lat: number, lng: number, radiusKm: number, limit:
           sin(radians(${lat})) * sin(radians(d.lat))
         )
       ) <= ${radiusKm}
-    ORDER BY "distanceKm" ASC
-    LIMIT ${limit}
+    -- Those who can take the ride first, so the ones who owe never push one of them past the limit.
+    ORDER BY "owing" ASC, "distanceKm" ASC
+    LIMIT ${limit + OWING_WATCHERS}
   `;
+  return takersThenWatchers(rows.map((row) => ({ ...row, owing: row.owing === true ? true : undefined })), limit);
+};
 
 /**
  * The driver as they were just before a change of status: what they were, and
@@ -194,16 +218,17 @@ export const driverClient = {
     }
     if (near.length === 0) return [];
 
+    // The wallet comes in the same read: who owes past the cash limit is known without asking again.
     const rows = await prisma.driver.findMany({
-      where: { id: { in: near.map((n) => n.driverId) }, status: 'ONLINE', kycStatus: 'APPROVED', ...NOT_OWING_PAST_LIMIT },
-      select: { id: true, userId: true, rating: true, vehiclePlate: true, vehicleModel: true },
+      where: { id: { in: near.map((n) => n.driverId) }, status: 'ONLINE', kycStatus: 'APPROVED' },
+      select: { id: true, userId: true, rating: true, vehiclePlate: true, vehicleModel: true, user: { select: { wallet: { select: { balanceNgn: true } } } } },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
-    const result: NearbyRow[] = [];
+    const found: NearbyRow[] = [];
     for (const n of near) {
       const row = byId.get(n.driverId);
       if (!row) continue;
-      result.push({
+      found.push({
         id: row.id,
         userId: row.userId,
         lat: n.lat,
@@ -212,10 +237,10 @@ export const driverClient = {
         vehiclePlate: row.vehiclePlate,
         vehicleModel: row.vehicleModel,
         distanceKm: n.distanceKm,
+        ...(owesPastLimit(row.user?.wallet?.balanceNgn) ? { owing: true } : {}),
       });
-      if (result.length >= limit) break;
     }
-    return result;
+    return takersThenWatchers(found, limit);
   },
 
   /**

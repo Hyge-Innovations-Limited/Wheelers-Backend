@@ -116,7 +116,7 @@ import type { CatchupItem } from '../whatsapp-flows/page-catchup';
 import type { RidePageChatEvent } from '../http/ride-page.route';
 import type { DriverKycStorage } from '../storage/driver-kyc-storage';
 import type { GatewayPublisher } from '../websocket/publisher';
-import { getSearchStatus, noteOfferSent, noteOfferedDriverUser, offeredDriverUsers } from '../rides/search-status';
+import { getSearchStatus, noteOfferSent, noteOfferedDriverUser, offeredDriverUsers, wasNotified } from '../rides/search-status';
 import { noteDeclined, noteFinishingSent, situationForRide, type SearchSituation } from '../rides/search-situation';
 import { autoAcceptOffAtStart, autoAcceptPriceChanged, autoAcceptToldChat, autoBookedDriver, clearAutoAcceptBooked, tryAutoAccept, type AutoAcceptDeps } from '../rides/auto-accept';
 import { acceptPublishingFor, acceptSentFor, BOOKING_LOCK_HOLD_MS, BOOKING_LOCK_WAIT_MS, clearAcceptSent, isSearchEnded, markSearchEnded, releaseBookingLock, takeBookingLock } from '../rides/booking-lock';
@@ -1142,11 +1142,15 @@ export async function handleRideEvent(
       // With the box off, a stored note (chat search again, a ride for later, a row rebuild) goes to no bidder.
       ...(event.tripDetails ? { tripDetails: tripDetailsBoxOn() ? tripDetailsForOffer(event.tripDetails) : withoutNote(tripDetailsForOffer(event.tripDetails)) } : {}),
     });
-    // The rider's waiting screen: drivers who saw the price, and the search's clock.
-    if (event.afterCurrentTrip) await noteFinishingSent(deps.redisClient, event.rideId, event.driverId).catch(() => undefined);
-    const status = await noteOfferSent(deps.redisClient, event.rideId, event.driverId, event.bidsCloseAt ?? event.expiresAt).catch(() => null);
+    // The rider's waiting screen: drivers who saw the price, and the search's clock. A driver who owes past the cash
+    // limit (watchOnly) sees the request and cannot take it: the rider is told nothing of them. They are still among
+    // the accounts the request reached, so their card closes when the search does.
+    if (!event.watchOnly) {
+      if (event.afterCurrentTrip) await noteFinishingSent(deps.redisClient, event.rideId, event.driverId).catch(() => undefined);
+      const status = await noteOfferSent(deps.redisClient, event.rideId, event.driverId, event.bidsCloseAt ?? event.expiresAt).catch(() => null);
+      if (status?.changed) sendSearchStatusSoon(deps, event.riderId, event.rideId, { driversNotified: status.driversNotified, bidsCloseAt: status.bidsCloseAt });
+    }
     await noteOfferedDriverUser(deps.redisClient, event.rideId, event.driverUserId).catch(() => undefined);
-    if (status?.changed) sendSearchStatusSoon(deps, event.riderId, event.rideId, { driversNotified: status.driversNotified, bidsCloseAt: status.bidsCloseAt });
     // The rider changed their price: the driver hears it by push too.
     if (event.repriced) {
       await pushDriver(deps, event.driverUserId, {
@@ -2352,7 +2356,8 @@ export async function handleRideEvent(
       await driverBidClient.markWithdrawn(event.rideId, event.driverId).catch(() => {});
       await dropBidFromWhatsappRide(deps, event.rideId, event.riderId, event.driverId);
       // A driver who said no: "3 drivers passed at ₦2,800" when most did and the price is under the usual one.
-      await noteDeclined(deps.redisClient, event.rideId, event.driverId).catch(() => undefined);
+      // Only one the rider was told has the request: a driver who owes past the cash limit could not have said yes.
+      if (await wasNotified(deps.redisClient, event.rideId, event.driverId)) await noteDeclined(deps.redisClient, event.rideId, event.driverId).catch(() => undefined);
       const status = await getSearchStatus(deps.redisClient, event.rideId).catch(() => null);
       if (status) sendSearchStatusSoon(deps, event.riderId, event.rideId, status);
     }

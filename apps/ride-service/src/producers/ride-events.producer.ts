@@ -153,6 +153,8 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
           plannedDurationSeconds: rideRequested.plannedDurationSeconds,
           ...pickupProximity(driver, rideRequested.pickup),
           ...(driver.afterCurrentTrip ? { afterCurrentTrip: true } : {}),
+          // Owes past the cash limit: they see it, the rider's count and advice do not see them.
+          ...(driver.owing ? { watchOnly: true } : {}),
           expiresAt: expiresAt.toISOString(),
           // Same instant as expiresAt — the card and the auction are one
           // clock now. Sent under its own name so clients state intent.
@@ -246,6 +248,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
         plannedDistanceKm: rideRequested.plannedDistanceKm,
         plannedDurationSeconds: rideRequested.plannedDurationSeconds,
         ...pickupProximity(driver, rideRequested.pickup),
+        ...(driver.owing ? { watchOnly: true } : {}),
         expiresAt: expiresAt.toISOString(),
         // The new price restarted the search: the same clock under its own name, as a first offer carries it.
         bidsCloseAt: expiresAt.toISOString(),
