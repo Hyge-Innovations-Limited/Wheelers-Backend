@@ -33,6 +33,7 @@ import { clearSaidTripDetails, searchTripDetails } from '../whatsapp/trip-detail
 import { startSearchClock } from './search-status';
 import { acceptSentFor, BOOKING_LOCK_WAIT_MS, clearPublishing, isSearchEnded, notePublishing, markSearchEnded, clearSearchEnded, noteAcceptSent, releaseBookingLock, releaseStaleHoldForOther, takeBookingLock } from './booking-lock';
 import { tripOfSeat } from './group-trip';
+import { tripHasStarted } from './trip-started';
 
 /**
  * What a WhatsApp rider can DO to their booking, as plain functions with plain
@@ -597,6 +598,8 @@ export async function cancelWhatsappRide(
   if (meta && meta.riderId !== riderId) return { ok: false };
 
   const ride = await rideClient.findById(rideId).catch(() => null);
+  // A link opened again after Start never cancels the trip: from Start the only way out is End (rides/trip-started.ts).
+  if (await tripHasStarted(deps.redisClient, ride)) return { ok: false };
   // Over in the gateway's eyes now, before the ride service writes the row: auto-accept stays off it.
   await markSearchEnded(deps.redisClient, rideId);
   try {

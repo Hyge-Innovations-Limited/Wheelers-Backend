@@ -717,12 +717,17 @@ test('cancel a booked trip: the app\'s ride:cancel with the reason, the page goe
   assert.equal(events.length, 1);
 });
 
-test('cancel during the trip is allowed (as in the app); with no driver yet it is the search\'s cancel instead', async () => {
+test('no cancel once the trip has started (Timi, 9 Dec 2026): no reasons on the page, refused if sent; with no driver yet it is the search\'s cancel instead', async () => {
   const { deps, events } = world();
   const { rider } = await bookedTrip('IN_PROGRESS');
-  const done = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Driver is not moving' });
-  assert.equal(done.status, 200);
-  assert.equal(events[0].reason, 'Driver is not moving');
+  const state = (await call(deps, rider, 'GET', '/ride-page/state')).body;
+  assert.equal(state.phase, 'confirmed');
+  assert.deepEqual(state.rideCancelReasons, [], 'so the page shows no Cancel ride');
+  assert.ok('supportContact' in state, 'Support and Emergency stay');
+  const refused = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Driver is not moving' });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'TRIP_STARTED');
+  assert.equal(events.length, 0, 'no RIDE_CANCELLED, so no refund');
 
   const searching = await makeRider();
   await makeRide(searching, { status: 'MATCHING' });

@@ -42,6 +42,7 @@ import { answerGroupOffer, formedGroupForRide, GroupLiveError, offerForRide, off
 import { answerCounter, counterAskFor, formedSeatView, groupNoteFor, GroupTripError, riderGroupView } from '../rides/group-trip';
 import { overLimit } from '../trip-chat/limits';
 import { LIVE_TRIP_STATUSES, TRIP_MAX_STOPS as MAX_TRIP_STOPS } from '../rides/live-trip';
+import { TRIP_STARTED_MESSAGE, tripHasStarted } from '../rides/trip-started';
 import {
   cancelWhatsappRide,
   changeRiderOffer,
@@ -402,7 +403,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
       phase: 'confirmed' as const, rideId: trip.rideId, balanceNgn, route: trip.route, offerNgn: trip.fareNgn,
       // Plan your trip, pre-filled, to change where it goes.
       places: trip.places,
-      ...(await tripExtras(userId)),
+      ...(await tripExtras(userId, await tripHasStarted(deps.redisClient, { id: trip.rideId, status: trip.status }))),
       driver: {
         // With Live call on, the number is not sent: Call is a Live call (callUrl).
         name: trip.driver.name, phone: deps.liveCallEnabled ? null : trip.driver.phone, rating: trip.driver.rating, totalRides: trip.driver.totalRides,
@@ -465,7 +466,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
           phase: 'confirmed' as const, rideId, balanceNgn, route, offerNgn: meta.offerNgn,
           trip: null,
           places: placesOf(meta),
-          ...(await tripExtras(userId)),
+          ...(await tripExtras(userId, state === 'in_progress' || await tripHasStarted(deps.redisClient, { id: rideId }))),
           // Live call on: Call dials through Wheelers (the trip page), and the number is not sent.
           ...(deps.liveCallEnabled ? { callUrl: `${tripPageUrl('', deps.jwtSecret, userId, rideId)}&dial=1` } : {}),
           driver: accepted ? {
@@ -635,11 +636,14 @@ const OWN_WORDS_MAX = 140;
 /** As many stops as the app allows on a trip (MAX_ADDITIONAL_STOPS), for changing a booked trip's route. */
 export const TRIP_MAX_STOPS = MAX_TRIP_STOPS;
 
-/** On a booked trip: the cancel reasons, who to reach for help (Quick Actions' support), the Emergency kinds, an open SOS. */
-async function tripExtras(userId: string) {
+/**
+ * On a booked trip: the cancel reasons, who to reach for help (Quick Actions' support), the Emergency kinds, an open SOS.
+ * Once the trip has started there are no cancel reasons, so the page shows no Cancel ride (rides/trip-started.ts).
+ */
+async function tripExtras(userId: string, started: boolean) {
   const alert = await safetyAlertClient.findOpenForUser(userId).catch(() => null);
   return {
-    rideCancelReasons: [...RIDE_CANCEL_REASONS],
+    rideCancelReasons: started ? [] : [...RIDE_CANCEL_REASONS],
     supportContact: supportContact(),
     // The app's Emergency choices, in its order (POST /ride-page/sos { kind }).
     sosKinds: SOS_KINDS.map((k) => k.label),
@@ -1498,6 +1502,8 @@ async function handleCancelRide(req: IncomingMessage, res: ServerResponse, deps:
   const reason = words || picked;
 
   const ride = await bookedTrip(deps, userId);
+  // From Start the only way out is End (rides/trip-started.ts); a page opened before Start still shows the button.
+  if (await tripHasStarted(deps.redisClient, ride)) throw new PageError(TRIP_STARTED_MESSAGE, 409, 'TRIP_STARTED');
   await cancelOnPage(deps, ride.id, () => handleRideMessage('ride:cancel', { rideId: ride.id, driverId: ride.driverId, reason }, riderAuth(userId), deps.publisher, deps.routePlanner as never, deps.redisClient));
   await clearActiveRideIfMatches(deps.redisClient, userId, ride.id).catch(() => false);
   await clearPendingAccept(deps.redisClient, userId).catch(() => undefined);

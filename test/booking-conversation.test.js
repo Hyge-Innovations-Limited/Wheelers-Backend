@@ -3039,6 +3039,30 @@ test('IN A TRIP the bot is quiet: whatever they type gets the driver line, the r
   assert.deepEqual(list.action.sections.flatMap((s) => s.rows.map((r) => r.id)), ['qa_current', 'qa_deposit'], 'mid-ride: the trip and money for it, nothing else');
 });
 
+test('IN A TRIP that has started, "cancel" is refused in the chat (Timi, 9 Dec 2026): no reason asked, nothing cancelled', async () => {
+  const at = await searchingRider(10_000);
+  await bidState.setRideState(at.redis, at.rideId, 'in_progress');
+  await prisma.ride.update({ where: { id: at.rideId }, data: { status: 'IN_PROGRESS' } });
+  await say(at.deps, at.who, 'cancel');
+  assert.match(textOf(last(at.sent)), /trip has started, so it can't be cancelled/);
+  assert.notEqual(await bidState.getBookingStage(at.redis, at.user.id), 'awaiting_cancel_reason');
+  assert.equal(at.publishedEvents().filter((e) => e.eventType === 'RIDE_CANCELLED').length, 0);
+});
+
+test('the trip starts while the rider is giving a cancel reason: the reason cancels nothing', async () => {
+  const at = await searchingRider(10_000);
+  await bidState.setRideState(at.redis, at.rideId, 'confirmed');
+  await say(at.deps, at.who, 'cancel');
+  assert.equal(await bidState.getBookingStage(at.redis, at.user.id), 'awaiting_cancel_reason');
+  // The driver taps Start now.
+  await at.redis.set(`ride:started:${at.rideId}`, '1');
+  await say(at.deps, at.who, 'My plans changed');
+  assert.match(textOf(last(at.sent)), /trip has started, so it can't be cancelled/);
+  assert.equal(await bidState.getBookingStage(at.redis, at.user.id), null);
+  assert.equal(await bidState.getActiveRide(at.redis, at.user.id), at.rideId, 'the trip is still theirs');
+  assert.equal(at.publishedEvents().filter((e) => e.eventType === 'RIDE_CANCELLED').length, 0);
+});
+
 test('ONE open search per rider: a new request ends the older one — silently, with its hold released, wherever it came from', async () => {
   const { handleRideEvent } = require('../apps/api-gateway/dist/kafka/consumer.js');
   const { createRideRequestedConsumer } = require('../apps/ride-service/dist/consumers/ride-requested.consumer.js');

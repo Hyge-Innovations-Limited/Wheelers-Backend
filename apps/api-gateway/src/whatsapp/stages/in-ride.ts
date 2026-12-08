@@ -16,6 +16,7 @@ import { depositNeededFor, validateRiderOffer } from '@wheleers/config';
 import type { StageContext } from '../stage-context';
 import { priceCheckLines } from '../../whatsapp-flows/trip-text';
 import { tripOfSeat } from '../../rides/group-trip';
+import { TRIP_STARTED_MESSAGE, tripHasStarted } from '../../rides/trip-started';
 
 /** The inRide stage of the chat, carved out of handleIncomingMetaMessage. Returns true when it answered the message. */
 export async function inRide(ctx: StageContext): Promise<boolean> {
@@ -29,6 +30,11 @@ export async function inRide(ctx: StageContext): Promise<boolean> {
     const confirmedStates = ['confirmed', 'in_progress', 'driver_assigned'];
     if (rideState && confirmedStates.includes(rideState)) {
       if (isCancelCommand(incomingMessage)) {
+        // From Start the only way out is End (rides/trip-started.ts): no reason is asked, nothing is cancelled.
+        if (rideState === 'in_progress' || await tripHasStarted(deps.redisClient, { id: activeRideId })) {
+          await replyAndLog(deps, phone, incomingMessage, TRIP_STARTED_MESSAGE);
+          return true;
+        }
         await setBookingStage(deps.redisClient, user.id, 'awaiting_cancel_reason');
         await sendMetaReply(deps, phone, CANCELLATION_REASON_PROMPT);
         return true;

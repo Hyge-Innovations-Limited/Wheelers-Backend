@@ -42,6 +42,7 @@ import { awaitingPrice } from '../whatsapp/stages/awaiting-price';
 import { rememberLastInbound } from '../whatsapp-flows/ride-reactions';
 import { recordInboundWhatsapp } from '../whatsapp/transcript';
 import { getHeaderValue, isValidMetaSignature, replyAndLog, sendMetaFlowMessage, sendMetaReply, sendTypingIndicator, sendWhatsappText } from '../whatsapp/send';
+import { TRIP_STARTED_MESSAGE, tripHasStarted } from '../rides/trip-started';
 import { CANCELLATION_REASON_PROMPT, MetaMessageInfo, NONE_OF_THESE, extractMetaFailures, extractMetaMessages, extractMetaStatuses, isAffirmativeReply, isBookingOpener, isCancelCommand, isWholeNewTrip, isGroupCancelCommand, isGroupStatusCommand, isWithdrawalStage, isWithdrawalStatusCommand, parseCancellationReason, stripDirectionPrefix } from '../whatsapp/parse';
 import { askIfFarPlaceIsMeant, bookingIntentGroq, sendPlaceChoices, takePickedPlace } from '../whatsapp/places';
 import { BOOKING_START_PROMPT, ROUTE_PLAN_FAILED_REPLY, TIMED_OUT_REPLY, buildGroupSuggestionLine, forgetBookingInProgress, handleTripTap, planRouteSafe, replanPendingRoute, ridePageUrl, samePlacePair, sendQuoteWithPriceButton, startBookingOver } from '../whatsapp/trip';
@@ -433,6 +434,13 @@ export async function handleIncomingMetaMessage(
           { role: 'assistant', content: CANCELLATION_REASON_PROMPT },
         ]);
         await sendMetaReply(deps, phone, CANCELLATION_REASON_PROMPT);
+        return;
+      }
+
+      // Started while they were giving a reason: from Start the only way out is End (rides/trip-started.ts).
+      if (activeRideId && await tripHasStarted(deps.redisClient, await rideClient.findById(activeRideId).catch(() => null) ?? { id: activeRideId })) {
+        await clearBookingStage(deps.redisClient, user.id);
+        await replyAndLog(deps, phone, incomingMessage, TRIP_STARTED_MESSAGE);
         return;
       }
 

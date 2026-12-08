@@ -1,6 +1,7 @@
 import { drivesGroupTrips, GroupTripError, leaveTrip, mirrorTrip, skipSeat, tripOfSeat } from '../../rides/group-trip';
 import { randomUUID } from 'crypto';
 import { checkTripCodeAtStart } from '../../rides/trip-code';
+import { TRIP_STARTED_MESSAGE, tripHasStarted } from '../../rides/trip-started';
 import { settleWaitingAtStart } from '../../rides/waiting';
 import type { RedisClient } from '../../redis/client';
 import {
@@ -961,6 +962,8 @@ export async function handleRideMessage(
       if (ride.groupRole === 'TRIP') throw new Error('This ride is not yours to cancel.');
       // One rider of a group is left only by Continue without them (after their free minutes).
       if (ride.groupRole === 'SEAT' && cancelledBy === 'driver') throw new Error('Use Continue without them at their pickup.');
+      // From Start the only way out is End, for either side (rides/trip-started.ts).
+      if (await tripHasStarted(redis, ride)) throw new Error(TRIP_STARTED_MESSAGE);
     }
 
     // A rider ending their search: over in the gateway's eyes now, before the ride service writes the row.
