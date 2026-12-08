@@ -112,7 +112,7 @@ const appAccept = (w, riderId, r, d, fare, paymentMethod) => handleRideMessage('
 test('a cash trip ends: Wheelers\' share comes off the driver\'s wallet once, Wheelers is credited, the ride carries the split', async () => {
   const d = await driver({ balanceNgn: 2000 });
   const r = await cashTrip(d);
-  const fees = calculateRideFees(5000, 4);
+  const fees = calculateRideFees(5000);
   const before = await platformBalance();
 
   const taken = await walletClient.takeCashRideFees({ rideId: r.id, fareNgn: 5000 });
@@ -137,7 +137,7 @@ test('a cash trip ends: Wheelers\' share comes off the driver\'s wallet once, Wh
 test('a driver with nothing in the wallet goes below zero by the fees (the wallet is marked as allowed to); one with no wallet gets one', async () => {
   const d = await driver({ balanceNgn: 0 });
   const r = await cashTrip(d);
-  const fees = calculateRideFees(5000, 4);
+  const fees = calculateRideFees(5000);
   await walletClient.takeCashRideFees({ rideId: r.id, fareNgn: 5000 });
   const w = await prisma.wallet.findUnique({ where: { userId: d.userId } });
   assert.equal(Number(w.balanceNgn), -fees.platformTotalNgn);
@@ -175,7 +175,7 @@ test('wallet-service: RIDE_COMPLETED on a cash ride takes the fees once and tell
   };
   await consumer.handle(event, {});
   await consumer.handle(event, {});   // redelivered
-  const fees = calculateRideFees(5000, 4);
+  const fees = calculateRideFees(5000);
   assert.equal(await balanceOf(d.userId), 500 - fees.platformTotalNgn);
   assert.equal(debited.length, 1, 'one wallet update to the driver, not two');
   assert.deepEqual([debited[0].debitType, debited[0].amountNgn, debited[0].userId], ['cash_ride_fee', fees.platformTotalNgn, d.userId]);
@@ -190,7 +190,7 @@ test('the admin money check: a cash trip adds to "cash fees owed" on both sides,
   await walletClient.takeCashRideFees({ rideId: r.id, fareNgn: 5000 });
   await prisma.ride.update({ where: { id: r.id }, data: { status: 'COMPLETED', completedAt: new Date(), fareFinalNgn: 5000 } });
   const after = byKey(await adminAnalyticsClient.reconcile(range));
-  const owed = calculateRideFees(5000, 4).platformTotalNgn;
+  const owed = calculateRideFees(5000).platformTotalNgn;
   const delta = (key, side) => Math.round((after[key][side].value - before[key][side].value) * 100) / 100;
   assert.deepEqual([delta('cashFees', 'left'), delta('cashFees', 'right')], [owed, owed]);
   assert.deepEqual([delta('fees', 'left'), delta('fees', 'right')], [owed, owed], 'Wheelers\' fee income counts it');

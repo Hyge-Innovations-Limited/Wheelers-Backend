@@ -124,9 +124,22 @@ async function settledRide(fareNgn, pricingVersion) {
   };
 }
 
-test('a new ride settles by version 4: the ₦300 WhatsApp fee off the fare, then VAT, the levy and 5% from the rest', async () => {
+test('a new ride settles by version 5: the ₦300 WhatsApp fee off the fare, then VAT, the levy and 3.5% from the rest', async () => {
   const { row, riderLeft, driverGot } = await settledRide(3300);
-  assert.equal(row.pricingVersion, 4, 'new rides are version 4 without being told');
+  assert.equal(row.pricingVersion, 5, 'new rides are version 5 without being told');
+  assert.equal(riderLeft, 10_000 - 3300);
+  assert.equal(driverGot, 2640);
+  assert.equal(Number(row.serviceFeeNgn), 0, 'no booking fee');
+  assert.equal(Number(row.whatsappFeeNgn), 300);
+  assert.equal(Number(row.vatNgn), 225);
+  assert.equal(Number(row.stateLevyNgn), 30);
+  assert.equal(Number(row.commissionNgn), 105);
+  assert.equal(Number(row.platformFeeNgn), 660);
+});
+
+test('a ride booked under version 4 (3 Nov to 8 Dec 2026) and ending after the change still settles at 5%', async () => {
+  const { row, riderLeft, driverGot } = await settledRide(3300, 4);
+  assert.equal(row.pricingVersion, 4);
   assert.equal(riderLeft, 10_000 - 3300);
   assert.equal(driverGot, 2595);
   assert.equal(Number(row.serviceFeeNgn), 0, 'no booking fee');

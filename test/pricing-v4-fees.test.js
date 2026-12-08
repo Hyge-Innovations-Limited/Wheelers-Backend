@@ -39,8 +39,9 @@ test('a fare settled too small never makes the driver pay to work', () => {
   }
 });
 
-test('new rides are version 4; rides already priced keep their own rules', () => {
-  assert.equal(CURRENT_PRICING_VERSION, 4);
+test('a version 4 ride is still read as version 4; rides already priced keep their own rules', () => {
+  // New rides were version 4 until 8 Dec 2026 (test/pricing-v5-fees.test.js has today's).
+  assert.ok(CURRENT_PRICING_VERSION >= 4);
   assert.equal(pricingVersionOf(4), 4);
   assert.equal(pricingVersionOf('4'), 4);
   assert.equal(calculateRideFees(3300, 3).driverPayoutNgn, 2276.98, 'version 3 unchanged');

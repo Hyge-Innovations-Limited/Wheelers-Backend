@@ -450,9 +450,10 @@ model Ride {
   /// gives up 10% commission and the levy. 3 (from 2026-10-21): as 2, with 5%
   /// commission and a flat ₦300 WhatsApp fee from the driver. 4 (from
   /// 2026-11-03): no booking fee; the ₦300 WhatsApp fee off the fare, then
-  /// VAT 7.5%, the levy and 5% commission from the rest. Rides from before the
-  /// column existed are 1; new ones are 4.
-  pricingVersion          Int               @default(4)
+  /// VAT 7.5%, the levy and 5% commission from the rest. 5 (from 2026-12-08):
+  /// as 4, with 3.5% commission. Rides from before the column existed are 1;
+  /// new ones are 5.
+  pricingVersion          Int               @default(5)
   /// True when the split was reconstructed by the backfill with the rates in force then, not recorded at settlement.
   feeSplitEstimated       Boolean           @default(false)
   /// How the ride was booked.

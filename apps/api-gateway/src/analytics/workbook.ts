@@ -108,7 +108,7 @@ function kpiRows(current: Kpis, previous: Kpis): Array<Record<string, unknown>> 
     line('GMV (fares of completed trips)', 'gmvNgn', 'naira'),
     line('Average fare', 'avgFareNgn', 'naira'),
     line('Median fare', 'medianFareNgn', 'naira'),
-    line('Commission (5% of the trip fare from 21 Oct 2026; 10% from 10 Oct; 4% before)', 'commissionNgn', 'naira'),
+    line('Commission (3.5% of the trip fare from 8 Dec 2026; 5% from 21 Oct; 10% from 10 Oct; 4% before)', 'commissionNgn', 'naira'),
     line('WhatsApp fee (₦300 a ride from 21 Oct 2026)', 'whatsappFeeNgn', 'naira'),
     line('Booking fee (₦350 a ride; ₦375 before 10 Oct 2026)', 'serviceFeeNgn', 'naira'),
     line('Deposit fees', 'depositFeesNgn', 'naira'),
@@ -229,12 +229,12 @@ async function tripsSheet(book: ExcelJS.Workbook, f: AnalyticsFilters, status: '
     { header: 'Trip fare', key: 'tripFareNgn', format: NAIRA, note: "What the driver priced (rate per km × distance). Commission is taken from this." },
     { header: 'Booking fee', key: 'serviceFeeNgn', format: NAIRA },
     { header: 'VAT', key: 'vatNgn', format: NAIRA, note: '7.5% of the trip fare. Since 10 Oct 2026 it is added to the rider\'s fare; before, it came out of the driver\'s share.' },
-    { header: 'Commission', key: 'commissionNgn', format: NAIRA, note: '5% of the trip fare from 21 Oct 2026; 10% from 10 Oct; 4% before.' },
+    { header: 'Commission', key: 'commissionNgn', format: NAIRA, note: '3.5% of the trip fare from 8 Dec 2026; 5% from 21 Oct; 10% from 10 Oct; 4% before.' },
     { header: 'WhatsApp fee', key: 'whatsappFeeNgn', format: NAIRA, note: '₦300 from the driver on every ride from 21 Oct 2026.' },
     { header: 'State levy', key: 'stateLevyNgn', format: NAIRA },
     { header: 'Platform total', key: 'platformTotalNgn', format: NAIRA },
     { header: 'Driver payout', key: 'driverPayoutNgn', format: NAIRA },
-    { header: 'Pricing', key: 'pricingVersion', format: WHOLE, width: 9, note: '1: 4% commission, VAT from the driver. 2: 10% commission, VAT added to the fare. 3: 5% commission and the ₦300 WhatsApp fee. 4 (from 3 Nov 2026): no booking fee; the ₦300 WhatsApp fee off the fare, then VAT, the levy and 5% commission from the rest.' },
+    { header: 'Pricing', key: 'pricingVersion', format: WHOLE, width: 9, note: '1: 4% commission, VAT from the driver. 2: 10% commission, VAT added to the fare. 3: 5% commission and the ₦300 WhatsApp fee. 4 (from 3 Nov 2026): no booking fee; the ₦300 WhatsApp fee off the fare, then VAT, the levy and 5% commission from the rest. 5 (from 8 Dec 2026): as 4, with 3.5% commission.' },
     { header: 'Split estimated', key: 'feeSplitEstimated', width: 15 },
     { header: 'Distance km', key: 'distanceKm', format: '#,##0.0' },
     { header: 'Trip minutes', key: 'minutes', format: WHOLE },
@@ -381,7 +381,7 @@ async function feesSheets(book: ExcelJS.Workbook, f: AnalyticsFilters, bucket: B
     { header: 'Withdrawal transfers', key: 'transfers', format: WHOLE, width: 20 },
     { header: 'Withdrawals that paid the fee', key: 'feeWithdrawals', format: WHOLE, width: 26 },
     { header: 'Commission, estimated split', key: 'estimatedCommissionNgn', format: NAIRA, width: 26 },
-  ], points, 'Income is commission (5% of the trip fare from 21 Oct 2026; 10% from 10 Oct; 4% before), the ₦300 WhatsApp fee, the booking fee (none from 3 Nov 2026), the ₦30 deposit fee and the withdrawal fee. The state levy (for Lagos State) and VAT (7.5% of the trip fare) are collected and owed, so they are not income.');
+  ], points, 'Income is commission (3.5% of the trip fare from 8 Dec 2026; 5% from 21 Oct; 10% from 10 Oct; 4% before), the ₦300 WhatsApp fee, the booking fee (none from 3 Nov 2026), the ₦30 deposit fee and the withdrawal fee. The state levy (for Lagos State) and VAT (7.5% of the trip fare) are collected and owed, so they are not income.');
 
   const { items, total } = await all((offset) => adminAnalyticsClient.feeLedger(f, null, { limit: PAGE, offset, sort: 'createdAt', dir: 'asc' }, PAGE));
   addSheet(book, 'Fee ledger', [
@@ -445,7 +445,7 @@ export async function buildWorkbook(scope: WorkbookScope, f: AnalyticsFilters, b
       metric, current: t[key], previous: p[key], change: p[key] ? ((t[key] as number) - (p[key] as number)) / Math.abs(p[key] as number) : null, kind,
     });
     summarySheet(book, 'Wheelers fees', f, bucket, fees.previous, [
-      line('Commission (5% of the trip fare from 21 Oct 2026; 10% from 10 Oct; 4% before)', 'commissionNgn'),
+      line('Commission (3.5% of the trip fare from 8 Dec 2026; 5% from 21 Oct; 10% from 10 Oct; 4% before)', 'commissionNgn'),
       line('WhatsApp fee (₦300 a ride from 21 Oct 2026)', 'whatsappFeeNgn'),
       line('Booking fee (₦350 a ride; ₦375 before 10 Oct 2026)', 'serviceFeeNgn'),
       line('Deposit fees', 'depositFeesNgn'),

@@ -108,10 +108,13 @@ test('the books still add up at a floor fare: version 3 with the ₦350 service 
   assert.equal(f.bookingFeeNgn, 350);
   assert.equal(Math.round((f.driverPayoutNgn + f.bookingFeeNgn + f.commissionNgn + f.whatsappFeeNgn + f.vatNgn + f.stateLevyNgn) * 100), 750000);
   assert.equal(f.driverPayoutNgn, 5988.6, 'version 3: 5% commission, the ₦300 WhatsApp fee and the levy');
-  const v4 = calculateRideFees(7500);
+  const v4 = calculateRideFees(7500, 4);
   assert.equal(v4.bookingFeeNgn, 0);
   assert.equal(Math.round((v4.driverPayoutNgn + v4.commissionNgn + v4.whatsappFeeNgn + v4.vatNgn + v4.stateLevyNgn) * 100), 750000);
   assert.equal(v4.driverPayoutNgn, 6270, 'version 4: 7,500 − 300 = 7,200; − VAT 540, levy 30, 5% 360');
+  const v5 = calculateRideFees(7500);
+  assert.equal(Math.round((v5.driverPayoutNgn + v5.commissionNgn + v5.whatsappFeeNgn + v5.vatNgn + v5.stateLevyNgn) * 100), 750000);
+  assert.equal(v5.driverPayoutNgn, 6378, 'version 5 (today): 7,200 − VAT 540, levy 30, 3.5% 252');
 });
 
 test('bad settings are made safe: numbers in range, a missing model stays off', () => {
