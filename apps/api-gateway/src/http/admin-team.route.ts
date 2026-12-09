@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { adminActivityClient, adminClient, prisma } from '@wheleers/db';
 import { BALANCE_ACCESS_MS } from './admin-desk.route';
 import { adminMarkCode, clientIp, recordAdminActivity } from '../admin/activity';
+import { ADMIN_SWITCHES, cleanAccess, effectiveAccess, isAdminSwitch } from '../admin/access';
 import { forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 
@@ -16,6 +17,7 @@ interface TeamDeps {
  *   POST  /admin/activity               the dashboard reports a page opened or a screenshot shortcut
  *   GET   /admin/team                   owners: every admin, role, last seen, flags
  *   PATCH /admin/team/:id               owners: { role: OWNER | STAFF | SUPPORT }
+ *   POST  /admin/team/:id/access        owners: { access: { users | user-details | user-actions | trip-recordings | feed | stellar: true | false | null } }
  *   GET   /admin/team/activity          owners: the timeline (?adminId&kind&flagged=1&before&limit)
  *   GET   /admin/team/flags             owners: flagged events in the last 24 hours and balance requests waiting (the sidebar badge)
  *   GET   /admin/team/trace?code=       owners: whose mark is this
@@ -43,6 +45,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       role: auth.role,
       // The blog (admin-blog.route.ts): owners, and staff an owner let in.
       canBlog: auth.role === 'OWNER' || (auth.role === 'STAFF' && admin?.canBlog === true),
+      // The switches (admin/access): the dashboard's menu and buttons follow these; the server checks them anyway.
+      access: auth.access ?? effectiveAccess(auth.role, admin?.access ?? null),
       markCode: auth.adminId ? adminMarkCode(auth.adminId, deps.jwtSecret) : null,
     });
     return true;
@@ -70,9 +74,10 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
   if (path === '/admin/team' && req.method === 'GET') {
     const now = new Date();
     const todayStart = new Date(now.toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' }) + 'T00:00:00+01:00');
-    const [admins, summaries] = await Promise.all([
+    const [admins, summaries, logins] = await Promise.all([
       adminClient.list(),
       adminActivityClient.summaries(todayStart, new Date(now.getTime() - 7 * 86400_000)),
+      adminActivityClient.lastLogins(),
     ]);
     sendJson(res, 200, {
       admins: admins.map((a) => ({
@@ -81,9 +86,48 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
         lastSeenAt: summaries.get(a.id)?.lastSeenAt ?? null,
         today: summaries.get(a.id)?.today ?? 0,
         flagsThisWeek: summaries.get(a.id)?.flagsThisWeek ?? 0,
+        // What they may use (the role's defaults with the owner's switches on top), and which switches an owner set.
+        access: effectiveAccess(a.role, a.access),
+        accessSet: cleanAccess(a.access),
+        lastLogin: logins.get(a.id) ?? null,
         isYou: a.id === auth.adminId,
       })),
     });
+    return true;
+  }
+
+  // POST (or PATCH) /admin/team/:id/access { access: { switch: true|false|null } }: an owner turns areas on or off for one admin.
+  // POST because the browser's CORS check lets no PATCH through to the API (http/utils applyCorsHeaders).
+  // null for a switch puts it back on the role's default.
+  const accessMatch = path.match(/^\/admin\/team\/([^/]+)\/access$/);
+  if (accessMatch && (req.method === 'POST' || req.method === 'PATCH')) {
+    const body = ((await readJsonBody(req).catch(() => null)) ?? {}) as Record<string, unknown>;
+    const sent = body.access && typeof body.access === 'object' && !Array.isArray(body.access) ? (body.access as Record<string, unknown>) : null;
+    if (!sent || !Object.keys(sent).every((k) => isAdminSwitch(k) && (typeof sent[k] === 'boolean' || sent[k] === null))) {
+      sendJson(res, 400, { error: `access must be { switch: true | false | null }, switches: ${ADMIN_SWITCHES.join(', ')}` });
+      return true;
+    }
+    const target = await adminClient.findById(decodeURIComponent(accessMatch[1]!));
+    if (!target) {
+      sendJson(res, 404, { error: 'No such admin' });
+      return true;
+    }
+    if (target.role === 'OWNER') {
+      sendJson(res, 409, { error: 'Owners always have everything.' });
+      return true;
+    }
+    const next: Record<string, boolean> = { ...cleanAccess(target.access) };
+    for (const [key, value] of Object.entries(sent)) {
+      if (value === null) delete next[key];
+      else next[key] = value as boolean;
+    }
+    const updated = await adminClient.setAccess(target.id, Object.keys(next).length ? next : null);
+    forgetAdmin(target.id);
+    recordAdminActivity({
+      adminId: auth.adminId, adminName: auth.adminName, kind: 'access-change', ip: clientIp(req),
+      detail: { admin: target.name, from: cleanAccess(target.access), to: next },
+    });
+    sendJson(res, 200, { id: updated.id, access: effectiveAccess(updated.role, updated.access), accessSet: cleanAccess(updated.access) });
     return true;
   }
 

@@ -108,6 +108,7 @@ import {
   handleAdminLoginRoute,
   handleCreateAdminRoute,
   supportDeskRefuses,
+  adminAccessRefuses,
   extractAdminId,
 } from "./http/admin-auth.route";
 import {
@@ -907,6 +908,11 @@ async function bootstrap(): Promise<void> {
       // The support desk sees only its own pages: anything else is refused here, before any route runs.
       if (url.pathname.startsWith("/admin/") && url.pathname !== "/admin/login" && await supportDeskRefuses(req, gatewayEnv.JWT_SECRET)) {
         sendJson(res, 403, { error: "This is not part of the support desk." });
+        return;
+      }
+      // An area an owner switched off for this staff login (admin/access): refused here too.
+      if (url.pathname.startsWith("/admin/") && url.pathname !== "/admin/login" && await adminAccessRefuses(req, gatewayEnv.JWT_SECRET)) {
+        sendJson(res, 403, { error: "You don't have access to this." });
         return;
       }
 

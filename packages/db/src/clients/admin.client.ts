@@ -1,5 +1,5 @@
 import { prisma } from '../prisma';
-import type { AdminRole } from '@prisma/client';
+import { Prisma, type AdminRole } from '@prisma/client';
 
 export const adminClient = {
   findByUsername: (username: string) =>
@@ -14,7 +14,7 @@ export const adminClient = {
   list: () =>
     prisma.adminUser.findMany({
       where: { active: true },
-      select: { id: true, username: true, name: true, role: true, canBlog: true, createdAt: true },
+      select: { id: true, username: true, name: true, role: true, canBlog: true, access: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
     }),
 
@@ -33,6 +33,10 @@ export const adminClient = {
 
   setCanBlog: (id: string, canBlog: boolean) =>
     prisma.adminUser.update({ where: { id }, data: { canBlog } }),
+
+  /** An owner's switches for this admin (admin/access in the gateway); null puts them back on the role's defaults. */
+  setAccess: (id: string, access: Record<string, boolean> | null) =>
+    prisma.adminUser.update({ where: { id }, data: { access: access ?? Prisma.DbNull } }),
 
   deactivate: (id: string) =>
     prisma.adminUser.update({ where: { id }, data: { active: false } }),

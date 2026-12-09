@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { adminActivityClient, driverClient, rideClient, tripRecordingClient, TRIP_RECORDING_KEEP_DAYS } from '@wheleers/db';
 import { authenticateHttpUser } from './authenticate';
 import { tripRecordingStarted } from '../rides/trip-recorded';
-import { verifyAdminAuth } from './admin-auth.route';
+import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 import { clientIp } from '../utils/client-ip';
 import {
@@ -109,7 +109,7 @@ export async function handleTripRecordingRoute(req: IncomingMessage, res: Server
       if (req.method !== 'GET') throw new RecordingError('Method not allowed', 405);
       const auth = await verifyAdminAuth(req, { jwtSecret: deps.jwtSecret, adminApiKey: deps.adminApiKey });
       if (!auth) throw new RecordingError('Unauthorized', 401);
-      if (auth.role !== 'SUPPORT' && auth.role !== 'OWNER') throw new RecordingError('Support and owners only.', 403);
+      if (!adminMay(auth, 'trip-recordings')) throw new RecordingError('Trip recordings need an owner to allow you.', 403);
       const day = (key: string, endOfDay: boolean): Date | null => {
         const raw = url.searchParams.get(key);
         if (!raw) return null;
@@ -208,7 +208,7 @@ export async function handleTripRecordingRoute(req: IncomingMessage, res: Server
     if (req.method !== 'GET') throw new RecordingError('Method not allowed', 405);
     const auth = await verifyAdminAuth(req, { jwtSecret: deps.jwtSecret, adminApiKey: deps.adminApiKey });
     if (!auth) throw new RecordingError('Unauthorized', 401);
-    if (auth.role !== 'SUPPORT' && auth.role !== 'OWNER') throw new RecordingError('Support and owners only.', 403);
+    if (!adminMay(auth, 'trip-recordings')) throw new RecordingError('Trip recordings need an owner to allow you.', 403);
     if (!deps.storage) throw new RecordingError('Trip recording is not set up.', 404);
     const storage = deps.storage;
     const rideId = decodeURIComponent(admin![1]);

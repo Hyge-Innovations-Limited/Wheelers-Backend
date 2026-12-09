@@ -882,6 +882,9 @@ model AdminUser {
   active       Boolean   @default(true)
   /// May write and publish blog posts (owners always may).
   canBlog      Boolean   @default(false)
+  /// An owner's switches over the role's defaults, e.g. {"feed": false, "user-details": true}
+  /// (api-gateway admin/access.ts). Null: the role's defaults, as before switches existed.
+  access       Json?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 

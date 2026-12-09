@@ -1,16 +1,40 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { adminClient } from '@wheleers/db';
+import { adminActivityClient, adminClient } from '@wheleers/db';
 import { hashPassword, verifyPassword, createLocalAccessToken, verifyLocalAccessToken } from '../auth/local';
 import { isRecord, getString } from '../utils/object';
 import { readJsonBody, sendJson } from './utils';
 import { adminMarkCode, clientIp, recordAdminActivity, type AdminRoleName } from '../admin/activity';
 import { supportDeskAllows } from '../admin/support-desk';
+import { deviceLabel, effectiveAccess, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
 
-/** Who is asking: their ID (null for the bootstrap key), name and role. */
+/** Who is asking: their ID (null for the bootstrap key), name, role and switches (admin/access). */
 export interface AdminAuth {
   adminId: string | null;
   adminName: string;
   role: AdminRoleName;
+  access?: AdminAccess;
+}
+
+/** May this admin use that area? Owners always; others by their switches (the role's defaults when none were read). */
+export function adminMay(auth: Pick<AdminAuth, 'role' | 'access'>, area: AdminSwitch): boolean {
+  if (auth.role === 'OWNER') return true;
+  return (auth.access ?? effectiveAccess(auth.role, null))[area];
+}
+
+/**
+ * The door rule for one admin and one /admin request: support only gets the
+ * support desk, plus any area an owner switched on for them; anyone but an
+ * owner is refused an area switched off for them.
+ */
+function adminMayUsePath(admin: { role: AdminRoleName; access?: unknown }, method: string | undefined, path: string): boolean {
+  if (admin.role === 'OWNER') return true;
+  const access = effectiveAccess(admin.role, admin.access);
+  const area = switchFor(method, path);
+  if (area) return access[area];
+  if (admin.role === 'SUPPORT') return supportDeskAllows(method, path);
+  // Staff without "User IDs and details" do not get a person's page by the support desk's look-up either.
+  if (/^\/admin\/desk\/people\/[^/]+(\/|$)/.test(path)) return access['user-details'];
+  return true;
 }
 
 /** An admin login lasts two hours; then the dashboard asks for the password again. */
@@ -53,7 +77,19 @@ export async function handleAdminLoginRoute(
       sendJson(res, 401, { error: 'Invalid username or password' });
       return;
     }
-    recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'login', ip: clientIp(req) });
+    // Which device: the dashboard sends an id it keeps on that browser; the user agent names it.
+    // A non-owner signing in from a device not seen before for them is flagged for the owners.
+    const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 300) : null;
+    const rawDeviceId = getString(rawBody, 'deviceId')?.trim() ?? '';
+    const deviceId = /^[A-Za-z0-9_-]{8,64}$/.test(rawDeviceId) ? rawDeviceId : null;
+    const newDevice = deviceId && admin.role !== 'OWNER'
+      ? !(await adminActivityClient.hasLoginFromDevice(admin.id, deviceId).catch(() => true))
+      : false;
+    recordAdminActivity({
+      adminId: admin.id, adminName: admin.name, kind: 'login', ip: clientIp(req),
+      detail: { device: deviceLabel(userAgent), deviceId, userAgent, ...(newDevice ? { newDevice: true } : {}) },
+      flagged: newDevice,
+    });
 
     const accessToken = createLocalAccessToken(admin.id, deps.jwtSecret, ADMIN_SESSION_SECONDS);
 
@@ -68,6 +104,7 @@ export async function handleAdminLoginRoute(
         name: admin.name,
         role: admin.role,
         markCode: adminMarkCode(admin.id, deps.jwtSecret),
+        access: effectiveAccess(admin.role, admin.access),
       },
     });
   } catch (error) {
@@ -181,7 +218,18 @@ export async function supportDeskRefuses(req: IncomingMessage, jwtSecret: string
   const adminId = extractAdminId(req, jwtSecret);
   if (!adminId) return false;
   const admin = await adminClient.findById(adminId);
-  return Boolean(admin?.active && admin.role === 'SUPPORT' && !supportDeskAllows(req.method, pathOf(req)));
+  return Boolean(admin?.active && admin.role === 'SUPPORT' && !adminMayUsePath(admin, req.method, pathOf(req)));
+}
+
+/**
+ * A staff login asking for an area an owner switched off for them (admin/access).
+ * Checked at the door with supportDeskRefuses, so it is a 403, not a sign-out.
+ */
+export async function adminAccessRefuses(req: IncomingMessage, jwtSecret: string): Promise<boolean> {
+  const adminId = extractAdminId(req, jwtSecret);
+  if (!adminId) return false;
+  const admin = await adminById(adminId);
+  return Boolean(admin?.active && admin.role === 'STAFF' && !adminMayUsePath(admin, req.method, pathOf(req)));
 }
 
 /**
@@ -220,16 +268,16 @@ export async function verifyAdminAuth(
   if (adminId) {
     const admin = await adminById(adminId);
     if (admin?.active) {
-      // Support only gets the support desk, whichever route asks.
-      if (admin.role === 'SUPPORT' && !supportDeskAllows(req.method, pathOf(req))) return null;
-      return { adminId: admin.id, adminName: admin.name, role: admin.role };
+      // Support only gets the support desk (and what an owner switched on), whichever route asks.
+      if (admin.role === 'SUPPORT' && !adminMayUsePath(admin, req.method, pathOf(req))) return null;
+      return { adminId: admin.id, adminName: admin.name, role: admin.role, access: effectiveAccess(admin.role, admin.access) };
     }
   }
 
   // Fall back to API key (bootstrap): it can do anything an owner can.
   const key = req.headers['x-admin-key'] as string | undefined;
   if (key === deps.adminApiKey && deps.adminApiKey) {
-    return { adminId: null, adminName: 'api-key', role: 'OWNER' };
+    return { adminId: null, adminName: 'api-key', role: 'OWNER', access: effectiveAccess('OWNER', null) };
   }
 
   return null;

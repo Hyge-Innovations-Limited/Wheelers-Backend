@@ -41,6 +41,29 @@ export const adminActivityClient = {
       take: Math.min(Math.max(filters.limit ?? 50, 1), 200),
     }),
 
+  /** Has this admin signed in from this device (the dashboard's id for that browser) before? */
+  hasLoginFromDevice: async (adminId: string, deviceId: string) =>
+    Boolean(await prisma.adminActivity.findFirst({
+      where: { adminId, kind: 'login', detail: { path: ['deviceId'], equals: deviceId } },
+      select: { id: true },
+    })),
+
+  /** Each admin's latest sign-in: when, the device and the IP (the Team page). */
+  lastLogins: async () => {
+    // One row per admin, read by Postgres (DISTINCT ON), not every sign-in ever.
+    const rows = await prisma.$queryRaw<Array<{ adminId: string | null; createdAt: Date; ip: string | null; detail: unknown }>>`
+      SELECT DISTINCT ON ("adminId") "adminId", "createdAt", ip, detail
+      FROM "AdminActivity"
+      WHERE kind = 'login' AND "adminId" IS NOT NULL
+      ORDER BY "adminId", "createdAt" DESC`;
+    const out = new Map<string, { at: Date; ip: string | null; device: string | null }>();
+    for (const r of rows) {
+      const detail = r.detail && typeof r.detail === 'object' && !Array.isArray(r.detail) ? (r.detail as Record<string, unknown>) : {};
+      if (r.adminId) out.set(r.adminId, { at: r.createdAt, ip: r.ip, device: typeof detail.device === 'string' ? detail.device : null });
+    }
+    return out;
+  },
+
   /** Flagged events since a moment: the sidebar badge. */
   flaggedSince: (since: Date) =>
     prisma.adminActivity.count({ where: { flagged: true, createdAt: { gte: since } } }),

@@ -4,7 +4,7 @@ import type { RedisClient } from '../redis/client';
 import { serviceUsage } from '../usage/service-usage';
 import { activityClient, adminMetricsClient, safetyAlertClient, userClient, walletSecurityClient } from '@wheleers/db';
 import type { SafetyAlertWithPeople } from '@wheleers/db';
-import { verifyAdminAuth } from './admin-auth.route';
+import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { kept60s } from '../admin/dashboard-cache';
 import { readJsonBody, sendJson } from './utils';
 import { isRecord } from '../utils/object';
@@ -57,7 +57,13 @@ export async function handleAdminListUsersRoute(
   deps: MetricsDeps,
   url: URL,
 ): Promise<void> {
-  if (!(await requireAdmin(req, res, deps))) return;
+  const auth = await verifyAdminAuth(req, deps);
+  if (!auth) {
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return;
+  }
+  // Without the user-details switch (admin/access), the list comes without IDs: nothing to open a person's page with.
+  const showIds = adminMay(auth, 'user-details');
 
   const roleParam = url.searchParams.get('role');
   const sortParam = url.searchParams.get('sort');
@@ -80,7 +86,15 @@ export async function handleAdminListUsersRoute(
     // Each person's latest device (app or web), for the list's Device column.
     const items = (result as { items?: Array<{ id: string }> }).items ?? [];
     const devices = await userDeviceClient.platformsFor(items.map((u) => u.id)).catch(() => new Map());
-    sendJson(res, 200, { ...result, items: items.map((u) => ({ ...u, device: devices.get(u.id) ?? null })) });
+    sendJson(res, 200, {
+      ...result,
+      items: items.map((u) => {
+        const row = { ...u, device: devices.get(u.id) ?? null };
+        if (showIds) return row;
+        const { id: _id, driverId: _driverId, ...withoutIds } = row as typeof row & { driverId?: unknown };
+        return { ...withoutIds, id: null, driverId: null };
+      }),
+    });
   } catch (error) {
     fail(res, error, 'could not list users');
   }
