@@ -36,7 +36,7 @@ const ROUTE_TTL_SECONDS = 6 * 60 * 60;
 const TRAFFIC_ROUTE_CACHE_VERSION = 101;
 const TRAFFIC_ROUTE_TTL_SECONDS = 5 * 60;
 
-type CachedRoute = Pick<PlannedRouteMetrics, 'distanceKm' | 'durationSeconds' | 'geometry' | 'trafficRatio'>;
+type CachedRoute = Pick<PlannedRouteMetrics, 'distanceKm' | 'durationSeconds' | 'geometry' | 'trafficRatio' | 'provider'>;
 
 const point = (p: RouteWaypoint) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
 
@@ -97,10 +97,12 @@ export class CachedRoutePlanner extends GoogleMapsRoutePlanner {
     const key = mapsKey('route', traffic ? TRAFFIC_ROUTE_CACHE_VERSION : ROUTE_CACHE_VERSION, point(params.origin), (params.stops ?? []).map(point).join(';'), point(params.destination));
     const route = await cachedMaps<CachedRoute>(key, traffic ? TRAFFIC_ROUTE_TTL_SECONDS : ROUTE_TTL_SECONDS, async () => {
       const fresh = await super.planRoute(params);
-      // ROUTING_PROVIDER=shadow: our own router asked for the same trip and both kept; never holds this quote up.
-      if (fresh.provider !== 'tomtom') void compareWithOwnRouter(params, fresh); // Google against ours, nothing else
-      return { distanceKm: fresh.distanceKm, durationSeconds: fresh.durationSeconds, geometry: fresh.geometry, trafficRatio: fresh.trafficRatio };
-    }, { keep: isCachedRoute, valid: isCachedRoute });
+      // ROUTE_COMPARE=on: our own router asked for the same trip and both kept; never holds this quote up.
+      void compareWithOwnRouter(params, fresh);
+      return { distanceKm: fresh.distanceKm, durationSeconds: fresh.durationSeconds, geometry: fresh.geometry, trafficRatio: fresh.trafficRatio, provider: fresh.provider };
+      // Our own router's answer (TomTom failed) is never kept: its minutes have no traffic, so a blip must not price
+      // the trip low for hours. The next quote asks TomTom again.
+    }, { keep: (route) => isCachedRoute(route) && route.provider !== 'own', valid: isCachedRoute });
 
     // The pickup area's busyness and the trip's time go into the price here,
     // fresh on every call; the cached route is only the road.

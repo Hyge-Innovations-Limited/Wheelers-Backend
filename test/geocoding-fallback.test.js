@@ -8,6 +8,10 @@
 // which is still handled when the Lagos fence is lifted. The fence itself
 // (Lagos only, on by default) is tested in test/service-area.test.js.
 process.env.SERVICE_AREA = 'off';
+// These tests fake Google and cover the Google path, kept as the way back (SEARCH_PROVIDER / ROUTING_PROVIDER=google).
+// Our own search and TomTom, the defaults since 10 Dec 2026, are covered by places, own-lookups and route-backup.
+process.env.SEARCH_PROVIDER = 'google';
+process.env.ROUTING_PROVIDER = 'google';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {

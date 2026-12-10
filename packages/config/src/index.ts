@@ -87,6 +87,8 @@ export type { SuggestedFare, PriceReason, RidePriceBreakdown, RideFeeBreakdown, 
 export {
   GoogleMapsRoutePlanner,
   planRouteWithTomTom,
+  planRouteWithOwnRouter,
+  routeProvider,
   RoutePlanningError,
   estimateRideFareNgn,
 } from './routing';

@@ -3,32 +3,30 @@ import { prisma } from '@wheleers/db';
 import { verifyLocalAccessToken } from '../auth/local';
 import type { RedisClient } from '../redis/client';
 import { overLimit } from '../trip-chat/limits';
-import { isBackupId, tomtomSearch } from '../places/tomtom-search';
+import { isBackupId } from '../places/tomtom-search';
+import { nameForSpot, searchPlaces, searchProvider } from '../places/lookup';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 
 /**
- * Our own place search for the app's search box (Timi, 10 Dec 2026: our infra, not Google Maps). The places live in
- * places-service (places/server.ts, 127.0.0.1:PLACES_PORT); this is the door to it. App sign-in only.
+ * Our own place search for the app (Timi, 10 Dec 2026: Google refused us; ours main, TomTom the backup). The finding
+ * is places/lookup.ts, shared with the WhatsApp bot and the ride page; this is the app's door to it. App sign-in only.
  *
- *   GET  /places/search?q=   { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }: ours, or when
- *                            ours finds nothing or does not answer in 1.5 s, TomTom's (TOMTOM_API_KEY; ids "b…"),
- *                            or none. Google is never asked once the switch is on.
- *                            { provider: 'google' }: the switch is off (SEARCH_PROVIDER, default google); the app
- *                            searches Google as it always has.
- *   POST /places/pick        { typed, placeId?, position?, lat?, lng? } → 202. What the rider typed and picked, so the
- *                            search can learn (PlacePick; the place's picks count goes up). Never holds the rider up.
+ *   GET  /places/search?q=     { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }: ours, else
+ *                              TomTom's (ids "b…", the pin inside), else none. Never Google.
+ *   GET  /places/reverse?lat=&lng=  { provider: 'own', label }: the spot as words ("Herbert Macaulay Way, Yaba"), or null.
+ *   Either answers { provider: 'google' } only with SEARCH_PROVIDER=google (the way back); then the app asks Google.
+ *   POST /places/pick          { typed, placeId?, position?, lat?, lng? } → 202. What the rider typed and picked, so the
+ *                              search can learn (PlacePick; the place's picks count goes up). Never holds the rider up.
  */
 export interface PlacesDeps { jwtSecret?: string; redis?: RedisClient }
 
 /** A rider typing fast, a few searches a minute, at most one request per keystroke after the app's 200 ms wait. */
 const SEARCHES_A_MINUTE = 120;
 const PICKS_A_MINUTE = 30;
-const SERVICE_TIME_LIMIT_MS = 1_500;
 const MAX_QUERY = 100;
 
-export const searchProvider = (): 'own' | 'google' => (process.env.SEARCH_PROVIDER?.trim().toLowerCase() === 'own' ? 'own' : 'google');
-const serviceUrl = () => (process.env.PLACES_SERVICE_URL || `http://127.0.0.1:${process.env.PLACES_PORT || '3041'}`).replace(/\/+$/, '');
+export { searchProvider };
 
 function signedIn(req: IncomingMessage, jwtSecret: string | undefined): string | null {
   const token = extractBearerToken(typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined);
@@ -59,24 +57,25 @@ async function handleSearch(req: IncomingMessage, res: ServerResponse, deps: Pla
   }
   const q = (url.searchParams.get('q') ?? '').trim().slice(0, MAX_QUERY);
   if (q.length < 2) { sendJson(res, 200, { provider: 'own', places: [] }); return; }
-  let places: ServicePlace[] = [];
-  try {
-    const answer = await fetch(`${serviceUrl()}/search?q=${encodeURIComponent(q)}&limit=8`, { signal: AbortSignal.timeout(SERVICE_TIME_LIMIT_MS) });
-    if (!answer.ok) throw new Error(`places-service answered ${answer.status}`);
-    places = ((await answer.json()) as { places?: ServicePlace[] }).places ?? [];
-  } catch (error) {
-    console.warn('[places] places-service did not answer; trying the backup', { error: error instanceof Error ? error.message : String(error) });
-  }
-  // Ours found nothing or did not answer: TomTom, the backup (never Google once the switch is on).
-  const tomtomKey = process.env.TOMTOM_API_KEY?.trim();
-  if (!places.length && tomtomKey) {
-    try {
-      places = await tomtomSearch(q, tomtomKey);
-    } catch (error) {
-      console.warn('[places] the backup did not answer either', { error: error instanceof Error ? error.message : String(error) });
-    }
-  }
+  // Ours, else TomTom's, else none: never Google (places/lookup.ts).
+  const { places } = await searchPlaces(q, 8);
   sendJson(res, 200, { provider: 'own', places: places.map(shown) });
+}
+
+/** A GPS spot as words ("Herbert Macaulay Way, Yaba"): the app's pickup when the rider uses where they are. */
+async function handleReverse(req: IncomingMessage, res: ServerResponse, deps: PlacesDeps, url: URL): Promise<void> {
+  if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }); return; }
+  const userId = signedIn(req, deps.jwtSecret);
+  if (!userId) { sendJson(res, 401, { error: 'Unauthorized' }); return; }
+  if (searchProvider() !== 'own') { sendJson(res, 200, { provider: 'google' }); return; }
+  const lat = Number(url.searchParams.get('lat'));
+  const lng = Number(url.searchParams.get('lng'));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) { sendJson(res, 400, { error: 'lat and lng are required' }); return; }
+  if (deps.redis && (await overLimit(deps.redis, `places:reverse:${userId}`, SEARCHES_A_MINUTE, 60))) {
+    sendJson(res, 429, { error: 'Too many lookups. Try again in a minute.' });
+    return;
+  }
+  sendJson(res, 200, { provider: 'own', label: await nameForSpot(lat, lng) });
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -112,5 +111,6 @@ async function handlePick(req: IncomingMessage, res: ServerResponse, deps: Place
 export async function handlePlacesRoute(req: IncomingMessage, res: ServerResponse, deps: PlacesDeps, url: URL): Promise<boolean> {
   if (url.pathname === '/places/search') { await handleSearch(req, res, deps, url); return true; }
   if (url.pathname === '/places/pick') { await handlePick(req, res, deps); return true; }
+  if (url.pathname === '/places/reverse') { await handleReverse(req, res, deps, url); return true; }
   return false;
 }

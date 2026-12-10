@@ -1,7 +1,8 @@
-// Our own router beside Google (ROUTING_PROVIDER=shadow, Timi 10 Dec 2026: our infra, not Google Maps). Off by default:
-// ours is never asked. In shadow, every trip Google answers is also asked of ours and both are kept (RouteCompare),
-// and the quote is exactly what it is without the shadow: same distance, minutes and price, never held up, never
-// broken by ours being down or slow. Google faked, our router a stand-in; against the local Postgres.
+// Our own router beside the route a price is made from (ROUTE_COMPARE=on; Timi 10 Dec 2026: TomTom main, ours the
+// backup). Off by default: nothing kept. On, every trip TomTom answers is also asked of ours and both are kept
+// (RouteCompare), and the quote is exactly what it is without the comparison: same distance, minutes and price, never
+// held up, never broken by ours being down or slow. When TomTom fails and ours made the price, nothing is compared.
+// TomTom faked, our router a stand-in; against the local Postgres.
 //
 //   node scripts/run-with-env.cjs node --test --test-force-exit test/own-router.test.js
 
@@ -11,13 +12,14 @@ const http = require('node:http');
 const { PrismaClient } = require('@prisma/client');
 const { configureMapsCache } = require('../apps/api-gateway/dist/maps/shared-cache.js');
 const { CachedRoutePlanner } = require('../apps/api-gateway/dist/maps/cached-route-planner.js');
-const { compareWithOwnRouter, ownRoute, lagosHourOfWeek, routingMode } = require('../apps/api-gateway/dist/maps/own-router.js');
+const { ownRoute, lagosHourOfWeek, compareOn } = require('../apps/api-gateway/dist/maps/own-router.js');
 
 const prisma = new PrismaClient();
 const realFetch = globalThis.fetch;
-const realEnv = { ROUTING_PROVIDER: process.env.ROUTING_PROVIDER, OSRM_URL: process.env.OSRM_URL };
+const realEnv = { ROUTE_COMPARE: process.env.ROUTE_COMPARE, OSRM_URL: process.env.OSRM_URL, TOMTOM_API_KEY: process.env.TOMTOM_API_KEY, ROUTING_PROVIDER: process.env.ROUTING_PROVIDER };
 const started = new Date();
-let googleCalls = 0;
+let tomtomCalls = 0;
+let tomtomDown = false;
 let router; let routerCalls = 0; let routerAnswer = { delayMs: 0, status: 200, body: null };
 
 test.before(async () => {
@@ -33,16 +35,19 @@ test.before(async () => {
   await new Promise((resolve) => router.listen(0, '127.0.0.1', resolve));
   globalThis.fetch = async (input, init) => {
     const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
-    if (url.includes('computeRoutes')) {
-      googleCalls += 1;
-      return Response.json({ routes: [{ distanceMeters: 10_000, duration: '1200s', polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC' } }] });
+    if (url.startsWith('https://api.tomtom.com/routing/')) {
+      tomtomCalls += 1;
+      if (tomtomDown) return new Response('{}', { status: 503 });
+      return Response.json({ routes: [{ summary: { lengthInMeters: 10_000, travelTimeInSeconds: 1200, noTrafficTravelTimeInSeconds: 900 }, legs: [{ points: [{ latitude: 6.52, longitude: 3.0 }, { latitude: 6.5158, longitude: 3.3896 }] }] }] });
     }
     return realFetch(input, init);
   };
 });
+test.beforeEach(() => { process.env.TOMTOM_API_KEY = 'tt-key'; delete process.env.ROUTING_PROVIDER; });
 test.afterEach(() => {
   for (const [k, v] of Object.entries(realEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   routerAnswer = { delayMs: 0, status: 200, body: null };
+  tomtomDown = false;
 });
 test.after(async () => {
   globalThis.fetch = realFetch;
@@ -59,8 +64,8 @@ const settle = async (n, want) => { for (let i = 0; i < 50; i++) { if ((await ro
 const quoteOf = (q) => ({ km: q.distanceKm, s: q.durationSeconds, fare: q.suggestedFareNgn, min: q.minOfferNgn });
 
 test('off by default: ours is never asked and nothing is kept', async () => {
-  delete process.env.ROUTING_PROVIDER;
-  assert.equal(routingMode(), 'google');
+  delete process.env.ROUTE_COMPARE;
+  assert.equal(compareOn(), false);
   process.env.OSRM_URL = `http://127.0.0.1:${router.address().port}`;
   const before = routerCalls;
   await planner.planRoute(trip(11));
@@ -69,27 +74,28 @@ test('off by default: ours is never asked and nothing is kept', async () => {
   assert.equal((await rowsFor(11)).length, 0);
 });
 
-test('shadow: the quote is exactly Google\'s, and both answers are kept side by side', async () => {
+test('on: the quote is exactly TomTom\'s, and both answers are kept side by side', async () => {
   process.env.OSRM_URL = `http://127.0.0.1:${router.address().port}`;
-  delete process.env.ROUTING_PROVIDER;
+  delete process.env.ROUTE_COMPARE;
   const plain = quoteOf(await planner.planRoute(trip(21)));
-  process.env.ROUTING_PROVIDER = 'shadow';
-  const shadowed = quoteOf(await planner.planRoute(trip(22)));
-  assert.deepEqual(shadowed, plain, 'same distance, minutes and price with the shadow on');
-  assert.equal(shadowed.km, 10);
+  process.env.ROUTE_COMPARE = 'on';
+  const compared = quoteOf(await planner.planRoute(trip(22)));
+  assert.deepEqual(compared, plain, 'same distance, minutes and price with the comparison on');
+  assert.equal(compared.km, 10);
   await settle(22, 1);
   const [row] = await rowsFor(22);
   assert.ok(row, 'kept');
-  assert.equal(row.googleKm, 10);
-  assert.equal(row.googleSeconds, 1200);
+  assert.equal(row.provider, 'tomtom');
+  assert.equal(row.mainKm, 10);
+  assert.equal(row.mainSeconds, 1200);
   assert.equal(row.ownKm, 10.45);
   assert.equal(row.ownSeconds, 1501);
   assert.equal(row.ownError, null);
   assert.equal(row.hourOfWeek, lagosHourOfWeek(row.createdAt));
 });
 
-test('shadow: ours down, failing or slow: the quote comes as before, and the miss is kept with why', async () => {
-  process.env.ROUTING_PROVIDER = 'shadow';
+test('on: ours down, failing or slow: the quote comes as before, and the miss is kept with why', async () => {
+  process.env.ROUTE_COMPARE = 'on';
   process.env.OSRM_URL = 'http://127.0.0.1:9'; // nothing listens
   const down = await planner.planRoute(trip(31));
   assert.equal(down.distanceKm, 10);
@@ -102,13 +108,47 @@ test('shadow: ours down, failing or slow: the quote comes as before, and the mis
   await settle(32, 1);
   assert.match((await rowsFor(32))[0].ownError, /NoRoute/);
 
-  routerAnswer = { delayMs: 3000, status: 200, body: null };
+  routerAnswer = { delayMs: 4000, status: 200, body: null };
   const t = Date.now();
   const slow = await planner.planRoute(trip(33));
   assert.ok(Date.now() - t < 1000, 'the quote never waits for ours');
   assert.equal(slow.distanceKm, 10);
   await settle(33, 1);
-  assert.ok((await rowsFor(33))[0].ownError, 'slow: the 2 s limit, kept as a miss');
+  await new Promise((r) => setTimeout(r, 3200));
+  assert.ok((await rowsFor(33))[0]?.ownError, 'slow: the 3 s limit, kept as a miss');
+});
+
+test('our router\'s answer (TomTom failing) is never kept: the next quote asks TomTom again', async () => {
+  const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
+  const redis = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15');
+  await redis.connect();
+  configureMapsCache(redis);
+  process.env.OSRM_URL = `http://127.0.0.1:${router.address().port}`;
+  const n = 51 + (Date.now() % 40); // a trip no earlier run has left in the cache
+  try {
+    tomtomDown = true;
+    assert.equal((await planner.planRoute(trip(n))).distanceKm, 10.45, 'ours, while TomTom is down');
+    tomtomDown = false;
+    const before = tomtomCalls;
+    assert.equal((await planner.planRoute(trip(n))).distanceKm, 10, 'TomTom back: its answer, not the kept one');
+    assert.equal(tomtomCalls, before + 1);
+    const again = tomtomCalls;
+    await planner.planRoute(trip(n));
+    assert.equal(tomtomCalls, again, 'and TomTom\'s answer is kept as before');
+  } finally {
+    configureMapsCache(null);
+    await redis.disconnect();
+  }
+});
+
+test('on, and TomTom failing: our router made the price, so nothing is compared with itself', async () => {
+  process.env.ROUTE_COMPARE = 'on';
+  process.env.OSRM_URL = `http://127.0.0.1:${router.address().port}`;
+  tomtomDown = true;
+  const q = await planner.planRoute(trip(41));
+  assert.equal(q.distanceKm, 10.45, 'our router\'s distance');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await rowsFor(41)).length, 0);
 });
 
 test('lagosHourOfWeek: Monday 00:00 Lagos is 0, Sunday 23:00 is 167', () => {

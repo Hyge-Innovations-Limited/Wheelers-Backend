@@ -1,0 +1,133 @@
+import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-search';
+
+/**
+ * Finding places, for everything that does (Timi, 10 Dec 2026: Google refused us; our search main, TomTom the backup,
+ * Google only for the map picture): the app's search box (http/places.route.ts), the WhatsApp bot's addresses
+ * (LLM/geocoding.ts) and the ride page's search (http/ride-page.route.ts). One way of answering, so all three agree.
+ *
+ * SEARCH_PROVIDER: own (default) | google. google puts back the old Google lookups everywhere (the way back).
+ *
+ *   search      ours (places-service, 1.5 s) → TomTom when ours has nothing or does not answer → nothing
+ *   place       a picked place by id: ours from places-service, TomTom's from the pin in its id
+ *   nameForSpot a GPS spot as words: the road there (our router) or the place there, and its area (ours) → TomTom
+ *   spotsIn     bus stops and landmarks in an area ("Ikorodu"), for a rider who named only the area
+ */
+export const searchProvider = (): 'own' | 'google' => (process.env.SEARCH_PROVIDER?.trim().toLowerCase() === 'google' ? 'google' : 'own');
+
+export interface FoundPlace { id: string; name: string; kind: string; sub: string | null; area: string | null; lat: number; lng: number }
+
+const SERVICE_TIME_LIMIT_MS = 1_500;
+const ROUTER_TIME_LIMIT_MS = 1_500;
+const serviceUrl = () => (process.env.PLACES_SERVICE_URL || `http://127.0.0.1:${process.env.PLACES_PORT || '3041'}`).replace(/\/+$/, '');
+const routerUrl = () => (process.env.OSRM_URL || `http://127.0.0.1:${process.env.OSRM_PORT || '5055'}`).replace(/\/+$/, '');
+const tomtomKey = () => process.env.TOMTOM_API_KEY?.trim() || '';
+
+async function askService<T>(path: string): Promise<T> {
+  const response = await fetch(`${serviceUrl()}${path}`, { signal: AbortSignal.timeout(SERVICE_TIME_LIMIT_MS) });
+  if (!response.ok) throw new Error(`places-service answered ${response.status}`);
+  return (await response.json()) as T;
+}
+
+const warn = (what: string, error: unknown) =>
+  console.warn(`[places] ${what}`, { error: error instanceof Error ? error.message : String(error) });
+
+/** "15 Aiyetoro Street", "No 7 Osaro Isokpan": a house number. TomTom knows house numbers; ours knows one point per street. */
+export const HOUSE_NUMBER = /^\s*(?:no\.?\s*)?\d+[a-z]?\b/i;
+
+/**
+ * Places for some words: ours, else TomTom's, else none. `from` says who answered. With a house number in front,
+ * TomTom is asked first (it has the house; ours has the street), then ours.
+ */
+export async function searchPlaces(query: string, limit = 8): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'none' }> {
+  const q = query.replace(/\s+/g, ' ').trim().slice(0, 100);
+  if (q.length < 2) return { places: [], from: 'none' };
+  const key = tomtomKey();
+  if (key && HOUSE_NUMBER.test(q)) {
+    try {
+      const places = await tomtomSearch(q, key, Math.min(8, Math.max(1, limit)));
+      if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
+    } catch (error) {
+      warn('the backup did not answer a house number; trying ours', error);
+    }
+  }
+  try {
+    const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(q)}&limit=${Math.min(8, Math.max(1, limit))}`);
+    if (places?.length) return { places: places.slice(0, limit), from: 'own' };
+  } catch (error) {
+    warn('places-service did not answer; trying the backup', error);
+  }
+  if (key && !HOUSE_NUMBER.test(q)) {
+    try {
+      const places = await tomtomSearch(q, key, Math.min(8, Math.max(1, limit)));
+      if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
+    } catch (error) {
+      warn('the backup did not answer either', error);
+    }
+  }
+  return { places: [], from: 'none' };
+}
+
+/** A picked place by its id: ours ("p…") from places-service, TomTom's ("b…") from the pin in its id. */
+export async function placeById(id: string): Promise<{ lat: number; lng: number } | null> {
+  if (isBackupId(id)) return backupPin(id);
+  if (!/^p[0-9a-f]{16}$/.test(id)) return null;
+  const { place } = await askService<{ place?: FoundPlace | null }>(`/place?id=${encodeURIComponent(id)}`);
+  return place ? { lat: place.lat, lng: place.lng } : null;
+}
+
+/** The road at a point, from our own router (it knows every road; our places know one point per street name). */
+async function roadAt(lat: number, lng: number): Promise<string | null> {
+  const response = await fetch(`${routerUrl()}/nearest/v1/driving/${lng.toFixed(6)},${lat.toFixed(6)}?number=1`, { signal: AbortSignal.timeout(ROUTER_TIME_LIMIT_MS) });
+  if (!response.ok) return null;
+  const body = (await response.json()) as { code?: string; waypoints?: Array<{ name?: string; distance?: number }> };
+  const w = body.waypoints?.[0];
+  const name = w?.name?.trim();
+  return body.code === 'Ok' && name && typeof w?.distance === 'number' && w.distance <= 80 ? name : null;
+}
+
+/**
+ * A GPS spot as words a person reads, the way ride apps show it: "Herbert Macaulay Way, Yaba", "Ikeja City Mall,
+ * Alausa". Ours first (the place there, else the road there; with its area), TomTom when ours has only one part.
+ * Null when neither can say two things about it.
+ */
+export async function nameForSpot(lat: number, lng: number): Promise<string | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const [near, road] = await Promise.all([
+    askService<{ place?: FoundPlace | null; area?: FoundPlace | null }>(`/near?lat=${lat}&lng=${lng}`).catch((error) => { warn('places-service did not name the spot', error); return null; }),
+    roadAt(lat, lng).catch(() => null),
+  ]);
+  const first = near?.place?.name ?? road;
+  const area = near?.area?.name ?? near?.place?.area ?? null;
+  const label = [first, area].filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
+  if (label.length >= 2) return label.join(', ');
+
+  const key = tomtomKey();
+  if (key) {
+    try {
+      const t = await tomtomReverse(lat, lng, key);
+      const parts = [first ?? t?.street ?? null, area ?? t?.area ?? null]
+        .filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
+      if (parts.length >= 2) return parts.join(', ');
+    } catch (error) {
+      warn('the backup did not name the spot', error);
+    }
+  }
+  return null;
+}
+
+/** Bus stops, junctions and landmarks in an area the rider named ("Ikorodu"); none when the words are not an area. */
+export async function spotsIn(area: string, limit = 8): Promise<FoundPlace[]> {
+  try {
+    const { spots } = await askService<{ spots?: FoundPlace[] }>(`/spots?q=${encodeURIComponent(area.trim().slice(0, 100))}`);
+    return (spots ?? []).slice(0, limit);
+  } catch (error) {
+    warn('places-service did not list the spots', error);
+    return [];
+  }
+}
+
+/** "Ikeja City Mall, Alausa, Lagos": what a rider and a driver read for a place. */
+export function addressOf(p: { name: string; area: string | null }): string {
+  const area = p.area && p.area.toLowerCase() !== p.name.toLowerCase() ? p.area : null;
+  return [p.name, area, 'Lagos'].filter(Boolean).join(', ');
+}

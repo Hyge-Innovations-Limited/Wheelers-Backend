@@ -1,4 +1,4 @@
--- Our own router beside Google (ROUTING_PROVIDER=shadow). New table only.
+-- Our own router beside the route a price was made from (ROUTE_COMPARE=on). New table only.
 CREATE TABLE "RouteCompare" (
     "id" TEXT NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -8,9 +8,10 @@ CREATE TABLE "RouteCompare" (
     "destLat" DOUBLE PRECISION NOT NULL,
     "destLng" DOUBLE PRECISION NOT NULL,
     "stops" INTEGER NOT NULL DEFAULT 0,
-    "googleKm" DOUBLE PRECISION NOT NULL,
-    "googleSeconds" INTEGER NOT NULL,
-    "googleTrafficRatio" DOUBLE PRECISION,
+    "provider" TEXT NOT NULL,
+    "mainKm" DOUBLE PRECISION NOT NULL,
+    "mainSeconds" INTEGER NOT NULL,
+    "mainTrafficRatio" DOUBLE PRECISION,
     "ownKm" DOUBLE PRECISION,
     "ownSeconds" INTEGER,
     "ownMs" INTEGER,

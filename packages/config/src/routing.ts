@@ -31,8 +31,8 @@ export type PlannedRouteMetrics = {
    * is on (PRICING_TRAFFIC_FACTOR=on). Absent otherwise.
    */
   trafficRatio?: number;
-  /** 'tomtom' when Google failed and TomTom answered (the backup); absent for Google's own answer. */
-  provider?: 'tomtom';
+  /** Who answered: 'tomtom' (main), 'own' (our router, the backup); absent for Google's own answer. */
+  provider?: 'tomtom' | 'own';
 };
 
 export class RoutePlanningError extends Error {
@@ -53,14 +53,18 @@ export class GoogleMapsRoutePlanner {
   }
 
   /**
-   * Google's route; when Google fails (an error, a refused key, no answer) and TOMTOM_API_KEY is set, TomTom's instead
-   * (Timi, 10 Dec 2026: the backup is TomTom, not a broken price). Only when both fail is the error Google's.
+   * The route a price is made from (Timi, 10 Dec 2026: Google refused us; TomTom main, our own router backup, Google
+   * out). ROUTING_PROVIDER:
+   *   tomtom (default): TomTom (TOMTOM_API_KEY; live traffic) → our router (OSRM on 127.0.0.1) → error. Google is
+   *                     never asked.
+   *   google:           Google → TomTom when Google fails (the way back, if Google is ever used again).
    */
   async planRoute(params: {
     origin: RouteWaypoint;
     stops?: RouteWaypoint[];
     destination: RouteWaypoint;
   }): Promise<PlannedRouteMetrics> {
+    if (routeProvider() === 'tomtom') return planRouteWithoutGoogle(params);
     try {
       return await this.planRouteWithGoogle(params);
     } catch (googleError) {
@@ -153,6 +157,74 @@ export class GoogleMapsRoutePlanner {
       ...(trafficRatio !== undefined ? { trafficRatio } : {}),
     };
   }
+}
+
+/** Which company a price's route comes from: TomTom unless ROUTING_PROVIDER=google. */
+export function routeProvider(): 'tomtom' | 'google' {
+  return process.env.ROUTING_PROVIDER?.trim().toLowerCase() === 'google' ? 'google' : 'tomtom';
+}
+
+/** TomTom, then our own router; the error says why both failed. */
+async function planRouteWithoutGoogle(params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }): Promise<PlannedRouteMetrics> {
+  const key = process.env.TOMTOM_API_KEY?.trim();
+  let tomtomFailure = 'no TOMTOM_API_KEY';
+  if (key) {
+    try {
+      return await planRouteWithTomTom(params, key);
+    } catch (error) {
+      tomtomFailure = error instanceof Error ? error.message : String(error);
+    }
+  }
+  try {
+    const metrics = await planRouteWithOwnRouter(params);
+    console.warn('[routing] TomTom did not answer; our own router did', { tomtom: tomtomFailure.slice(0, 160) });
+    return metrics;
+  } catch (error) {
+    const own = error instanceof Error ? error.message : String(error);
+    throw new RoutePlanningError(`No route: TomTom (${tomtomFailure.slice(0, 120)}) and our own router (${own.slice(0, 120)}) both failed`);
+  }
+}
+
+const OWN_ROUTER_TIME_LIMIT_MS = 3_000;
+const ownRouterUrl = () => (process.env.OSRM_URL || `http://127.0.0.1:${process.env.OSRM_PORT || '5055'}`).replace(/\/+$/, '');
+
+/**
+ * Our own router (OSRM on our server, scripts/osrm): distance and the line, priced like any other route. Its minutes are
+ * road speeds without Lagos traffic, so it is the backup, never the first answer, until our traffic table exists.
+ */
+export async function planRouteWithOwnRouter(params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }): Promise<PlannedRouteMetrics> {
+  const path = [params.origin, ...(params.stops ?? []), params.destination].map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+  let response: Response;
+  try {
+    response = await fetch(`${ownRouterUrl()}/route/v1/driving/${path}?overview=simplified&geometries=polyline&alternatives=false&steps=false`, {
+      signal: AbortSignal.timeout(OWN_ROUTER_TIME_LIMIT_MS),
+    });
+  } catch {
+    throw new RoutePlanningError('our own router: no answer');
+  }
+  const body = (await response.json().catch(() => null)) as { code?: string; routes?: Array<{ distance?: number; duration?: number; geometry?: string }> } | null;
+  const route = body?.routes?.[0];
+  if (!response.ok || body?.code !== 'Ok' || typeof route?.distance !== 'number' || typeof route?.duration !== 'number' || route.distance <= 0) {
+    throw new RoutePlanningError(`our own router answered ${response.status} ${body?.code ?? ''}`.trim());
+  }
+  let coordinates = typeof route.geometry === 'string' && route.geometry ? decodePolyline(route.geometry) : [];
+  if (coordinates.length < 2) coordinates = [params.origin, params.destination];
+  const distanceKm = round3(route.distance / 1000);
+  const durationSeconds = Math.max(0, Math.round(route.duration));
+  const priceFactors = { durationSeconds, origin: params.origin, destination: params.destination };
+  const ridePrice = calculateSuggestedFare(distanceKm, priceFactors);
+  return {
+    distanceKm,
+    durationSeconds,
+    suggestedFareNgn: ridePrice.suggestedFareNgn,
+    minOfferNgn: ridePrice.minOfferNgn,
+    ratePerKmNgn: ridePrice.ratePerKmNgn,
+    fareEstimateNgn: ridePrice.suggestedFareNgn,
+    ridePrice,
+    priceReason: priceReasonOf(distanceKm, priceFactors, ridePrice),
+    geometry: { coordinates, bounds: computeBounds(coordinates) },
+    provider: 'own',
+  };
 }
 
 const TOMTOM_TIME_LIMIT_MS = 6_000;

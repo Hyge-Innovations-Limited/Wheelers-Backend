@@ -9,6 +9,9 @@ import { buildPlaceIndex, type PlaceIndex, type PlaceRow } from './engine';
  * the gateway is its one caller (http/places.route.ts).
  *
  *   GET  /search?q=&limit=   → { places, ms }     up to 8; 503 while no places are loaded
+ *   GET  /place?id=          → { place }          one place by its id, or null
+ *   GET  /near?lat=&lng=     → { place, area }    the named place within 60 m, and the area around (4 km)
+ *   GET  /spots?q=           → { area, spots }    bus stops, junctions, markets… in the area the words name
  *   GET  /health             → { ok, places, loadedAt }
  *   POST /reload             → { places }         read the Place table again now (npm run places:load calls it)
  * The Place table is read at start and again every hour when it changed. A failed read keeps the places it has.
@@ -79,8 +82,24 @@ const server = createServer((req, res) => {
       await load(true);
       return send(res, 200, { places: index?.size ?? 0 });
     }
-    if (req.method !== 'GET' || url.pathname !== '/search') return send(res, 404, { error: 'not found' });
+    if (req.method !== 'GET') return send(res, 404, { error: 'not found' });
     if (!index || !index.size) return send(res, 503, { error: 'no places loaded' });
+    if (url.pathname === '/place') {
+      return send(res, 200, { place: index.byId(url.searchParams.get('id') ?? '') });
+    }
+    if (url.pathname === '/near') {
+      // What is at a point: the nearest named place within 60 m, and the area it is in (within 4 km).
+      const lat = Number(url.searchParams.get('lat'));
+      const lng = Number(url.searchParams.get('lng'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return send(res, 400, { error: 'lat and lng' });
+      const [place] = index.near(lat, lng, 0.06, (p) => p.kind === 'place', 1);
+      const [area] = index.near(lat, lng, 4, (p) => p.kind === 'area' && p.sub !== 'city' && p.sub !== 'town', 1);
+      return send(res, 200, { place: place ?? null, area: area ?? null });
+    }
+    if (url.pathname === '/spots') {
+      return send(res, 200, index.spotsIn((url.searchParams.get('q') ?? '').slice(0, 100), MAX_LIMIT));
+    }
+    if (url.pathname !== '/search') return send(res, 404, { error: 'not found' });
     const q = (url.searchParams.get('q') ?? '').slice(0, 100);
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '', 10) || MAX_LIMIT));
     const started = performance.now();

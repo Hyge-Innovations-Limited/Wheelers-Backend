@@ -15,9 +15,23 @@ const KEPT = 500;
 const LAGOS = { north: 7.0, west: 2.6, south: 6.3, east: 4.5 };
 const kept = new Map<string, { at: number; places: BackupPlace[] }>();
 
-/** A backup place's id: "b" + 16 hex, saying nothing about where it came from. */
-export const backupId = (tomtomId: string) => `b${createHash('sha1').update(tomtomId).digest('hex').slice(0, 16)}`;
-export const isBackupId = (id: string) => /^b[0-9a-f]{16}$/.test(id);
+/**
+ * A backup place's id: "b", its pin in millionths of a degree, and 8 hex of TomTom's id ("b6441900_3512900_ab12cd34").
+ * The pin travels in the id, so a pick reaches its spot on any gateway process with nothing written down; it says
+ * nothing about where the place came from.
+ */
+export const backupId = (lat: number, lng: number, tomtomId: string) =>
+  `b${Math.round(lat * 1e6)}_${Math.round(lng * 1e6)}_${createHash('sha1').update(tomtomId).digest('hex').slice(0, 8)}`;
+const BACKUP_ID = /^b(\d{6,8})_(\d{6,8})_[0-9a-f]{8}$/;
+export const isBackupId = (id: string) => BACKUP_ID.test(id);
+/** The pin a backup id carries, inside Lagos; null for anything else. */
+export function backupPin(id: string): { lat: number; lng: number } | null {
+  const m = BACKUP_ID.exec(id);
+  if (!m) return null;
+  const lat = Number(m[1]) / 1e6;
+  const lng = Number(m[2]) / 1e6;
+  return lat >= LAGOS.south && lat <= LAGOS.north && lng >= LAGOS.west && lng <= LAGOS.east ? { lat, lng } : null;
+}
 
 interface TomTomResult {
   id?: string;
@@ -53,10 +67,25 @@ export async function tomtomSearch(query: string, apiKey: string, limit = 8): Pr
     if (!name || !r.id) continue;
     const area = r.address?.municipalitySubdivision || r.address?.municipality || null;
     const kind = r.type === 'Street' || r.type === 'Cross Street' ? 'street' : r.type === 'Geography' ? 'area' : 'place';
-    places.push({ id: backupId(r.id), name, kind, sub: null, area: area && area.toLowerCase() !== 'lagos' ? area : null, lat, lng });
+    places.push({ id: backupId(lat, lng, r.id), name, kind, sub: null, area: area && area.toLowerCase() !== 'lagos' ? area : null, lat, lng });
   }
   kept.delete(key);
   kept.set(key, { at: Date.now(), places });
   if (kept.size > KEPT) { const oldest = kept.keys().next().value; if (oldest !== undefined) kept.delete(oldest); }
   return places;
+}
+
+/** A spot's street and area from TomTom (reverse geocode): "Herbert Macaulay Way, Yaba", or null. 1.5 s limit. */
+export async function tomtomReverse(lat: number, lng: number, apiKey: string): Promise<{ street: string | null; area: string | null } | null> {
+  const url = new URL(`https://api.tomtom.com/search/2/reverseGeocode/${lat.toFixed(6)},${lng.toFixed(6)}.json`);
+  url.searchParams.set('key', apiKey);
+  url.searchParams.set('language', 'en-GB');
+  const response = await fetch(url, { signal: AbortSignal.timeout(TIME_LIMIT_MS) });
+  if (!response.ok) throw new Error(`TomTom reverse answered ${response.status}`);
+  const body = (await response.json()) as { addresses?: Array<{ address?: { streetName?: string; streetNumber?: string; municipalitySubdivision?: string; municipality?: string } }> };
+  const a = body.addresses?.[0]?.address;
+  if (!a) return null;
+  const street = a.streetName ? (a.streetNumber ? `${a.streetNumber} ${a.streetName}` : a.streetName) : null;
+  const area = a.municipalitySubdivision || a.municipality || null;
+  return { street, area: area && area.toLowerCase() !== 'lagos' ? area : null };
 }

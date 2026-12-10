@@ -1,4 +1,5 @@
 import { cachedMaps, mapsKey } from '../maps/shared-cache';
+import { addressOf, nameForSpot, searchPlaces as findOurPlaces, searchProvider, spotsIn, type FoundPlace } from '../places/lookup';
 import { isInServiceArea, OUTSIDE_SERVICE_AREA_LINE as ONLY_IN_LAGOS, SERVICE_AREA_NAME } from '@wheleers/config';
 
 export interface GeocodeResult {
@@ -150,11 +151,43 @@ function partialMatchLooksRelated(query: string, formattedAddress: string): bool
   return meaningfulWords.some((word) => address.includes(word));
 }
 
+/* ─────────── our own search (Timi, 10 Dec 2026: Google refused us; ours main, TomTom the backup) ───────────
+ * With SEARCH_PROVIDER=own (the default) every lookup below answers from places/lookup.ts instead of Google; the bot's
+ * own logic (simpler queries, options, nearby first, the area picker) is unchanged. SEARCH_PROVIDER=google: Google.  */
+
+/** A whole town or district is not somewhere a driver can stop: the bot asks "where in Ikorodu?" instead. */
+const TOO_BROAD_AREAS = new Set(['city', 'town', 'suburb', 'island', 'village']);
+const ownIsStop = (p: FoundPlace) => !(p.kind === 'area' && (p.sub === null || TOO_BROAD_AREAS.has(p.sub)));
+const ownResult = (p: FoundPlace): GeocodeResult => ({ lat: p.lat, lng: p.lng, name: p.name, formattedAddress: addressOf(p), countryCode: 'NG' });
+
+/**
+ * Ours (else TomTom's) for some words, as the bot's results: stops only, inside the service area. When the best match
+ * is a whole town ("Ikorodu"), the words name the town, not a stop in it: nothing, so the bot asks where in it (and
+ * offers its bus stops), as it did when Google answered a town.
+ */
+async function ownLookup(text: string, limit: number): Promise<GeocodeResult[]> {
+  const { places } = await findOurPlaces(text, Math.min(8, limit + 3));
+  if (places[0] && !ownIsStop(places[0])) return [];
+  const results: GeocodeResult[] = [];
+  for (const p of places) {
+    if (!ownIsStop(p)) continue;
+    if (!isInServiceArea(p.lat, p.lng)) { rememberOutsideMatch(text, addressOf(p)); continue; }
+    results.push(ownResult(p));
+    if (results.length >= limit) break;
+  }
+  return results;
+}
+
 export async function reverseGeocode(
   apiKey: string,
   lat: number,
   lng: number,
 ): Promise<GeocodeResult | null> {
+  if (searchProvider() === 'own') {
+    // A shared pin reads like a place ("Herbert Macaulay Way, Yaba"); coordinates only when nothing can name it.
+    const label = await nameForSpot(lat, lng).catch(() => null);
+    return { lat, lng, formattedAddress: label ?? `${lat.toFixed(4)}, ${lng.toFixed(4)}`, countryCode: isWithinServiceBounds(lat, lng) ? 'NG' : undefined };
+  }
   const params = new URLSearchParams({
     latlng: `${lat},${lng}`,
     key: apiKey,
@@ -549,6 +582,7 @@ export async function textSearchPlaces(
   anyMatch = false,
 ): Promise<GeocodeResult[]> {
   const text = query.trim();
+  if (searchProvider() === 'own') return text ? ownLookup(text, limit) : [];
   if (placesDisabled || !text || !apiKey) return [];
 
   const cacheKey = `text|${anyMatch}|${text.toLowerCase()}|${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : ''}|${limit}`;
@@ -706,6 +740,7 @@ async function placeLocationFromGoogle(apiKey: string, placeId: string): Promise
  */
 export async function searchPlaces(apiKey: string, query: string, near?: GeoPoint, limit = 5): Promise<GeocodeResult[]> {
   const text = query.trim();
+  if (searchProvider() === 'own') return text ? ownLookup(text, limit) : [];
   if (placesDisabled || !text || !apiKey) return [];
 
   const cacheKey = `auto|${text.toLowerCase()}|${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : ''}|${limit}`;
@@ -791,6 +826,10 @@ async function searchPlacesFromGoogle(apiKey: string, text: string, near: GeoPoi
  * returns Agric Bus Terminal, Benson Bus Stop, Aruna, Ajose, Adamo…
  */
 export async function findAreaSpots(apiKey: string, area: string, near?: GeoPoint, limit = 8): Promise<GeocodeResult[]> {
+  if (searchProvider() === 'own') {
+    const spots = (await spotsIn(area, limit)).filter((spot) => isInServiceArea(spot.lat, spot.lng));
+    return spots.map((spot) => ({ ...ownResult(spot), ...(near ? { distanceKm: Math.round(kmBetween(near, spot) * 10) / 10 } : {}) }));
+  }
   const raw = await textSearchPlaces(apiKey, `bus stops and landmarks in ${area.trim()}`, near, 20, true);
 
   // "…in Ikorodu" also returns Ojota and Oshodi (they sit on Ikorodu ROAD).
@@ -984,6 +1023,7 @@ async function geocodeManyOnce(
   extra: Record<string, string>,
   limit: number,
 ): Promise<GeocodeResult[]> {
+  if (searchProvider() === 'own') return ownLookup(address, limit);
   const params = new URLSearchParams({ address, key: apiKey, ...extra });
   const url = `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`;
 
@@ -1025,6 +1065,7 @@ async function geocodeOnce(
   address: string,
   extra: Record<string, string>,
 ): Promise<GeocodeResult | null> {
+  if (searchProvider() === 'own') return (await ownLookup(address, 1))[0] ?? null;
   const extras = Object.keys(extra).sort().map((k) => `${k}=${extra[k]}`).join('&');
   return cachedMaps(mapsKey('geocode', PLACES_CACHE_VERSION, address.trim().toLowerCase(), extras), SHARED_TTL_SECONDS,
     () => geocodeOnceFromGoogle(apiKey, address, extra),

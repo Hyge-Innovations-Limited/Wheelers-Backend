@@ -13,6 +13,7 @@ const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const { buildPlaceIndex, tokens } = require('../apps/api-gateway/dist/places/engine.js');
 const { handlePlacesRoute } = require('../apps/api-gateway/dist/http/places.route.js');
+const { backupId, backupPin, isBackupId } = require('../apps/api-gateway/dist/places/tomtom-search.js');
 const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.js');
 
 const prisma = new PrismaClient();
@@ -114,17 +115,19 @@ async function standInService({ delayMs = 0, status = 200 } = {}) {
 const token = () => createLocalAccessToken(randomUUID(), SECRET);
 const get = (base, path, auth = token()) => fetch(base + path, { headers: auth ? { authorization: `Bearer ${auth}` } : {} });
 
-test('search: no sign-in is refused; the switch off answers "google" without asking places-service', async () => {
+test('search: no sign-in is refused; ours by default; SEARCH_PROVIDER=google (the way back) answers "google" without asking places-service', async () => {
   const door = await gatewayDoor();
   const service = await standInService();
   process.env.PLACES_SERVICE_URL = service.url;
   try {
     assert.equal((await get(door.url, '/places/search?q=ikeja', null)).status, 401);
     delete process.env.SEARCH_PROVIDER;
-    assert.deepEqual(await (await get(door.url, '/places/search?q=ikeja')).json(), { provider: 'google' });
+    assert.equal((await (await get(door.url, '/places/search?q=ikeja')).json()).provider, 'own', 'ours by default');
+    const asked = service.seen.length;
     process.env.SEARCH_PROVIDER = 'google';
     assert.deepEqual(await (await get(door.url, '/places/search?q=ikeja')).json(), { provider: 'google' });
-    assert.equal(service.seen.length, 0, 'places-service was never asked while the switch is off');
+    assert.deepEqual(await (await get(door.url, '/places/reverse?lat=6.5&lng=3.37')).json(), { provider: 'google' });
+    assert.equal(service.seen.length, asked, 'places-service never asked while the switch says google');
   } finally { door.server.close(); service.server.close(); }
 });
 
@@ -168,7 +171,7 @@ test('search: ours finds nothing, or is down, failing or slow: TomTom answers (i
   process.env.SEARCH_PROVIDER = 'own';
   process.env.TOMTOM_API_KEY = 'tt-test-key';
   standInTomTom();
-  const chisco = { id: 'b' + require('node:crypto').createHash('sha1').update('NG/POI/p0/1').digest('hex').slice(0, 16), name: 'Chisco Bus Stop', area: 'Lekki, Lagos', address: 'Chisco Bus Stop, Lekki, Lagos', kind: 'place', lat: 6.4419, lng: 3.5129 };
+  const chisco = { id: backupId(6.4419, 3.5129, 'NG/POI/p0/1'), name: 'Chisco Bus Stop', area: 'Lekki, Lagos', address: 'Chisco Bus Stop, Lekki, Lagos', kind: 'place', lat: 6.4419, lng: 3.5129 };
   try {
     const empty = await listen((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"places":[],"ms":1}'); });
     process.env.PLACES_SERVICE_URL = empty.url;
@@ -217,7 +220,7 @@ test('pick of a TomTom place: only what was typed is kept, never its place or pi
   const door = await gatewayDoor();
   try {
     const r = await fetch(`${door.url}/places/pick`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token()}` },
-      body: JSON.stringify({ typed: 'places-test chisco', placeId: 'b0123456789abcdef', position: 0, lat: 6.44, lng: 3.51 }) });
+      body: JSON.stringify({ typed: 'places-test chisco', placeId: backupId(6.44, 3.51, 'NG/POI/x'), position: 0, lat: 6.44, lng: 3.51 }) });
     assert.equal(r.status, 202);
     const [pick] = await prisma.placePick.findMany({ where: { typed: 'places-test chisco' } });
     assert.deepEqual([pick.placeId, pick.position, pick.lat, pick.lng], [null, null, null, null]);
@@ -245,4 +248,60 @@ test('pick: kept with what was typed, the place picked counts up, its change tim
     assert.equal(after.picks, 1);
     assert.equal(after.updatedAt.getTime(), before.updatedAt.getTime(), 'places-service does not reload for a pick');
   } finally { door.server.close(); }
+});
+
+test('backup ids carry their pin, inside Lagos only, and nothing else passes for one', () => {
+  const id = backupId(6.4419, 3.5129, 'NG/POI/p0/1');
+  assert.match(id, /^b6441900_3512900_[0-9a-f]{8}$/);
+  assert.equal(isBackupId(id), true);
+  assert.deepEqual(backupPin(id), { lat: 6.4419, lng: 3.5129 });
+  assert.equal(backupPin(backupId(9.07, 7.48, 'abuja')), null, 'a pin outside Lagos is not a place to ride from');
+  for (const bad of ['p0123456789abcdef', 'b6441900_3512900', 'b6441900_3512900_zz', 'ChIJabc', '']) assert.equal(isBackupId(bad), false, bad);
+});
+
+test('reverse: a spot as words, ours first (the place there, else the road; with its area), TomTom when ours has one part', async () => {
+  const door = await gatewayDoor();
+  let near = { place: null, area: { name: 'Yaba' } };
+  const service = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(req.url.startsWith('/near') ? near : { places: [] }));
+  });
+  let roadName = 'Herbert Macaulay Way';
+  const osrm = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ code: 'Ok', waypoints: [{ name: roadName, distance: 12 }] }));
+  });
+  process.env.SEARCH_PROVIDER = 'own';
+  process.env.PLACES_SERVICE_URL = service.url;
+  process.env.OSRM_URL = osrm.url;
+  process.env.TOMTOM_API_KEY = 'tt-test-key';
+  let tomtomReverse = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (url.startsWith('https://api.tomtom.com/search/2/reverseGeocode/')) {
+      tomtomReverse += 1;
+      return Response.json({ addresses: [{ address: { streetName: 'Ikorodu Road', municipalitySubdivision: 'Ketu', municipality: 'Lagos' } }] });
+    }
+    return realFetch(input, init);
+  };
+  const label = async () => (await (await get(door.url, '/places/reverse?lat=6.5095&lng=3.3711')).json()).label;
+  try {
+    assert.equal(await label(), 'Herbert Macaulay Way, Yaba', 'the road there, and the area');
+    near = { place: { name: 'Ikeja City Mall', area: 'Alausa' }, area: { name: 'Alausa' } };
+    assert.equal(await label(), 'Ikeja City Mall, Alausa', 'a named place beats the road');
+    assert.equal(tomtomReverse, 0, 'ours could say two things: TomTom not asked');
+    near = { place: null, area: null };
+    assert.equal(await label(), 'Herbert Macaulay Way, Ketu', 'ours had only the road: TomTom gives the area');
+    roadName = '';
+    assert.equal(await label(), 'Ikorodu Road, Ketu', 'ours had nothing: TomTom');
+    delete process.env.TOMTOM_API_KEY;
+    assert.equal(await label(), null, 'nothing anywhere: null, never made up');
+    assert.equal((await get(door.url, '/places/reverse?lat=x&lng=3')).status, 400);
+    assert.equal((await get(door.url, '/places/reverse?lat=6.5&lng=3.3', null)).status, 401);
+  } finally {
+    door.server.close(); service.server.close(); osrm.server.close();
+    globalThis.fetch = realFetch;
+    delete process.env.OSRM_URL;
+    delete process.env.TOMTOM_API_KEY;
+  }
 });

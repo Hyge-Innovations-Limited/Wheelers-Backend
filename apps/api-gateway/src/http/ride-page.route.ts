@@ -14,6 +14,7 @@ import { createWalletPageToken, PageLinkExpiredError, RIDE_PAGE_TOKEN_TTL_SECOND
 import type { Queue } from 'bullmq';
 import { buildScheduledRideJobId, parseScheduledFor } from './ride.route';
 import { placeLocation, suggestPlaces } from './ride-page-places';
+import { addressOf, placeById, searchPlaces as findOurPlaces, searchProvider } from '../places/lookup';
 import { WHEELERS_NUMBER } from '../whatsapp/referral';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
@@ -1158,17 +1159,30 @@ function sessionFrom(url: URL): string | undefined {
   return SESSION_TOKEN.test(session) ? session : undefined;
 }
 
-/** The search box, as the app's: Google's suggestions for what is typed, inside Lagos. */
+/**
+ * The search box, as the app's: our own places (else TomTom's) for what is typed, inside Lagos (places/lookup.ts).
+ * SEARCH_PROVIDER=google: Google's suggestions, as before.
+ */
 async function handleSuggest(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps, url: URL): Promise<void> {
   const userId = authenticate(req, deps);
-  if (!deps.googleMapsApiKey) throw new PageError('Search is not available right now. Send your trip in the chat.', 503, 'EDIT_OFF');
+  const own = searchProvider() === 'own';
+  if (!own && !deps.googleMapsApiKey) throw new PageError('Search is not available right now. Send your trip in the chat.', 503, 'EDIT_OFF');
   const query = (url.searchParams.get('q') ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (query.length < 2) return sendJson(res, 200, { places: [] });
   // Every lookup is billed by Google: plenty for typing, not for a script.
   if (await overLimit(deps.redisClient, `ride-page:suggest:${userId}`, 60, 60)) {
     throw new PageError('Too many searches at once. Wait a moment and try again.', 429, 'TOO_MANY');
   }
-  const places = await suggestPlaces(deps.googleMapsApiKey, query, sessionFrom(url)).catch((error) => {
+  if (own) {
+    const { places } = await findOurPlaces(query, 8);
+    sendJson(res, 200, {
+      places: places
+        .filter((p) => !firstOutsideServiceArea([p]))
+        .map((p) => ({ placeId: p.id, name: p.name, area: p.area ? `${p.area}, Lagos` : 'Lagos', address: addressOf(p) })),
+    });
+    return;
+  }
+  const places = await suggestPlaces(deps.googleMapsApiKey ?? '', query, sessionFrom(url)).catch((error) => {
     console.warn(`${TAG} place suggestions failed`, { error: error instanceof Error ? error.message : String(error) });
     throw new PageError('Could not look that up. Try again.', 502, 'PLACES_FAILED');
   });
@@ -1178,13 +1192,14 @@ async function handleSuggest(req: IncomingMessage, res: ServerResponse, deps: Ri
 /** A suggestion picked: where it is. Refused outside Lagos, as everywhere a trip is planned. */
 async function handlePlace(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps, url: URL): Promise<void> {
   const userId = authenticate(req, deps);
-  if (!deps.googleMapsApiKey) throw new PageError('Search is not available right now. Send your trip in the chat.', 503, 'EDIT_OFF');
+  const own = searchProvider() === 'own';
+  if (!own && !deps.googleMapsApiKey) throw new PageError('Search is not available right now. Send your trip in the chat.', 503, 'EDIT_OFF');
   const placeId = url.searchParams.get('id') ?? '';
   if (!PLACE_ID.test(placeId)) throw new PageError('Pick a place from the list.', 400, 'PLACE_INVALID');
   if (await overLimit(deps.redisClient, `ride-page:place:${userId}`, 30, 60)) {
     throw new PageError('Too many searches at once. Wait a moment and try again.', 429, 'TOO_MANY');
   }
-  const spot = await placeLocation(deps.googleMapsApiKey, placeId, sessionFrom(url)).catch((error) => {
+  const spot = await (own ? placeById(placeId) : placeLocation(deps.googleMapsApiKey ?? '', placeId, sessionFrom(url))).catch((error) => {
     console.warn(`${TAG} place lookup failed`, { error: error instanceof Error ? error.message : String(error) });
     throw new PageError('Could not look that up. Try again.', 502, 'PLACES_FAILED');
   });

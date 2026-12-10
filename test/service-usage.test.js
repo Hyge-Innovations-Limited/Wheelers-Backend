@@ -4,6 +4,10 @@
 //
 //   node --test --test-force-exit test/service-usage.test.js
 
+// These tests fake Google and cover the Google path, kept as the way back (SEARCH_PROVIDER / ROUTING_PROVIDER=google).
+// Our own search and TomTom, the defaults since 10 Dec 2026, are covered by places, own-lookups and route-backup.
+process.env.SEARCH_PROVIDER = 'google';
+process.env.ROUTING_PROVIDER = 'google';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const usage = require('../apps/api-gateway/dist/usage/service-usage.js');

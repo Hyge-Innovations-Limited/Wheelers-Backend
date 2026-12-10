@@ -111,7 +111,23 @@ interface Entry extends PlaceRow { n: string[]; plain: number; kinds: Set<string
 export interface PlaceIndex {
   size: number;
   search(query: string, limit?: number): PlaceHit[];
+  /** One place by its id. */
+  byId(id: string): PlaceHit | null;
+  /** Places within `radiusKm` of a point, nearest first, with their distance. */
+  near(lat: number, lng: number, radiusKm: number, accept?: (p: PlaceHit) => boolean, limit?: number): Array<PlaceHit & { km: number }>;
+  /** Bus stops, junctions, markets and other landmarks in an area the words name ("Ikorodu"): the area, and its spots. */
+  spotsIn(area: string, limit?: number): { area: PlaceHit | null; spots: Array<PlaceHit & { km: number }> };
 }
+
+/** Kinds of place a Lagos rider names a pickup by. */
+const LANDMARK_KINDS = new Set(['transit', 'spot', 'market', 'health', 'school']);
+/** A place's kinds of thing, from its name words and the map's type ("bus_stop", "hospital"). */
+function kindsOf(name: string, sub: string | null): Set<string> {
+  const kinds = new Set(tokens(name).map((w) => KIND_OF.get(w)).filter((k): k is string => Boolean(k)));
+  for (const [re, k] of SUB_KIND) if (re.test(sub || '')) kinds.add(k);
+  return kinds;
+}
+const hitOf = (e: PlaceRow, score = 0): PlaceHit => ({ id: e.id, name: e.name, kind: e.kind, sub: e.sub, area: e.area, lat: e.lat, lng: e.lng, src: e.src, score });
 
 export function buildPlaceIndex(rows: PlaceRow[]): PlaceIndex {
   const data = rows.filter((e) => e.name && Number.isFinite(e.lat) && Number.isFinite(e.lng));
@@ -243,5 +259,47 @@ export function buildPlaceIndex(rows: PlaceRow[]): PlaceIndex {
     return out.map(({ key: _key, ...o }) => o);
   }
 
-  return { size: index.length, search };
+  // A grid of about 1.1 km squares, for "what is near this point".
+  const CELL = 0.01;
+  const cellKey = (lat: number, lng: number) => `${Math.floor(lat / CELL)},${Math.floor(lng / CELL)}`;
+  const grid = new Map<string, number[]>();
+  index.forEach((e, i) => { const k = cellKey(e.lat, e.lng); (grid.get(k) ?? grid.set(k, []).get(k)!).push(i); });
+  const ids = new Map(index.map((e, i) => [e.id, i]));
+
+  function near(lat: number, lng: number, radiusKm: number, accept: (p: PlaceHit) => boolean = () => true, limit = 10): Array<PlaceHit & { km: number }> {
+    const reach = Math.ceil(radiusKm / 1.1) + 1;
+    const [cy, cx] = [Math.floor(lat / CELL), Math.floor(lng / CELL)];
+    const found: Array<PlaceHit & { km: number }> = [];
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      for (const i of grid.get(`${cy + dy},${cx + dx}`) ?? []) {
+        const e = index[i];
+        const km = hav({ lat, lng }, e);
+        if (km > radiusKm) continue;
+        const hit = hitOf(e);
+        if (accept(hit)) found.push({ ...hit, km: Math.round(km * 1000) / 1000 });
+      }
+    }
+    return found.sort((a, b) => a.km - b.km).slice(0, limit);
+  }
+
+  function spotsIn(words: string, limit = 8) {
+    const area = search(words, 8).find((p) => p.kind === 'area') ?? null;
+    if (!area) return { area: null, spots: [] };
+    const reachKm = REACH[area.sub ?? ''] ? Math.min(3, REACH[area.sub ?? '']) : 2;
+    const trust = (p: PlaceHit) => (p.src === 'osm' || p.src === 'mined' ? 0 : 1);
+    const spots = near(area.lat, area.lng, reachKm, (p) => p.kind === 'place' && [...kindsOf(p.name, p.sub)].some((k) => LANDMARK_KINDS.has(k)), 200)
+      .sort((a, b) => trust(a) - trust(b) || a.km - b.km);
+    // One per name: a bus stop listed twice is one stop.
+    const seen = new Set<string>();
+    const distinct = spots.filter((p) => { const k = tokens(p.name).join(' '); if (seen.has(k)) return false; seen.add(k); return true; });
+    return { area, spots: distinct.slice(0, limit) };
+  }
+
+  return {
+    size: index.length,
+    search,
+    byId: (id) => { const i = ids.get(id); return i === undefined ? null : hitOf(index[i]); },
+    near,
+    spotsIn,
+  };
 }

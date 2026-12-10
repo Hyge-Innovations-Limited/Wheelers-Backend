@@ -130,7 +130,7 @@ module.exports = {
     // Each process reads one photo at a time (~0.5 s); FACE_INSTANCES=2 reads two at once, for ~500 MB more.
     { ...app("api-gateway", { memory: "1500M", instances: faceInstances }), name: "face-service", script: "dist/face/server.js" },
     // Our own place search (apps/api-gateway/src/places/server.ts, 127.0.0.1:PLACES_PORT, default 3041): every place
-    // in memory, answers in about a millisecond. The gateway asks it while SEARCH_PROVIDER=own. Measured on the laptop
+    // in memory, answers in about a millisecond. The app, the WhatsApp bot and the ride page ask it (unless SEARCH_PROVIDER=google). Measured on the laptop
     // with 57,847 places: 146 MB with these two Node settings, 317 MB without, and no slower (1.4 ms a keystroke).
     {
       ...app("api-gateway", { memory: "300M" }),

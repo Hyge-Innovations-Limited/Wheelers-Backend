@@ -1,3 +1,5 @@
+// A live check of Google's routes (the way back, ROUTING_PROVIDER=google); the default is TomTom since 10 Dec 2026.
+process.env.ROUTING_PROVIDER = 'google';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
