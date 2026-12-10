@@ -22,6 +22,7 @@ const recordings = require('../apps/api-gateway/dist/http/trip-recording.route.j
 const access = require('../apps/api-gateway/dist/admin/access.js');
 const grants = require('../apps/api-gateway/dist/admin/access-requests.js');
 const insights = require('../apps/api-gateway/dist/http/admin-insights.route.js');
+const analytics = require('../apps/api-gateway/dist/http/admin-analytics.route.js');
 
 const SECRET = 'admin-access-test-secret-long-enough-for-jwt';
 const deps = { jwtSecret: SECRET, adminApiKey: 'test-key' };
@@ -70,6 +71,8 @@ test.before(async () => {
     if (await recordings.handleTripRecordingRoute(rq, rs, recDeps, url)) return;
     if (await team.handleAdminTeamRoute(rq, rs, deps, url)) return;
     if (await insights.handleAdminInsightsRoute(rq, rs, deps, url)) return;
+    if (url.pathname === '/admin/analytics/activity') return analytics.handleAdminUserActivityRoute(rq, rs, deps, url);
+    if (url.pathname === '/admin/analytics/activity-feed') return analytics.handleAdminActivityFeedRoute(rq, rs, deps, url);
     rs.statusCode = 404; rs.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -396,4 +399,10 @@ test('Marketplace (10 Dec): no Usage, Health, Activity or Alerts; the Studio and
   assert.equal((await call(market, 'GET', `/admin/insights/export?scope=fees&contacts=1&${day}`)).status, 403);
   // An owner as before.
   assert.equal((await call(owner, 'GET', `/admin/insights/studio-dataset?${day}`)).status, 200);
+  // The older Activity routes the dashboard does not use: the same tick (adversary audit, 10 Dec).
+  for (const p of ['/admin/analytics/activity-feed?limit=5', `/admin/analytics/activity?userId=${made.users[0]}`]) {
+    assert.equal((await call(market, 'GET', p)).status, 403, `marketplace ${p}`);
+    assert.equal((await call(staff, 'GET', p)).status, 200, `untouched staff ${p}`);
+    assert.equal((await call(owner, 'GET', p)).status, 200, `owner ${p}`);
+  }
 });

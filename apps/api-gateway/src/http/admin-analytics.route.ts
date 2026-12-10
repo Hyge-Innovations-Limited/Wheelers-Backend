@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { activityClient, analyticsClient, userClient } from '@wheleers/db';
-import { verifyAdminAuth } from './admin-auth.route';
+import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { sendJson } from './utils';
 import { GUEST_USER_ID, OUTCOME_FAILED, OUTCOME_OK, OUTCOME_PROBE } from '../analytics/user-outcomes';
 
@@ -80,6 +80,11 @@ export async function handleAdminUserActivityRoute(
     sendJson(res, 401, { error: 'Unauthorized' });
     return;
   }
+  // The same rows as the Activity page: refused to an admin an owner switched Activity off for (Team).
+  if (!adminMay(auth, 'activity')) {
+    sendJson(res, 403, { error: 'This page is not available.' });
+    return;
+  }
 
   const userId = url.searchParams.get('userId');
   if (!userId) {
@@ -109,6 +114,11 @@ export async function handleAdminActivityFeedRoute(
   const auth = await verifyAdminAuth(req, deps);
   if (!auth) {
     sendJson(res, 401, { error: 'Unauthorized' });
+    return;
+  }
+  // The same rows as the Activity page: refused to an admin an owner switched Activity off for (Team).
+  if (!adminMay(auth, 'activity')) {
+    sendJson(res, 403, { error: 'This page is not available.' });
     return;
   }
 
