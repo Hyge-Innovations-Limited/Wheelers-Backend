@@ -296,33 +296,42 @@ export function lincSlotOf(at: Date): LincSlot {
 }
 
 const lincLiftCache = new WeakMap<object, { lifts: Record<LincSlot, number>; counts: Record<LincSlot, number> }>();
-const lincZoneCache = new WeakMap<object, { lifts: Record<LincZone, number>; counts: Record<LincZone, number> }>();
+const lincZoneCache = new WeakMap<object, { lifts: Record<LincZone, number>; counts: Record<LincZone, number>; recent: Record<LincZone, boolean> }>();
 /** A zone's lift is learned from this many of its prices; until then ×1. */
 export const LINC_ZONE_MIN_PRICES = 2;
 
 /**
  * Linc's price by zone: for each zone, the middle of how far its prices sat from Linc's figures
  * (after the time of day), from LINC_ZONE_MIN_PRICES of them; until then 1. Between ×0.7 and ×1.5.
+ * With lincRecentDays, a zone with a price in the last that-many days (back from the newest price saved)
+ * takes its lift from those alone, even one; recent[zone] says which zones did.
  */
-export function lincZoneLifts(settings: PricingSettings = pricingSettings): { lifts: Record<LincZone, number>; counts: Record<LincZone, number> } {
+export function lincZoneLifts(settings: PricingSettings = pricingSettings): { lifts: Record<LincZone, number>; counts: Record<LincZone, number>; recent: Record<LincZone, boolean> } {
   const cached = lincZoneCache.get(settings);
   if (cached) return cached;
   const periods = lincPeriodLifts(settings).lifts;
-  const ratios = Object.fromEntries(LINC_ZONES.map((zone) => [zone, [] as number[]])) as Record<LincZone, number[]>;
+  const ratios = Object.fromEntries(LINC_ZONES.map((zone) => [zone, [] as { ratio: number; time: number }[]])) as Record<LincZone, { ratio: number; time: number }[]>;
   for (const sample of settings.lincSamples) {
     const at = new Date(sample.at);
     const guess = lincFareNgn(sample.km, sample.minutes, settings.linc) * (Number.isNaN(at.getTime()) ? 1 : periods[lincSlotOf(at)]);
-    if (guess > 0) ratios[lincSampleZone(sample)].push(sample.priceNgn / guess);
+    if (guess > 0) ratios[lincSampleZone(sample)].push({ ratio: sample.priceNgn / guess, time: at.getTime() });
   }
+  const times = settings.lincSamples.map((s) => new Date(s.at).getTime()).filter((t) => Number.isFinite(t));
+  const since = typeof settings.lincRecentDays === 'number' && settings.lincRecentDays > 0 && times.length > 0
+    ? Math.max(...times) - settings.lincRecentDays * 86_400_000
+    : null;
   const lifts = {} as Record<LincZone, number>;
   const counts = {} as Record<LincZone, number>;
+  const recent = {} as Record<LincZone, boolean>;
   for (const zone of LINC_ZONES) {
-    const list = ratios[zone].sort((a, b) => a - b);
+    const latest = since === null ? [] : ratios[zone].filter((r) => r.time >= since);
+    recent[zone] = latest.length > 0;
+    const list = (recent[zone] ? latest : ratios[zone]).map((r) => r.ratio).sort((a, b) => a - b);
     counts[zone] = list.length;
     const middle = list.length % 2 ? list[(list.length - 1) / 2]! : ((list[list.length / 2 - 1] ?? 1) + (list[list.length / 2] ?? 1)) / 2;
-    lifts[zone] = list.length >= LINC_ZONE_MIN_PRICES ? Math.round(Math.min(1.5, Math.max(0.7, middle)) * 100) / 100 : 1;
+    lifts[zone] = list.length >= (recent[zone] ? 1 : LINC_ZONE_MIN_PRICES) ? Math.round(Math.min(1.5, Math.max(0.7, middle)) * 100) / 100 : 1;
   }
-  const out = { lifts, counts };
+  const out = { lifts, counts, recent };
   lincZoneCache.set(settings, out);
   return out;
 }
@@ -575,6 +584,13 @@ export type PricingSettings = {
    */
   lincZonesOnly: LincZone[] | null;
   /**
+   * Each zone's lift from Linc's latest prices: those of the last this-many days, counted back from the newest
+   * price saved, when the zone has one there; a zone with none there keeps the lift of all its prices. Null: every
+   * price counts the same (as before). Timi, 10 Dec 2026: since November Linc's central prices rose 15–25% and its
+   * short ones fell 16%, and 40 of the 47 prices were November's.
+   */
+  lincRecentDays: number | null;
+  /**
    * How far above Linc's price we aim, in percent (8: Linc ×1.08), before lincAboveNgn.
    * A percentage, not a flat sum: ₦500 is 10% on a short trip and 4% on a long one.
    */
@@ -673,6 +689,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   linc: { baseNgn: 2088, perKmNgn: 81, perMinuteNgn: 147 },
   lincZonesOn: false,
   lincZonesOnly: null,
+  lincRecentDays: null,
   lincAboveNgn: 0,
   lincAbovePercent: 0,
   lincMaxAbovePercent: null,
@@ -931,6 +948,9 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       : Math.round(finite(v.minOfferShare, 0.9, 0.5, 1) * 100) / 100,
     lincZonesOn: typeof v.lincZonesOn === 'boolean' ? v.lincZonesOn : d.lincZonesOn,
     lincZonesOnly: lincZoneListFrom(v.lincZonesOnly),
+    lincRecentDays: typeof v.lincRecentDays !== 'number' || !Number.isFinite(v.lincRecentDays) || v.lincRecentDays < 1
+      ? null
+      : Math.round(finite(v.lincRecentDays, 14, 1, 90)),
     lincSamples: Array.isArray(v.lincSamples)
       ? (v.lincSamples as unknown[]).flatMap((x) => {
         const s = x as Partial<LincSample>;

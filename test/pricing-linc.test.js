@@ -231,6 +231,77 @@ test('Linc zones for chosen zones only (Timi, 10 Dec 2026: outer only): the othe
   assert.deepEqual(fares({ ...older, lincZonesOn: true }), all);
 });
 
+test('Linc zones from its latest prices (Timi, 10 Dec 2026: central up, short down since November)', () => {
+  // Saved settings: off unless a number of days, 1 to 90, whole.
+  assert.equal(config.normalizePricingSettings({}).lincRecentDays, null, 'not saved: off (today)');
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: null }).lincRecentDays, null);
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: '14' }).lincRecentDays, null, 'not a number: off');
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: 14 }).lincRecentDays, 14);
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: 0 }).lincRecentDays, null, 'under a day: off');
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: -5 }).lincRecentDays, null);
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: 1 }).lincRecentDays, 1);
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: 400 }).lincRecentDays, 90);
+  assert.equal(config.normalizePricingSettings({ lincRecentDays: 13.6 }).lincRecentDays, 14);
+
+  // November: central at Linc's figures, short 20% over, outer 15% under (two prices each).
+  // December (a month later): central 20% over, short only one price, 10% under. Island has no December price.
+  const figures = { baseNgn: 2000, perKmNgn: 300, perMinuteNgn: 0 };
+  // A year back, so the test never depends on today's date (the window counts from the newest price, never from now).
+  const nov = '2025-11-05T13:00:00Z', dec = '2025-12-10T13:00:00Z', dec2 = '2025-12-01T13:00:00Z';
+  const price = (km, lift) => Math.round(config.lincFareNgn(km, 40, figures) * lift);
+  const samples = [
+    { km: 18, minutes: 40, priceNgn: price(18, 1), at: nov, zone: 'central' },
+    { km: 22, minutes: 40, priceNgn: price(22, 1), at: nov, zone: 'central' },
+    { km: 5, minutes: 40, priceNgn: price(5, 1.2), at: nov, zone: 'short' },
+    { km: 6, minutes: 40, priceNgn: price(6, 1.2), at: nov, zone: 'short' },
+    { km: 20, minutes: 40, priceNgn: price(20, 0.85), at: nov, zone: 'outer' },
+    { km: 25, minutes: 40, priceNgn: price(25, 0.85), at: nov, zone: 'outer' },
+    { km: 20, minutes: 40, priceNgn: price(20, 1.1), at: nov, zone: 'island' },
+    { km: 25, minutes: 40, priceNgn: price(25, 1.1), at: nov, zone: 'island' },
+    { km: 12, minutes: 40, priceNgn: price(12, 1.2), at: dec, zone: 'central' },
+    { km: 14, minutes: 40, priceNgn: price(14, 1.2), at: dec2, zone: 'central' },
+    { km: 5, minutes: 40, priceNgn: price(5, 0.9), at: dec, zone: 'short' },
+  ];
+  // One hour for every price, so the time of day is the same for all.
+  const settings = config.normalizePricingSettings({ linc: figures, lincOn: true, lincZonesOn: true, lincSamples: samples.map((s) => ({ ...s, at: s.at.slice(0, 11) + '13:00:00Z' })) });
+  const off = config.lincZoneLifts(settings);
+  const on = config.lincZoneLifts({ ...settings, lincRecentDays: 14 });
+  // Off: every price counts the same, as before (and nothing is marked recent).
+  assert.deepEqual(off.counts, { short: 3, central: 4, island: 2, outer: 2 });
+  assert.ok(Object.values(off.recent).every((r) => r === false));
+  // On: central and short from December alone, even short's one price; island and outer, with none, from all theirs.
+  assert.deepEqual(on.counts, { short: 1, central: 2, island: 2, outer: 2 });
+  assert.deepEqual(on.recent, { short: true, central: true, island: false, outer: false });
+  // Lifts are on top of the time of day, learned from the same prices (here every price at one hour).
+  const hour = config.lincPeriodLifts(settings).lifts[config.lincSlotOf(new Date(dec))];
+  assert.ok(Math.abs(on.lifts.central - 1.2 / hour) < 0.02, `central ${on.lifts.central}`);
+  assert.ok(Math.abs(on.lifts.short - 0.9 / hour) < 0.02, `short ${on.lifts.short}`);
+  assert.equal(on.lifts.island, off.lifts.island);
+  assert.equal(on.lifts.outer, off.lifts.outer);
+  // The window counts back from the newest price saved, not today, its first moment in: 8 days keeps 1 Dec out, 9 keeps it in.
+  assert.equal(config.lincZoneLifts({ ...settings, lincRecentDays: 8 }).counts.central, 1);
+  assert.equal(config.lincZoneLifts({ ...settings, lincRecentDays: 8 }).recent.central, true);
+  assert.equal(config.lincZoneLifts({ ...settings, lincRecentDays: 9 }).counts.central, 2);
+  // The newest price is always inside the window: 90 days takes every price here.
+  assert.deepEqual(config.lincZoneLifts({ ...settings, lincRecentDays: 90 }).counts, { short: 3, central: 4, island: 2, outer: 2 });
+
+  // The price follows: a central trip dearer, a short one cheaper, island unchanged.
+  const YABA = { lat: 6.5095, lng: 3.3711 }, VI = { lat: 6.4264, lng: 3.4296 }, IKEJA = { lat: 6.5940, lng: 3.3364 };
+  const trip = (origin, destination) => ({ durationSeconds: 40 * 60, trafficRatio: 1, at: new Date(dec), origin, destination });
+  const fare = (s, km, t) => { config.setPricingSettings(s); return config.calculateSuggestedFare(km, t); };
+  const centralOff = fare(settings, 22, trip(YABA, IKEJA)), centralOn = fare({ ...settings, lincRecentDays: 14 }, 22, trip(YABA, IKEJA));
+  const shortOff = fare(settings, 5, trip(YABA, VI)), shortOn = fare({ ...settings, lincRecentDays: 14 }, 5, trip(YABA, VI));
+  const islandOff = fare(settings, 22, trip(YABA, VI)), islandOn = fare({ ...settings, lincRecentDays: 14 }, 22, trip(YABA, VI));
+  assert.equal(centralOn.lincZone, 'central'); assert.equal(shortOn.lincZone, 'short'); assert.equal(islandOn.lincZone, 'island');
+  const moved = (a, b) => a.lincNgn / b.lincNgn;
+  assert.ok(Math.abs(moved(centralOn, centralOff) - on.lifts.central / off.lifts.central) < 0.01 && moved(centralOn, centralOff) > 1.05, `central ${centralOn.lincNgn} vs ${centralOff.lincNgn}`);
+  assert.ok(Math.abs(moved(shortOn, shortOff) - on.lifts.short / off.lifts.short) < 0.01 && moved(shortOn, shortOff) < 0.85, `short ${shortOn.lincNgn} vs ${shortOff.lincNgn}`);
+  assert.deepEqual(islandOn, islandOff);
+  // Off and not saved price exactly the same.
+  const { lincRecentDays, ...older } = settings;
+  assert.deepEqual(fare(older, 22, trip(YABA, IKEJA)), centralOff);
+});
+
 test('a short trip does not move the figures for the rest (its base is its own zone); by km only, no minutes', () => {
   const rest = config.LINC_SAMPLES_SEEN.filter((s) => config.lincSampleZone(s) !== 'short');
   const withShort = [...rest, { km: 6.4, minutes: 26, priceNgn: 7290, at: '2026-11-06T18:50:00Z', zone: 'short' }];

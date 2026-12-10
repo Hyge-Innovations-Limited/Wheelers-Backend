@@ -62,6 +62,7 @@
 //   npm run pricing linc night 1.15          how much more Linc charges at night (22:00–05:00)
 //   npm run pricing linc sample 14 27 7400 [at=2026-10-26T13:10]   a price read off Linc (km, minutes, price)
 //   npm run pricing linc zones on|off|outer  Linc's zone lifts: every zone, none, or only the zones named (outer, island…)
+//   npm run pricing linc recent 14 | off     each zone's lift from Linc's last 14 days of prices, where the zone has one
 //   npm run pricing linc percent 8 12        aim 8% over Linc's price; the ceiling never under 12% over it
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
@@ -695,9 +696,10 @@ const onOff = (key, label) => () => {
   return save(() => ({ [key]: word === 'on' }), (s) => `${label[0].toUpperCase()}${label.slice(1)} is now ${s[key] ? 'ON' : 'off'}.`);
 };
 
-/** "ON", "off", or "ON for outer only". */
+/** "ON", "off", or "ON for outer only"; with lincRecentDays, where the lifts come from. */
 function zonesSaid(s) {
-  return !s.lincZonesOn ? 'off' : s.lincZonesOnly ? `ON for ${s.lincZonesOnly.join(', ')} only` : 'ON';
+  const zones = !s.lincZonesOn ? 'off' : s.lincZonesOnly ? `ON for ${s.lincZonesOnly.join(', ')} only` : 'ON';
+  return typeof s.lincRecentDays !== 'number' || !s.lincZonesOn ? zones : `${zones}, from Linc's last ${s.lincRecentDays} days of prices where a zone has one`;
 }
 
 /**
@@ -768,6 +770,14 @@ async function linc() {
     const only = config.lincZoneListFrom(args);
     return save(() => ({ lincZonesOn: true, lincZonesOnly: only }), (s) => `Linc's price now follows the zone lift of ${s.lincZonesOnly.join(', ')} only; the other zones as with zones off.`);
   }
+  if (word === 'recent') {
+    // npm run pricing linc recent 14   each zone's lift from Linc's last 14 days of prices where it has one; linc recent off
+    const days = args[0] === 'off' ? null : Number(args[0]);
+    if (args.length !== 1 || (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 90))) throw new Error('Say the days (1 to 90) or off: npm run pricing linc recent 14');
+    return save(() => ({ lincRecentDays: days }), (s) => (s.lincRecentDays === null
+      ? 'Every Linc price counts the same again for the zone lifts.'
+      : `Each zone's lift now comes from Linc's last ${s.lincRecentDays} days of prices (back from the newest saved) where the zone has one; the others from all its prices.`));
+  }
   if (word === 'zones' && args.length > 0) throw new Error(`Say on, off, or the zones to use (${config.LINC_ZONES.join(', ')}): npm run pricing linc zones outer`);
   if (word === 'samples' && args[0] === 'builtin') {
     // The prices in the code, each with its zone, in place of the saved ones (saved before zones existed).
@@ -792,8 +802,8 @@ async function linc() {
   console.table(['weekday', 'weekend'].map((day) => Object.fromEntries([['day', day], ...config.DAY_PERIODS.map((p) => [p, `×${lifts[`${day}-${p}`]} (${counts[`${day}-${p}`]})`])])));
   const zones = config.lincZoneLifts(settings);
   console.log(`Zones: ${zonesSaid(settings)}  (npm run pricing linc zones on|off|outer)`);
-  console.log(`By zone, learned from its prices (${config.LINC_ZONE_MIN_PRICES} needed in a zone; until then ×1; short = under ${config.LINC_SHORT_KM} km):`);
-  console.table([Object.fromEntries(config.LINC_ZONES.map((z) => [z, `×${zones.lifts[z]} (${zones.counts[z]})${config.lincZoneUsed(settings, z) ? '' : ', not used'}`]))]);
+  console.log(`By zone, learned from its prices (${config.LINC_ZONE_MIN_PRICES} needed in a zone${typeof settings.lincRecentDays === 'number' ? `, 1 in a zone's last ${settings.lincRecentDays} days` : ''}; until then ×1; short = under ${config.LINC_SHORT_KM} km):`);
+  console.table([Object.fromEntries(config.LINC_ZONES.map((z) => [z, `×${zones.lifts[z]} (${zones.counts[z]}${zones.recent[z] ? ' recent' : ''})${config.lincZoneUsed(settings, z) ? '' : ', not used'}`]))]);
   console.log(`Never under inDrive's high end (×${settings.marketHigh} our inDrive guess); our own live surge and rain move it too.`);
   console.table(settings.lincSamples.slice(-10).map((s) => ({ seen: lagosTime(new Date(s.at)), km: s.km, min: s.minutes, linc: naira(s.priceNgn), 'its figures say': naira(guess(s)) })));
 }
