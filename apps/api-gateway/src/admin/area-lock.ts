@@ -7,6 +7,7 @@ import { extractAdminId } from '../http/admin-auth.route';
 import { readJsonBody, sendJson } from '../http/utils';
 import { isRecord, getString } from '../utils/object';
 import { clientIp, recordAdminActivity } from './activity';
+import { checkAdminCode } from './authenticator';
 
 /**
  * The locked areas of the dashboard: Chats, Trip recordings and the money
@@ -71,6 +72,7 @@ interface AreaLockDeps {
 
 /**
  *   POST /admin/unlock       { password }  → 200 { unlockedForSeconds } | 403 WRONG_PASSWORD { triesLeft } | 429 TOO_MANY_TRIES
+ *                            { code }      the same, for an admin with the authenticator app (403 WRONG_CODE, CODE_USED)
  *   POST /admin/unlock/ping                → 200 { unlocked } (an unlocked login's five minutes start again)
  *   POST /admin/lock                       → 200 { unlocked: false }
  * 403, not 401, for a wrong password: 401 signs the dashboard out.
@@ -100,6 +102,22 @@ export async function handleAdminAreaLockRoute(req: IncomingMessage, res: Server
     await deps.redis.del(login.key).catch(() => undefined);
     recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'locked', ip });
     sendJson(res, 200, { unlocked: false });
+    return true;
+  }
+
+  // The authenticator app on: its code opens the locked pages, the password no longer (Timi, 11 Dec 2026).
+  // Wrong codes count on the admin's row (five, then 15 minutes), as at sign-in.
+  if (admin.totpEnabledAt && admin.totpSecret) {
+    const sent = await readJsonBody(req).catch(() => null);
+    const check = await checkAdminCode(admin, isRecord(sent) ? sent.code : undefined);
+    if (!check.ok) {
+      if (check.code === 'WRONG_CODE' || check.code === 'TOO_MANY_TRIES') recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'unlock-failed', ip, detail: { with: 'code' } });
+      sendJson(res, check.status, { error: check.error, code: check.code, needsCode: true, ...(check.triesLeft !== undefined ? { triesLeft: check.triesLeft } : {}) });
+      return true;
+    }
+    await deps.redis.set(login.key, '1', ADMIN_UNLOCK_SECONDS);
+    recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'unlocked', ip, detail: { with: check.via === 'backup' ? 'backup code' : 'code' }, flagged: check.via === 'backup' });
+    sendJson(res, 200, { unlockedForSeconds: ADMIN_UNLOCK_SECONDS });
     return true;
   }
 

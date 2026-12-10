@@ -111,8 +111,10 @@ import {
   handleCreateAdminRoute,
   supportDeskRefuses,
   adminAccessRefuses,
+  adminSessionRefuses,
   extractAdminId,
 } from "./http/admin-auth.route";
+import { handleAdminAuthenticatorRoute } from "./http/admin-authenticator.route";
 import {
   handleAdminPlatformStatsRoute,
   handleAdminDriverAnalyticsRoute,
@@ -909,6 +911,15 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
+      // A login from before a password change (401), or an admin who must set up the authenticator
+      // or change a reset password (403, Account only): refused here first (admin-authenticator.route).
+      if (url.pathname.startsWith("/admin/") && url.pathname !== "/admin/login") {
+        const session = await adminSessionRefuses(req, gatewayEnv.JWT_SECRET);
+        if (session) {
+          sendJson(res, session.status, session.body);
+          return;
+        }
+      }
       // The support desk sees only its own pages: anything else is refused here, before any route runs.
       if (url.pathname.startsWith("/admin/") && url.pathname !== "/admin/login" && await supportDeskRefuses(req, gatewayEnv.JWT_SECRET)) {
         sendJson(res, 403, { error: "This is not part of the support desk." });
@@ -1708,6 +1719,10 @@ async function bootstrap(): Promise<void> {
     }
 
     // ── Admin auth routes ──────────────────────────────────────────────────
+
+    if (await handleAdminAuthenticatorRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET }, url)) {
+      return;
+    }
 
     if (url.pathname === "/admin/login") {
       if (req.method !== "POST") {

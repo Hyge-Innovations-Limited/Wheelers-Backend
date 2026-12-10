@@ -16,6 +16,8 @@ export const SUPPORT_DESK_HOME = '/admin/dashboard/support';
 
 const ALLOWED: Array<[string, RegExp]> = [
   ['GET', /^\/admin\/me$/],
+  // Account: the authenticator app and the password (admin-authenticator.route).
+  ['POST', /^\/admin\/me\/(authenticator\/(start|confirm)|password)$/],
   // Chats and recordings are locked areas: the password again to open them (admin/area-lock).
   ['POST', /^\/admin\/(unlock|unlock\/ping|lock)$/],
   ['POST', /^\/admin\/activity$/],

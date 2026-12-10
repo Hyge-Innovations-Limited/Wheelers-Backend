@@ -7,6 +7,7 @@ import { adminMarkCode, clientIp, recordAdminActivity, type AdminRoleName } from
 import { supportDeskAllows } from '../admin/support-desk';
 import { deviceLabel, effectiveAccess, isAdminSwitch, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
 import { activeGrants, grantCovers, useGrant, userIdInPath } from '../admin/access-requests';
+import { authenticatorRequired, signTicket } from '../admin/authenticator';
 
 /** Who is asking: their ID (null for the bootstrap key), name, role and switches (admin/access). */
 export interface AdminAuth {
@@ -65,6 +66,59 @@ async function accessWithGrants(admin: { id: string; role: AdminRoleName; access
 /** An admin login lasts two hours; then the dashboard asks for the password again. */
 export const ADMIN_SESSION_SECONDS = 2 * 60 * 60;
 
+/**
+ * The answer to a sign-in that passed (the password, and the code when the app is on): the device
+ * noted (a non-owner on a device not seen before is flagged for the owners), and the token.
+ */
+export async function sendAdminLogin(
+  req: IncomingMessage,
+  res: ServerResponse,
+  admin: { id: string; username: string; name: string; role: AdminRoleName; access: unknown; totpEnabledAt: Date | null; mustChangePassword: boolean },
+  jwtSecret: string,
+  rawDeviceId: string,
+  via?: 'app' | 'backup',
+): Promise<void> {
+  const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 300) : null;
+  const deviceId = /^[A-Za-z0-9_-]{8,64}$/.test(rawDeviceId) ? rawDeviceId : null;
+  const newDevice = deviceId && admin.role !== 'OWNER'
+    ? !(await adminActivityClient.hasLoginFromDevice(admin.id, deviceId).catch(() => true))
+    : false;
+  recordAdminActivity({
+    adminId: admin.id, adminName: admin.name, kind: 'login', ip: clientIp(req),
+    detail: { device: deviceLabel(userAgent), deviceId, userAgent, ...(newDevice ? { newDevice: true } : {}), ...(via ? { code: via } : {}) },
+    // A backup code used is flagged too: the phone may be lost.
+    flagged: Boolean(newDevice) || via === 'backup',
+  });
+
+  const accessToken = createLocalAccessToken(admin.id, jwtSecret, ADMIN_SESSION_SECONDS);
+
+  sendJson(res, 200, {
+    accessToken,
+    tokenType: 'Bearer',
+    // The dashboard logs out on its own at this moment; the server refuses the token after it anyway.
+    expiresAt: new Date(Date.now() + ADMIN_SESSION_SECONDS * 1000).toISOString(),
+    admin: {
+      id: admin.id,
+      username: admin.username,
+      name: admin.name,
+      role: admin.role,
+      markCode: adminMarkCode(admin.id, jwtSecret),
+      access: effectiveAccess(admin.role, admin.access),
+      ...adminSecurity(admin),
+    },
+  });
+}
+
+/** What the dashboard needs to know about this admin's sign-in safety (/admin/login, /admin/me). */
+export function adminSecurity(admin: { role: AdminRoleName; totpEnabledAt: Date | null; mustChangePassword: boolean }) {
+  const authenticator = Boolean(admin.totpEnabledAt);
+  return {
+    authenticator,
+    mustSetUpAuthenticator: !authenticator && authenticatorRequired(admin.role),
+    mustChangePassword: admin.mustChangePassword === true,
+  };
+}
+
 interface AdminAuthDeps {
   jwtSecret: string;
   adminApiKey: string;
@@ -102,36 +156,14 @@ export async function handleAdminLoginRoute(
       sendJson(res, 401, { error: 'Invalid username or password' });
       return;
     }
-    // Which device: the dashboard sends an id it keeps on that browser; the user agent names it.
-    // A non-owner signing in from a device not seen before for them is flagged for the owners.
-    const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 300) : null;
     const rawDeviceId = getString(rawBody, 'deviceId')?.trim() ?? '';
-    const deviceId = /^[A-Za-z0-9_-]{8,64}$/.test(rawDeviceId) ? rawDeviceId : null;
-    const newDevice = deviceId && admin.role !== 'OWNER'
-      ? !(await adminActivityClient.hasLoginFromDevice(admin.id, deviceId).catch(() => true))
-      : false;
-    recordAdminActivity({
-      adminId: admin.id, adminName: admin.name, kind: 'login', ip: clientIp(req),
-      detail: { device: deviceLabel(userAgent), deviceId, userAgent, ...(newDevice ? { newDevice: true } : {}) },
-      flagged: newDevice,
-    });
-
-    const accessToken = createLocalAccessToken(admin.id, deps.jwtSecret, ADMIN_SESSION_SECONDS);
-
-    sendJson(res, 200, {
-      accessToken,
-      tokenType: 'Bearer',
-      // The dashboard logs out on its own at this moment; the server refuses the token after it anyway.
-      expiresAt: new Date(Date.now() + ADMIN_SESSION_SECONDS * 1000).toISOString(),
-      admin: {
-        id: admin.id,
-        username: admin.username,
-        name: admin.name,
-        role: admin.role,
-        markCode: adminMarkCode(admin.id, deps.jwtSecret),
-        access: effectiveAccess(admin.role, admin.access),
-      },
-    });
+    // The authenticator app on: the password was right, now the code (POST /admin/login/code).
+    if (admin.totpEnabledAt && admin.totpSecret) {
+      recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'login-password', ip: clientIp(req), detail: { username } });
+      sendJson(res, 200, { needsCode: true, ticket: signTicket(admin.id, deps.jwtSecret) });
+      return;
+    }
+    await sendAdminLogin(req, res, admin, deps.jwtSecret, rawDeviceId);
   } catch (error) {
     console.error('[admin-auth] login failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -233,6 +265,46 @@ export function extractAdminId(req: IncomingMessage, jwtSecret: string): string 
 }
 
 const pathOf = (req: IncomingMessage) => new URL(req.url ?? '/', 'http://localhost').pathname;
+
+/** While an admin must set up the authenticator or change their password: only these (Account). */
+const SETUP_PATHS: Array<[string, string]> = [
+  ['GET', '/admin/me'],
+  ['POST', '/admin/me/authenticator/start'],
+  ['POST', '/admin/me/authenticator/confirm'],
+  ['POST', '/admin/me/password'],
+  ['POST', '/admin/activity'],
+];
+
+/**
+ * Checked at the door for every /admin path but the sign-in ones (index.ts), before the others:
+ *  - a login from before the admin's password was changed or reset: 401, signed out everywhere;
+ *  - an admin who must set up the authenticator (ADMIN_AUTHENTICATOR_REQUIRED) or change a
+ *    password reset on the server: 403 with the reason, except the Account calls.
+ * Null: let it through to the other doors.
+ */
+export async function adminSessionRefuses(req: IncomingMessage, jwtSecret: string): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) return null;
+  let payload: { sub: string; iat: number };
+  try {
+    payload = verifyLocalAccessToken(authHeader.slice(7), jwtSecret);
+  } catch {
+    return null;
+  }
+  const admin = await adminById(payload.sub).catch(() => null);
+  if (!admin?.active) return null;
+  if (admin.passwordChangedAt && payload.iat < Math.floor(admin.passwordChangedAt.getTime() / 1000)) {
+    return { status: 401, body: { error: 'Your password was changed. Sign in again.', code: 'SIGNED_OUT' } };
+  }
+  const security = adminSecurity(admin);
+  if (!security.mustChangePassword && !security.mustSetUpAuthenticator) return null;
+  const method = (req.method ?? 'GET').toUpperCase();
+  const path = pathOf(req);
+  if (SETUP_PATHS.some(([m, p]) => m === method && p === path)) return null;
+  return security.mustChangePassword
+    ? { status: 403, body: { error: 'Set a new password first.', code: 'PASSWORD_CHANGE_REQUIRED' } }
+    : { status: 403, body: { error: 'Set up your authenticator app first.', code: 'AUTHENTICATOR_REQUIRED' } };
+}
 
 /**
  * A support login asking the server for anything outside the support desk.

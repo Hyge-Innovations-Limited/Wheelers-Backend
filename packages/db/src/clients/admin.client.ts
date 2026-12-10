@@ -14,7 +14,7 @@ export const adminClient = {
   list: () =>
     prisma.adminUser.findMany({
       where: { active: true },
-      select: { id: true, username: true, name: true, role: true, canBlog: true, access: true, createdAt: true },
+      select: { id: true, username: true, name: true, role: true, canBlog: true, access: true, createdAt: true, totpEnabledAt: true },
       orderBy: { createdAt: 'asc' },
     }),
 

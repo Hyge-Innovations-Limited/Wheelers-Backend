@@ -4,7 +4,7 @@ import { BALANCE_ACCESS_MS } from './admin-desk.route';
 import { adminMarkCode, clientIp, recordAdminActivity } from '../admin/activity';
 import { ADMIN_SWITCHES, cleanAccess, effectiveAccess, isAdminSwitch } from '../admin/access';
 import { ACCESS_GRANT_MS, forgetGrants } from '../admin/access-requests';
-import { forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
+import { adminSecurity, forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 
 interface TeamDeps {
@@ -54,6 +54,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       // Asking for access (admin/access-requests): what an owner allowed for now, and what is still waiting.
       ...(auth.adminId && auth.role !== 'OWNER' ? await myAccessRequests(auth.adminId) : { grants: [], pending: [] }),
       markCode: auth.adminId ? adminMarkCode(auth.adminId, deps.jwtSecret) : null,
+      // The authenticator app and a password to change (admin-authenticator.route).
+      ...(admin ? adminSecurity(admin) : { authenticator: false, mustSetUpAuthenticator: false, mustChangePassword: false }),
     });
     return true;
   }
@@ -138,6 +140,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
         accessSet: cleanAccess(a.access),
         lastLogin: logins.get(a.id) ?? null,
         isYou: a.id === auth.adminId,
+        // The authenticator app set up (no buttons: a lost phone is cleared on the server, npm run admin:reset).
+        authenticator: Boolean(a.totpEnabledAt),
       })),
     });
     return true;

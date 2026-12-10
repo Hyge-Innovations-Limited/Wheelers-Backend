@@ -885,6 +885,22 @@ model AdminUser {
   /// An owner's switches over the role's defaults, e.g. {"feed": false, "user-details": true}
   /// (api-gateway admin/access.ts). Null: the role's defaults, as before switches existed.
   access       Json?
+  /// The authenticator app (admin/authenticator.ts, 11 Dec 2026): the secret, encrypted with
+  /// ADMIN_TOTP_KEY; null until set up. Pending: made at setup, on once a code from it is typed.
+  totpSecret        String?
+  totpPending       String?
+  totpEnabledAt     DateTime?
+  /// The last 30-second step a code was used for: a code is never taken twice.
+  totpLastStep      Int?
+  /// One-time backup codes, hashed.
+  totpBackupCodes   String[]  @default([])
+  /// Wrong codes in a row; five and the codes are refused until totpBlockedUntil.
+  totpFails         Int       @default(0)
+  totpBlockedUntil  DateTime?
+  /// After a reset on the server (npm run admin:reset): a new password before anything else.
+  mustChangePassword Boolean  @default(false)
+  /// Logins from before this moment are refused (a password change or reset signs out everywhere).
+  passwordChangedAt DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
