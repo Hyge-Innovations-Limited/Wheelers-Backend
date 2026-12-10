@@ -180,6 +180,18 @@ export function lincZoneOf(km: number, origin?: { lat: number; lng: number }, de
   return 'central';
 }
 
+/** A saved list of Linc zones: the known names, each once, in LINC_ZONES order; none or anything else is null (every zone). */
+export function lincZoneListFrom(value: unknown): LincZone[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = LINC_ZONES.filter((zone) => value.includes(zone));
+  return list.length > 0 ? list : null;
+}
+
+/** Whether a trip in this zone takes its zone's lift: zones on, and the zone in lincZonesOnly (null: every zone). */
+export function lincZoneUsed(settings: Pick<PricingSettings, 'lincZonesOn' | 'lincZonesOnly'>, zone: LincZone): boolean {
+  return settings.lincZonesOn && (settings.lincZonesOnly === null || settings.lincZonesOnly.includes(zone));
+}
+
 /** One price read off Linc: the trip, what it cost, when (ISO), and its zone (by its km alone when not said). */
 export type LincSample = { km: number; minutes: number; priceNgn: number; at: string; zone?: LincZone };
 export const lincSampleZone = (sample: LincSample): LincZone => sample.zone ?? (sample.km < LINC_SHORT_KM ? 'short' : 'central');
@@ -558,6 +570,11 @@ export type PricingSettings = {
    */
   lincZonesOn: boolean;
   /**
+   * With zones on, the zones whose lift is used; the others ×1, as with zones off. Null: every zone.
+   * Timi, 10 Dec 2026: outer only (Alimosho trips were 21% over Linc), without short trips rising 8%.
+   */
+  lincZonesOnly: LincZone[] | null;
+  /**
    * How far above Linc's price we aim, in percent (8: Linc ×1.08), before lincAboveNgn.
    * A percentage, not a flat sum: ₦500 is 10% on a short trip and 4% on a long one.
    */
@@ -655,6 +672,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   // nearly all minutes, which priced slow trips 30% over Linc.
   linc: { baseNgn: 2088, perKmNgn: 81, perMinuteNgn: 147 },
   lincZonesOn: false,
+  lincZonesOnly: null,
   lincAboveNgn: 0,
   lincAbovePercent: 0,
   lincMaxAbovePercent: null,
@@ -912,6 +930,7 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       ? null
       : Math.round(finite(v.minOfferShare, 0.9, 0.5, 1) * 100) / 100,
     lincZonesOn: typeof v.lincZonesOn === 'boolean' ? v.lincZonesOn : d.lincZonesOn,
+    lincZonesOnly: lincZoneListFrom(v.lincZonesOnly),
     lincSamples: Array.isArray(v.lincSamples)
       ? (v.lincSamples as unknown[]).flatMap((x) => {
         const s = x as Partial<LincSample>;
@@ -1419,7 +1438,7 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // What Linc would charge for the trip: the guide when it is on, and half of the ceiling either way.
   const lincZone = lincZoneOf(distanceKm, factors.origin, factors.destination);
   const lincTripNgn = distanceKm > 0 && tripMinutes !== null
-    ? Math.round(lincFullPriceNgn(lincFareNgn(distanceKm, tripMinutes, settings.linc) * lincPeriodLifts(settings).lifts[lincSlotOf(factors.at ?? new Date())] * (settings.lincZonesOn ? lincZoneLifts(settings).lifts[lincZone] : 1), settings) * surgeFactor * rainFactor)
+    ? Math.round(lincFullPriceNgn(lincFareNgn(distanceKm, tripMinutes, settings.linc) * lincPeriodLifts(settings).lifts[lincSlotOf(factors.at ?? new Date())] * (lincZoneUsed(settings, lincZone) ? lincZoneLifts(settings).lifts[lincZone] : 1), settings) * surgeFactor * rainFactor)
     : null;
   // inDrive's one-click price as the guide (in place of Linc, the extra and the high-end floor below).
   // Without inDrive's price (the floor off) the guide cannot run, and Linc guides as before.

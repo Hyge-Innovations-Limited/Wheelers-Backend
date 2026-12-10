@@ -61,6 +61,7 @@
 //   npm run pricing linc above 300           sit ₦300 above Linc (0 the same; -200 under)
 //   npm run pricing linc night 1.15          how much more Linc charges at night (22:00–05:00)
 //   npm run pricing linc sample 14 27 7400 [at=2026-10-26T13:10]   a price read off Linc (km, minutes, price)
+//   npm run pricing linc zones on|off|outer  Linc's zone lifts: every zone, none, or only the zones named (outer, island…)
 //   npm run pricing linc percent 8 12        aim 8% over Linc's price; the ceiling never under 12% over it
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
@@ -117,6 +118,7 @@ async function status() {
   console.log(`Floor (other app + ${naira(settings.premiumNgn)}): ${on(settings.marketFloorOn)}`);
   console.log(`  by time of day: ${config.DAY_PERIODS.map((p) => `${p} ${premiumText(settings, p)}`).join(', ')}  (now: ${config.dayPeriodOf()})`);
   console.log(`Linc as the guide: ${on(settings.lincOn)}  ${naira(settings.linc.baseNgn)} + ${naira(settings.linc.perKmNgn)} a km + ${naira(settings.linc.perMinuteNgn)} a minute, ${settings.lincAboveNgn === 0 ? 'at its price' : `${naira(Math.abs(settings.lincAboveNgn))} ${settings.lincAboveNgn > 0 ? 'above' : 'under'} it`}, from ${settings.lincSamples.length} Linc prices${settings.lincOn ? '; the extra and margin below are not added' : ''}  (npm run pricing linc)`);
+  console.log(`  Linc by zone: ${zonesSaid(settings)}  (npm run pricing linc zones on|off|outer)`);
   console.log(`Ceiling: ${settings.ceilingAboveNgn === null ? 'off' : `never more than ${naira(settings.ceilingAboveNgn)} over the higher of Linc and inDrive for the trip; beats every lift`}  (npm run pricing ceiling N|off)`);
   console.log(`Flat extra on top of every price: ${settings.extraNgn > 0 ? naira(settings.extraNgn) : 'none'}`);
   console.log(`Margin that grows with the fare: ${settings.marginPercent > 0 ? `${settings.marginPercent}% of the other app's fare` : 'none'}  (npm run pricing margin N)`);
@@ -693,6 +695,11 @@ const onOff = (key, label) => () => {
   return save(() => ({ [key]: word === 'on' }), (s) => `${label[0].toUpperCase()}${label.slice(1)} is now ${s[key] ? 'ON' : 'off'}.`);
 };
 
+/** "ON", "off", or "ON for outer only". */
+function zonesSaid(s) {
+  return !s.lincZonesOn ? 'off' : s.lincZonesOnly ? `ON for ${s.lincZonesOnly.join(', ')} only` : 'ON';
+}
+
 /**
  * npm run pricing linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]:
  * Linc as the guide (pricing.ts, lincOn). A price read off Linc is kept in
@@ -752,9 +759,16 @@ async function linc() {
     console.log(`Its figures would have said ${naira(guess(row))}. "npm run pricing linc fit" shows what all ${settings.lincSamples.length + 1} prices give.`);
     return;
   }
-  if (word === 'zones' && (args[0] === 'on' || args[0] === 'off')) {
-    return save(() => ({ lincZonesOn: args[0] === 'on' }), (s) => (s.lincZonesOn ? 'Linc\'s price now follows its zone lifts (short, central, island, outer).' : 'Linc\'s price no longer looks at the zone.'));
+  if (word === 'zones' && (args[0] === 'on' || args[0] === 'off') && args.length === 1) {
+    // on: every zone (the list cleared); off: none.
+    return save(() => ({ lincZonesOn: args[0] === 'on', lincZonesOnly: null }), (s) => (s.lincZonesOn ? 'Linc\'s price now follows its zone lifts (short, central, island, outer).' : 'Linc\'s price no longer looks at the zone.'));
   }
+  if (word === 'zones' && args.length > 0 && args.every((z) => config.LINC_ZONES.includes(z))) {
+    // "linc zones outer" (or "outer island"): only those zones' lifts; every other zone as with zones off.
+    const only = config.lincZoneListFrom(args);
+    return save(() => ({ lincZonesOn: true, lincZonesOnly: only }), (s) => `Linc's price now follows the zone lift of ${s.lincZonesOnly.join(', ')} only; the other zones as with zones off.`);
+  }
+  if (word === 'zones' && args.length > 0) throw new Error(`Say on, off, or the zones to use (${config.LINC_ZONES.join(', ')}): npm run pricing linc zones outer`);
   if (word === 'samples' && args[0] === 'builtin') {
     // The prices in the code, each with its zone, in place of the saved ones (saved before zones existed).
     return save(() => ({ lincSamples: [...config.LINC_SAMPLES_SEEN] }), (s) => `Linc's prices are now the ${s.lincSamples.length} built in, each with its zone. "npm run pricing linc fit km" next.`);
@@ -777,9 +791,9 @@ async function linc() {
   console.log(`By the time of day, learned from its prices (${config.LINC_PERIOD_MIN_PRICES} different trips needed in a part of the day; until then ×1, ×${settings.lincNightLift} at night):`);
   console.table(['weekday', 'weekend'].map((day) => Object.fromEntries([['day', day], ...config.DAY_PERIODS.map((p) => [p, `×${lifts[`${day}-${p}`]} (${counts[`${day}-${p}`]})`])])));
   const zones = config.lincZoneLifts(settings);
-  console.log(`Zones: ${settings.lincZonesOn ? 'ON' : 'off'}  (npm run pricing linc zones on|off)`);
+  console.log(`Zones: ${zonesSaid(settings)}  (npm run pricing linc zones on|off|outer)`);
   console.log(`By zone, learned from its prices (${config.LINC_ZONE_MIN_PRICES} needed in a zone; until then ×1; short = under ${config.LINC_SHORT_KM} km):`);
-  console.table([Object.fromEntries(config.LINC_ZONES.map((z) => [z, `×${zones.lifts[z]} (${zones.counts[z]})`]))]);
+  console.table([Object.fromEntries(config.LINC_ZONES.map((z) => [z, `×${zones.lifts[z]} (${zones.counts[z]})${config.lincZoneUsed(settings, z) ? '' : ', not used'}`]))]);
   console.log(`Never under inDrive's high end (×${settings.marketHigh} our inDrive guess); our own live surge and rain move it too.`);
   console.table(settings.lincSamples.slice(-10).map((s) => ({ seen: lagosTime(new Date(s.at)), km: s.km, min: s.minutes, linc: naira(s.priceNgn), 'its figures say': naira(guess(s)) })));
 }

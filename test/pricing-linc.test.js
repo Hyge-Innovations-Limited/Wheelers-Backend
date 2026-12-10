@@ -182,6 +182,55 @@ test('Linc by zone: short under 8 km, then an outer end, then an Island end, els
   assert.equal(config.calculateSuggestedFare(22, trip(YABA, VI)).lincNgn, config.calculateSuggestedFare(22, trip(YABA, IKEJA)).lincNgn);
 });
 
+test('Linc zones for chosen zones only (Timi, 10 Dec 2026: outer only): the others priced exactly as with zones off', () => {
+  const YABA = { lat: 6.5095, lng: 3.3711 }, VI = { lat: 6.4264, lng: 3.4296 }, IDIMU = { lat: 6.5887, lng: 3.2430 }, IKEJA = { lat: 6.5940, lng: 3.3364 };
+  // Saved settings: the list is optional, only known zone names, each once, in zone order; empty or anything else is every zone.
+  assert.equal(config.normalizePricingSettings({}).lincZonesOnly, null, 'not saved: every zone (today)');
+  assert.deepEqual(config.normalizePricingSettings({ lincZonesOnly: ['outer', 'moon', 'outer', 'short'] }).lincZonesOnly, ['short', 'outer']);
+  assert.equal(config.normalizePricingSettings({ lincZonesOnly: [] }).lincZonesOnly, null);
+  assert.equal(config.normalizePricingSettings({ lincZonesOnly: ['moon'] }).lincZonesOnly, null);
+  assert.equal(config.normalizePricingSettings({ lincZonesOnly: 'outer' }).lincZonesOnly, null);
+  assert.equal(config.lincZoneUsed({ lincZonesOn: false, lincZonesOnly: ['outer'] }, 'outer'), false, 'zones off: no zone, whatever the list');
+
+  // Linc: outer 15% under its figures, short 20% over, island 10% over, central at them (two prices each, one hour).
+  const figures = { baseNgn: 2000, perKmNgn: 300, perMinuteNgn: 0 };
+  const at = '2026-11-05T13:00:00Z';
+  const price = (km, lift) => Math.round(config.lincFareNgn(km, 40, figures) * lift);
+  const settings = config.normalizePricingSettings({ linc: figures, lincOn: true, lincSamples: [
+    { km: 20, minutes: 40, priceNgn: price(20, 0.85), at, zone: 'outer' },
+    { km: 25, minutes: 40, priceNgn: price(25, 0.85), at, zone: 'outer' },
+    { km: 5, minutes: 40, priceNgn: price(5, 1.2), at, zone: 'short' },
+    { km: 6, minutes: 40, priceNgn: price(6, 1.2), at, zone: 'short' },
+    { km: 20, minutes: 40, priceNgn: price(20, 1.1), at, zone: 'island' },
+    { km: 25, minutes: 40, priceNgn: price(25, 1.1), at, zone: 'island' },
+    { km: 18, minutes: 40, priceNgn: price(18, 1), at, zone: 'central' },
+    { km: 22, minutes: 40, priceNgn: price(22, 1), at, zone: 'central' },
+  ] });
+  const trip = (origin, destination) => ({ durationSeconds: 40 * 60, trafficRatio: 1, at: new Date(at), origin, destination });
+  const trips = { outer: [20, trip(IDIMU, IKEJA)], short: [5, trip(YABA, VI)], island: [22, trip(YABA, VI)], central: [22, trip(YABA, IKEJA)] };
+  const fares = (s) => {
+    config.setPricingSettings(s);
+    return Object.fromEntries(Object.entries(trips).map(([zone, [km, t]]) => {
+      const fare = config.calculateSuggestedFare(km, t);
+      assert.equal(fare.lincZone, zone);
+      return [zone, fare];
+    }));
+  };
+  const off = fares({ ...settings, lincZonesOn: false });
+  const all = fares({ ...settings, lincZonesOn: true, lincZonesOnly: null });
+  const outer = fares({ ...settings, lincZonesOn: true, lincZonesOnly: ['outer'] });
+  // Outer only: the outer trip takes its lift, as with every zone on, and lower than off.
+  assert.equal(outer.outer.lincNgn, all.outer.lincNgn);
+  assert.equal(outer.outer.suggestedFareNgn, all.outer.suggestedFareNgn);
+  assert.ok(outer.outer.lincNgn < off.outer.lincNgn, `outer ${outer.outer.lincNgn} < ${off.outer.lincNgn}`);
+  // Every other zone: the whole fare exactly as with zones off (with every zone on, short and island would rise).
+  for (const zone of ['short', 'island', 'central']) assert.deepEqual(outer[zone], off[zone], zone);
+  assert.ok(all.short.lincNgn > off.short.lincNgn && all.island.lincNgn > off.island.lincNgn, 'every zone on lifts short and island');
+  // Saved without the list (an older setting): today's zones on.
+  const { lincZonesOnly, ...older } = settings;
+  assert.deepEqual(fares({ ...older, lincZonesOn: true }), all);
+});
+
 test('a short trip does not move the figures for the rest (its base is its own zone); by km only, no minutes', () => {
   const rest = config.LINC_SAMPLES_SEEN.filter((s) => config.lincSampleZone(s) !== 'short');
   const withShort = [...rest, { km: 6.4, minutes: 26, priceNgn: 7290, at: '2026-11-06T18:50:00Z', zone: 'short' }];
