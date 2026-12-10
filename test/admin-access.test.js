@@ -20,6 +20,7 @@ const team = require('../apps/api-gateway/dist/http/admin-team.route.js');
 const metrics = require('../apps/api-gateway/dist/http/admin-metrics.route.js');
 const recordings = require('../apps/api-gateway/dist/http/trip-recording.route.js');
 const access = require('../apps/api-gateway/dist/admin/access.js');
+const grants = require('../apps/api-gateway/dist/admin/access-requests.js');
 
 const SECRET = 'admin-access-test-secret-long-enough-for-jwt';
 const deps = { jwtSecret: SECRET, adminApiKey: 'test-key' };
@@ -76,6 +77,7 @@ test.before(async () => {
 test.after(async () => {
   server.close();
   await prisma.adminActivity.deleteMany({ where: { adminId: { in: made.admins } } }).catch(() => {});
+  await prisma.adminAccessRequest.deleteMany({ where: { adminId: { in: made.admins } } }).catch(() => {});
   await prisma.adminUser.deleteMany({ where: { id: { in: made.admins } } }).catch(() => {});
   await prisma.user.deleteMany({ where: { id: { in: made.users } } }).catch(() => {});
   await prisma.$disconnect();
@@ -236,4 +238,103 @@ test('device names', () => {
   assert.equal(access.deviceLabel('Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36'), 'Android · Samsung Internet');
   assert.equal(access.deviceLabel(''), null);
   assert.equal(access.deviceLabel('curl/8.0'), 'Unknown device');
+});
+
+// Asking for access (Timi, 10 Dec 2026: "they should see the stuff but ask for permission, they send a request to us").
+const ask = (a, area, reason = 'a rider complaint needs it', userId) => call(a, 'POST', '/admin/access-requests', { area, reason, ...(userId ? { userId } : {}) });
+const decide = (owner, id, yes) => call(owner, 'POST', `/admin/team/access-requests/${id}/${yes ? 'approve' : 'deny'}`);
+async function expire(a) {
+  await prisma.adminAccessRequest.updateMany({ where: { adminId: a.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  grants.forgetGrants(a.id);
+}
+
+test('Juwon asks for user details; an owner allows; open for the hour, then locked again', async () => {
+  const owner = await admin('OWNER');
+  const juwon = await admin('STAFF', JUWON);
+  const asked = await ask(juwon, 'user-details');
+  assert.equal(asked.status, 201);
+  // A second tap is the same ask.
+  assert.equal((await ask(juwon, 'user-details')).body.id, asked.body.id);
+  assert.deepEqual((await call(juwon, 'GET', '/admin/me')).body.pending.map((p) => p.area), ['user-details']);
+  assert.equal(await refused(juwon, 'GET', '/admin/users/abc'), true, 'still locked while waiting');
+  const flags = await call(owner, 'GET', '/admin/team/flags');
+  assert.ok(flags.body.accessRequests >= 1);
+  const list = await call(owner, 'GET', '/admin/team/access-requests');
+  assert.equal(list.body.requests.find((r) => r.id === asked.body.id).status, 'PENDING');
+
+  assert.equal((await decide(owner, asked.body.id, true)).status, 200);
+  assert.equal((await decide(owner, asked.body.id, true)).status, 409, 'decided once');
+  assert.equal(await refused(juwon, 'GET', '/admin/users/abc'), false);
+  assert.equal(await refused(juwon, 'GET', '/admin/desk/people/abc'), false);
+  const users = await call(juwon, 'GET', '/admin/users?limit=5');
+  assert.ok(users.body.items.every((u) => typeof u.id === 'string'), 'IDs back for the hour');
+  const me = await call(juwon, 'GET', '/admin/me');
+  assert.equal(me.body.access['user-details'], true);
+  assert.equal(me.body.grants[0].area, 'user-details');
+  assert.equal((await ask(juwon, 'user-details')).status, 409, 'nothing to ask while allowed');
+  // Freeze and sign-out are still not his.
+  assert.equal(await refused(juwon, 'POST', '/admin/users/abc/sign-out'), true);
+
+  await expire(juwon);
+  auth.forgetAdmin(juwon.id);
+  assert.equal(await refused(juwon, 'GET', '/admin/users/abc'), true);
+  assert.ok((await call(juwon, 'GET', '/admin/users?limit=5')).body.items.every((u) => u.id === null));
+  const row = await prisma.adminActivity.findFirst({ where: { adminId: owner.id, kind: 'access-decision' } });
+  assert.equal(row.detail.what, 'allowed');
+});
+
+test('Marketplace asks to freeze one person: that person, one action, once', async () => {
+  const owner = await admin('OWNER');
+  const market = await admin('STAFF', MARKETPLACE);
+  assert.equal((await ask(market, 'user-actions')).status, 400, 'which person');
+  const asked = await ask(market, 'user-actions', 'stolen phone, rider called us', 'person-1');
+  await decide(owner, asked.body.id, true);
+  assert.equal(await refused(market, 'POST', '/admin/users/person-2/withdrawals/freeze'), true, 'not another person');
+  assert.equal(await refused(market, 'POST', '/admin/users/person-1/withdrawals/freeze'), false, 'once');
+  assert.equal(await refused(market, 'POST', '/admin/users/person-1/withdrawals/freeze'), true, 'not twice');
+  assert.equal(await refused(market, 'POST', '/admin/users/person-1/sign-out'), true);
+  const shown = (await call(owner, 'GET', '/admin/team/access-requests')).body.requests.find((r) => r.id === asked.body.id);
+  assert.equal(shown.status, 'USED');
+});
+
+test('two requests at once cannot both use a one-use grant', async () => {
+  const owner = await admin('OWNER');
+  const market = await admin('STAFF', MARKETPLACE);
+  const asked = await ask(market, 'user-actions', 'stolen phone, rider called us', 'person-9');
+  await decide(owner, asked.body.id, true);
+  const results = await Promise.all([1, 2, 3].map(() => refused(market, 'POST', '/admin/users/person-9/sign-out')));
+  assert.equal(results.filter((r) => r === false).length, 1);
+});
+
+test('refused stays locked; only owners decide; owners do not ask; bad asks are refused', async () => {
+  const owner = await admin('OWNER');
+  const staff = await admin('STAFF', MARKETPLACE);
+  const other = await admin('STAFF');
+  const asked = await ask(staff, 'feed');
+  assert.equal((await decide(other, asked.body.id, true)).status, 404, 'staff cannot decide');
+  assert.equal((await decide(owner, asked.body.id, false)).status, 200);
+  assert.equal(await refused(staff, 'GET', '/admin/feed'), true);
+  assert.equal((await ask(owner, 'feed')).status, 409);
+  assert.equal((await ask(staff, 'bogus')).status, 400);
+  assert.equal((await ask(staff, 'stellar', 'no')).status, 400, 'say why');
+  assert.equal((await ask(staff, 'users')).status, 409, 'has it already');
+});
+
+test('a support login allowed trip recordings and a one-use action gets through the door and the route', async () => {
+  const owner = await admin('OWNER');
+  const support = await admin('SUPPORT', { 'trip-recordings': false });
+  assert.equal((await ask(support, 'trip-recordings')).status, 201, 'support may ask');
+  const asked = (await call(owner, 'GET', '/admin/team/access-requests')).body.requests.find((r) => r.askedBy === 'Test SUPPORT' && r.area === 'trip-recordings');
+  await decide(owner, asked.id, true);
+  assert.equal(await refused(support, 'GET', '/admin/trip-recordings'), false);
+  assert.equal((await call(support, 'GET', '/admin/trip-recordings')).status, 200);
+
+  const act = await ask(support, 'user-actions', 'rider says phone stolen', 'person-5');
+  await decide(owner, act.body.id, true);
+  // The same request object through the door, then the route's check: the grant is spent once and the route still runs.
+  const request = req(support, 'POST', '/admin/users/person-5/sign-out');
+  assert.equal(await auth.supportDeskRefuses(request, SECRET), false);
+  const seen = await auth.verifyAdminAuth(request, deps);
+  assert.ok(seen && seen.role === 'SUPPORT');
+  assert.equal(await auth.supportDeskRefuses(req(support, 'POST', '/admin/users/person-5/sign-out'), SECRET), true, 'spent');
 });

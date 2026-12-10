@@ -5,7 +5,8 @@ import { isRecord, getString } from '../utils/object';
 import { readJsonBody, sendJson } from './utils';
 import { adminMarkCode, clientIp, recordAdminActivity, type AdminRoleName } from '../admin/activity';
 import { supportDeskAllows } from '../admin/support-desk';
-import { deviceLabel, effectiveAccess, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
+import { deviceLabel, effectiveAccess, isAdminSwitch, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
+import { activeGrants, grantCovers, useGrant, userIdInPath } from '../admin/access-requests';
 
 /** Who is asking: their ID (null for the bootstrap key), name, role and switches (admin/access). */
 export interface AdminAuth {
@@ -26,15 +27,38 @@ export function adminMay(auth: Pick<AdminAuth, 'role' | 'access'>, area: AdminSw
  * support desk, plus any area an owner switched on for them; anyone but an
  * owner is refused an area switched off for them.
  */
-function adminMayUsePath(admin: { role: AdminRoleName; access?: unknown }, method: string | undefined, path: string): boolean {
+async function adminMayUsePath(
+  admin: { id: string; role: AdminRoleName; access?: unknown },
+  method: string | undefined,
+  path: string,
+  // At the door only: a one-use grant (freeze, unfreeze, sign-out) is spent by the request it lets through.
+  spend = false,
+): Promise<boolean> {
   if (admin.role === 'OWNER') return true;
   const access = effectiveAccess(admin.role, admin.access);
-  const area = switchFor(method, path);
-  if (area) return access[area];
-  if (admin.role === 'SUPPORT') return supportDeskAllows(method, path);
+  let area = switchFor(method, path);
   // Staff without "User IDs and details" do not get a person's page by the support desk's look-up either.
-  if (/^\/admin\/desk\/people\/[^/]+(\/|$)/.test(path)) return access['user-details'];
+  if (!area && admin.role === 'STAFF' && /^\/admin\/desk\/people\/[^/]+(\/|$)/.test(path)) area = 'user-details';
+  if (area) {
+    if (access[area]) return true;
+    // Switched off: an owner may have said yes to this admin's ask (admin/access-requests).
+    const grant = grantCovers(await activeGrants(admin.id), area, userIdInPath(path));
+    if (!grant) return false;
+    if (area === 'user-actions' && spend) return useGrant(grant, admin.id);
+    return true;
+  }
+  if (admin.role === 'SUPPORT') return supportDeskAllows(method, path);
   return true;
+}
+
+/** The switches with any area an owner allowed for the hour added (one-person grants are checked per request). */
+async function accessWithGrants(admin: { id: string; role: AdminRoleName; access?: unknown }): Promise<AdminAccess> {
+  const access = effectiveAccess(admin.role, admin.access);
+  if (admin.role === 'OWNER' || Object.values(access).every(Boolean)) return access;
+  for (const grant of await activeGrants(admin.id).catch(() => [])) {
+    if (grant.userId === null && isAdminSwitch(grant.area)) access[grant.area] = true;
+  }
+  return access;
 }
 
 /** An admin login lasts two hours; then the dashboard asks for the password again. */
@@ -218,8 +242,15 @@ export async function supportDeskRefuses(req: IncomingMessage, jwtSecret: string
   const adminId = extractAdminId(req, jwtSecret);
   if (!adminId) return false;
   const admin = await adminClient.findById(adminId);
-  return Boolean(admin?.active && admin.role === 'SUPPORT' && !adminMayUsePath(admin, req.method, pathOf(req)));
+  if (!admin?.active || admin.role !== 'SUPPORT') return false;
+  const allowed = await adminMayUsePath(admin, req.method, pathOf(req), true);
+  // Let through here: the route's own check (verifyAdminAuth) does not ask again, so a one-use grant spent here still counts.
+  if (allowed) passedDoor.add(req);
+  return !allowed;
 }
+
+/** Requests a support login was let through at the door (supportDeskRefuses). */
+const passedDoor = new WeakSet<IncomingMessage>();
 
 /**
  * A staff login asking for an area an owner switched off for them (admin/access).
@@ -229,7 +260,7 @@ export async function adminAccessRefuses(req: IncomingMessage, jwtSecret: string
   const adminId = extractAdminId(req, jwtSecret);
   if (!adminId) return false;
   const admin = await adminById(adminId);
-  return Boolean(admin?.active && admin.role === 'STAFF' && !adminMayUsePath(admin, req.method, pathOf(req)));
+  return Boolean(admin?.active && admin.role === 'STAFF' && !(await adminMayUsePath(admin, req.method, pathOf(req), true)));
 }
 
 /**
@@ -269,8 +300,8 @@ export async function verifyAdminAuth(
     const admin = await adminById(adminId);
     if (admin?.active) {
       // Support only gets the support desk (and what an owner switched on), whichever route asks.
-      if (admin.role === 'SUPPORT' && !adminMayUsePath(admin, req.method, pathOf(req))) return null;
-      return { adminId: admin.id, adminName: admin.name, role: admin.role, access: effectiveAccess(admin.role, admin.access) };
+      if (admin.role === 'SUPPORT' && !passedDoor.has(req) && !(await adminMayUsePath(admin, req.method, pathOf(req)))) return null;
+      return { adminId: admin.id, adminName: admin.name, role: admin.role, access: await accessWithGrants(admin) };
     }
   }
 

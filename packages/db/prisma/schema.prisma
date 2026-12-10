@@ -933,6 +933,32 @@ model AdminActivity {
   @@index([flagged, createdAt])
 }
 
+/// An admin asking an owner for an area switched off for them (api-gateway
+/// admin/access.ts), with an owner's answer. Allowed: that area for an hour;
+/// for user-actions, that one action on that one person, once, within the hour.
+model AdminAccessRequest {
+  id            String    @id @default(uuid())
+  adminId       String
+  adminName     String
+  /// users | user-details | user-actions | trip-recordings | feed | stellar
+  area          String
+  /// user-actions: the person it is for. Null: the whole area.
+  userId        String?
+  reason        String
+  /// "PENDING" | "APPROVED" | "DENIED"
+  status        String    @default("PENDING")
+  decidedById   String?
+  decidedByName String?
+  decidedAt     DateTime?
+  expiresAt     DateTime?
+  /// user-actions: when the one action was used.
+  usedAt        DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([adminId, status, expiresAt])
+}
+
 /// A Stellar TESTNET account Wheelers holds for a rider or driver, or for
 /// Wheelers itself (operations: collects commission, pays every fee). Only
 /// the public address is kept: the secret is derived on the server from one

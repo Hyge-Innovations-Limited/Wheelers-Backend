@@ -3,6 +3,7 @@ import { adminActivityClient, adminClient, prisma } from '@wheleers/db';
 import { BALANCE_ACCESS_MS } from './admin-desk.route';
 import { adminMarkCode, clientIp, recordAdminActivity } from '../admin/activity';
 import { ADMIN_SWITCHES, cleanAccess, effectiveAccess, isAdminSwitch } from '../admin/access';
+import { ACCESS_GRANT_MS, forgetGrants } from '../admin/access-requests';
 import { forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 
@@ -23,11 +24,14 @@ interface TeamDeps {
  *   GET   /admin/team/trace?code=       owners: whose mark is this
  *   GET   /admin/team/balance-requests  owners: support asking to see someone's wallet balance
  *   POST  /admin/team/balance-requests/:id/approve|deny   owners: yes (for an hour) or no
+ *   POST  /admin/access-requests        non-owners: { area, userId?, reason } ask for an area switched off for them
+ *   GET   /admin/team/access-requests   owners: the asks, waiting first
+ *   POST  /admin/team/access-requests/:id/approve|deny   owners: allow (an hour; freeze/sign-out once for that person) or refuse
  * Returns false when the path is not one of these.
  */
 export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResponse, deps: TeamDeps, url: URL): Promise<boolean> {
   const path = url.pathname;
-  const isTeam = path === '/admin/me' || path === '/admin/activity' || path === '/admin/team' || path.startsWith('/admin/team/');
+  const isTeam = path === '/admin/me' || path === '/admin/activity' || path === '/admin/access-requests' || path === '/admin/team' || path.startsWith('/admin/team/');
   if (!isTeam) return false;
 
   const auth = await verifyAdminAuth(req, deps);
@@ -47,6 +51,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       canBlog: auth.role === 'OWNER' || (auth.role === 'STAFF' && admin?.canBlog === true),
       // The switches (admin/access): the dashboard's menu and buttons follow these; the server checks them anyway.
       access: auth.access ?? effectiveAccess(auth.role, admin?.access ?? null),
+      // Asking for access (admin/access-requests): what an owner allowed for now, and what is still waiting.
+      ...(auth.adminId && auth.role !== 'OWNER' ? await myAccessRequests(auth.adminId) : { grants: [], pending: [] }),
       markCode: auth.adminId ? adminMarkCode(auth.adminId, deps.jwtSecret) : null,
     });
     return true;
@@ -62,6 +68,47 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'page', page, ip: clientIp(req) });
     }
     sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  // POST /admin/access-requests { area, userId?, reason }: ask the owners for an area switched off for you.
+  if (path === '/admin/access-requests' && req.method === 'POST') {
+    if (!auth.adminId || auth.role === 'OWNER') {
+      sendJson(res, 409, { error: 'Owners have everything already.' });
+      return true;
+    }
+    const body = ((await readJsonBody(req).catch(() => null)) ?? {}) as Record<string, unknown>;
+    const area = isAdminSwitch(body.area) ? body.area : null;
+    const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 300) : '';
+    const userId = area === 'user-actions' && typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim().slice(0, 64) : null;
+    if (!area) {
+      sendJson(res, 400, { error: `area must be one of: ${ADMIN_SWITCHES.join(', ')}` });
+      return true;
+    }
+    if (area === 'user-actions' && !userId) {
+      sendJson(res, 400, { error: 'Say which person.' });
+      return true;
+    }
+    if (reason.length < 5) {
+      sendJson(res, 400, { error: 'Say why, in a few words.' });
+      return true;
+    }
+    if (area !== 'user-actions' && auth.access?.[area]) {
+      sendJson(res, 409, { error: 'You have this already.' });
+      return true;
+    }
+    // One ask at a time for the same thing: a second tap does not make a second request.
+    const waiting = await prisma.adminAccessRequest.findFirst({ where: { adminId: auth.adminId, area, userId, status: 'PENDING' } });
+    const request = waiting ?? await prisma.adminAccessRequest.create({
+      data: { adminId: auth.adminId, adminName: auth.adminName, area, userId, reason },
+    });
+    if (!waiting) {
+      recordAdminActivity({
+        adminId: auth.adminId, adminName: auth.adminName, kind: 'access-request', ip: clientIp(req),
+        detail: { area, userId, reason },
+      });
+    }
+    sendJson(res, waiting ? 200 : 201, { id: request.id, status: request.status });
     return true;
   }
 
@@ -132,7 +179,7 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
   }
 
   const roleMatch = path.match(/^\/admin\/team\/([^/]+)$/);
-  if (roleMatch && req.method === 'PATCH' && !['activity', 'flags', 'trace', 'balance-requests'].includes(roleMatch[1]!)) {
+  if (roleMatch && req.method === 'PATCH' && !['activity', 'flags', 'trace', 'balance-requests', 'access-requests'].includes(roleMatch[1]!)) {
     const body = ((await readJsonBody(req).catch(() => null)) ?? {}) as Record<string, unknown>;
     const role = body.role === 'OWNER' || body.role === 'STAFF' || body.role === 'SUPPORT' ? body.role : null;
     if (!role) {
@@ -172,11 +219,12 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
   }
 
   if (path === '/admin/team/flags' && req.method === 'GET') {
-    const [last24h, balanceRequests] = await Promise.all([
+    const [last24h, balanceRequests, accessRequests] = await Promise.all([
       adminActivityClient.flaggedSince(new Date(Date.now() - 86400_000)),
       prisma.balanceAccessRequest.count({ where: { status: 'PENDING' } }),
+      prisma.adminAccessRequest.count({ where: { status: 'PENDING' } }),
     ]);
-    sendJson(res, 200, { last24h, balanceRequests });
+    sendJson(res, 200, { last24h, balanceRequests, accessRequests });
     return true;
   }
 
@@ -231,6 +279,66 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
     return true;
   }
 
+  // GET /admin/team/access-requests: admins asking for an area; waiting first, then the latest answered.
+  if (path === '/admin/team/access-requests' && req.method === 'GET') {
+    const rows = await prisma.adminAccessRequest.findMany({ orderBy: { createdAt: 'desc' }, take: 40 });
+    const ids = [...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+    const people = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, phone: true } }) : [];
+    const who = new Map(people.map((p) => [p.id, p]));
+    const now = Date.now();
+    sendJson(res, 200, {
+      requests: rows
+        .sort((a, b) => Number(b.status === 'PENDING') - Number(a.status === 'PENDING') || b.createdAt.getTime() - a.createdAt.getTime())
+        .map((r) => ({
+          id: r.id,
+          askedBy: r.adminName,
+          area: r.area,
+          person: r.userId ? { id: r.userId, name: who.get(r.userId)?.name ?? 'No name yet', phone: who.get(r.userId)?.phone ?? null } : null,
+          reason: r.reason,
+          status: r.status === 'APPROVED' && r.usedAt ? 'USED'
+            : r.status === 'APPROVED' && r.expiresAt && r.expiresAt.getTime() <= now ? 'EXPIRED'
+            : r.status,
+          decidedBy: r.decidedByName,
+          askedAt: r.createdAt.toISOString(),
+          expiresAt: r.expiresAt?.toISOString() ?? null,
+        })),
+    });
+    return true;
+  }
+
+  // POST /admin/team/access-requests/:id/approve|deny: allow (an hour; user-actions once) or refuse.
+  const decideAccess = path.match(/^\/admin\/team\/access-requests\/([^/]+)\/(approve|deny)$/);
+  if (decideAccess && req.method === 'POST') {
+    const request = await prisma.adminAccessRequest.findUnique({ where: { id: decideAccess[1]! } });
+    if (!request) {
+      sendJson(res, 404, { error: 'No such request' });
+      return true;
+    }
+    const approve = decideAccess[2] === 'approve';
+    const now = new Date();
+    // Only a waiting request is decided, once, even if two owners tap at the same moment.
+    const changed = await prisma.adminAccessRequest.updateMany({
+      where: { id: request.id, status: 'PENDING' },
+      data: {
+        status: approve ? 'APPROVED' : 'DENIED',
+        decidedById: auth.adminId, decidedByName: auth.adminName, decidedAt: now,
+        expiresAt: approve ? new Date(now.getTime() + ACCESS_GRANT_MS) : null,
+      },
+    });
+    if (changed.count === 0) {
+      const latest = await prisma.adminAccessRequest.findUnique({ where: { id: request.id } });
+      sendJson(res, 409, { error: `Already ${latest?.status === 'APPROVED' ? 'allowed' : 'refused'} by ${latest?.decidedByName ?? 'an owner'}.` });
+      return true;
+    }
+    forgetGrants(request.adminId);
+    recordAdminActivity({
+      adminId: auth.adminId, adminName: auth.adminName, kind: 'access-decision', ip: clientIp(req),
+      detail: { what: approve ? 'allowed' : 'refused', for: request.adminName, area: request.area, userId: request.userId, reason: request.reason },
+    });
+    sendJson(res, 200, { id: request.id, status: approve ? 'APPROVED' : 'DENIED', expiresAt: approve ? new Date(now.getTime() + ACCESS_GRANT_MS).toISOString() : null });
+    return true;
+  }
+
   if (path === '/admin/team/trace' && req.method === 'GET') {
     const code = (url.searchParams.get('code') ?? '').trim().toUpperCase();
     const admins = await adminClient.list();
@@ -246,4 +354,23 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
 /** A screenshot shortcut: on the timeline, flagged red for the owners. */
 export function recordCapture(auth: AdminAuth, page: string | null, key: string | null, ip: string | null): void {
   recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'screenshot', page, flagged: true, ip, detail: key ? { key } : null });
+}
+
+/** For /admin/me: this admin's live grants and the asks still waiting, so the dashboard can show locks and "Waiting". */
+async function myAccessRequests(adminId: string) {
+  const now = new Date();
+  const [grants, pending] = await Promise.all([
+    prisma.adminAccessRequest.findMany({
+      where: { adminId, status: 'APPROVED', expiresAt: { gt: now }, usedAt: null },
+      select: { area: true, userId: true, expiresAt: true },
+    }),
+    prisma.adminAccessRequest.findMany({
+      where: { adminId, status: 'PENDING' },
+      select: { area: true, userId: true, createdAt: true },
+    }),
+  ]);
+  return {
+    grants: grants.map((g) => ({ area: g.area, userId: g.userId, expiresAt: g.expiresAt!.toISOString() })),
+    pending: pending.map((p) => ({ area: p.area, userId: p.userId, askedAt: p.createdAt.toISOString() })),
+  };
 }

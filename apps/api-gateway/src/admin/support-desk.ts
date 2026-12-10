@@ -34,6 +34,8 @@ const ALLOWED: Array<[string, RegExp]> = [
   ['GET', /^\/admin\/trip-recordings$/],
   // Chat history: a person's whole chat with Wheelers, and a trip's.
   ['GET', /^\/admin\/chats\/(people|trips)(\/[^/]+)?$/],
+  // Asking an owner for an area switched off (admin/access-requests).
+  ['POST', /^\/admin\/access-requests$/],
 ];
 
 export function supportDeskAllows(method: string | undefined, path: string): boolean {
