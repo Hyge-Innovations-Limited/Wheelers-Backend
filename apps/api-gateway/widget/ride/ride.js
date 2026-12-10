@@ -1417,6 +1417,7 @@
     results.forEach(function (place) {
       holder.appendChild(placeRow(place, ICON_PIN, false, function () { pickSuggestion(place); }));
     });
+    if (results.some(function (p) { return p.google; })) holder.appendChild(el('p', 'powered-by', 'Powered by Google'));
     if (showNothing) {
       holder.appendChild(el('p', 'nothing', 'No place found. Check the spelling.'));
     }
@@ -2406,6 +2407,7 @@
       editing.results.forEach(function (suggestion) {
         results.appendChild(placeRow({ title: suggestion.name, subtitle: suggestion.area }, ICON_PIN, false, function () { pickEditPlace(suggestion); }, 'saved'));
       });
+      if (editing.results.some(function (p) { return p.google; })) results.appendChild(el('p', 'powered-by', 'Powered by Google'));
       if (!editing.searching && !editing.error && editing.searchedFor === typed && !editing.results.length) {
         results.appendChild(el('p', 'nothing', 'No place found. Check the spelling.'));
       }

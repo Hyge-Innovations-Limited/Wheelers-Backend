@@ -1177,11 +1177,16 @@ async function handleSuggest(req: IncomingMessage, res: ServerResponse, deps: Ri
     throw new PageError('Too many searches at once. Wait a moment and try again.', 429, 'TOO_MANY');
   }
   if (own) {
-    const { places } = await findOurPlaces(query, 8);
+    // Google's first (no pin until picked; the page shows "powered by Google" under them) when neither of ours
+    // carries the words typed (GOOGLE_PLACES_FALLBACK=on); its pick is checked for the service area then.
+    const { places, google } = await findOurPlaces(query, 8, undefined, { google: { session: sessionFrom(url) } });
     sendJson(res, 200, {
-      places: places
-        .filter((p) => !firstOutsideServiceArea([p]))
-        .map((p) => ({ placeId: p.id, name: p.name, area: p.area ? `${p.area}, Lagos` : 'Lagos', address: addressOf(p) })),
+      places: [
+        ...google.map((g) => ({ placeId: g.id, name: g.name, area: g.area ? `${g.area}, Lagos` : 'Lagos', address: addressOf(g), google: true })),
+        ...places
+          .filter((p) => !firstOutsideServiceArea([p]))
+          .map((p) => ({ placeId: p.id, name: p.name, area: p.area ? `${p.area}, Lagos` : 'Lagos', address: addressOf(p) })),
+      ].slice(0, 8),
     });
     return;
   }
@@ -1202,7 +1207,7 @@ async function handlePlace(req: IncomingMessage, res: ServerResponse, deps: Ride
   if (await overLimit(deps.redisClient, `ride-page:place:${userId}`, 30, 60)) {
     throw new PageError('Too many searches at once. Wait a moment and try again.', 429, 'TOO_MANY');
   }
-  const spot = await (own ? placeById(placeId) : placeLocation(deps.googleMapsApiKey ?? '', placeId, sessionFrom(url))).catch((error) => {
+  const spot = await (own ? placeById(placeId, sessionFrom(url)) : placeLocation(deps.googleMapsApiKey ?? '', placeId, sessionFrom(url))).catch((error) => {
     console.warn(`${TAG} place lookup failed`, { error: error instanceof Error ? error.message : String(error) });
     throw new PageError('Could not look that up. Try again.', 502, 'PLACES_FAILED');
   });

@@ -1,5 +1,5 @@
 import { cachedMaps, mapsKey } from '../maps/shared-cache';
-import { addressOf, nameForSpot, searchPlaces as findOurPlaces, searchProvider, spotsIn, type FoundPlace } from '../places/lookup';
+import { addressOf, nameForSpot, placeById, searchPlaces as findOurPlaces, searchProvider, spotsIn, type FoundPlace } from '../places/lookup';
 import { isInServiceArea, OUTSIDE_SERVICE_AREA_LINE as ONLY_IN_LAGOS, SERVICE_AREA_NAME } from '@wheleers/config';
 
 export interface GeocodeResult {
@@ -162,10 +162,19 @@ function partialMatchLooksRelated(query: string, formattedAddress: string): bool
  */
 const ownResult = (p: FoundPlace): GeocodeResult => ({ lat: p.lat, lng: p.lng, name: p.name, formattedAddress: addressOf(p), countryCode: 'NG' });
 
-/** Ours (else TomTom's) for some words, as the bot's results, inside the service area; `areas`: towns and districts too. */
+/**
+ * Ours (else TomTom's) for some words, as the bot's results, inside the service area; `areas`: towns and districts
+ * too. When neither carries the words typed, Google's first suggestion leads, its pin asked at once
+ * (GOOGLE_PLACES_FALLBACK=on).
+ */
 async function ownLookup(text: string, limit: number, areas: boolean): Promise<GeocodeResult[]> {
-  const { places } = await findOurPlaces(text, Math.min(8, limit + 3));
+  const { places, google } = await findOurPlaces(text, Math.min(8, limit + 3), undefined, { google: {} });
   const results: GeocodeResult[] = [];
+  const first = google[0];
+  const pin = first ? await placeById(first.id).catch(() => null) : null;
+  if (first && pin && isInServiceArea(pin.lat, pin.lng)) {
+    results.push({ lat: pin.lat, lng: pin.lng, name: first.name, formattedAddress: addressOf(first), countryCode: 'NG' });
+  }
   for (const p of places) {
     if (p.kind === 'area' && (!areas || p.name.trim().toLowerCase() === 'lagos')) continue;
     if (!isInServiceArea(p.lat, p.lng)) { rememberOutsideMatch(text, addressOf(p)); continue; }

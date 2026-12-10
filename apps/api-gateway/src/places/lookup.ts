@@ -1,4 +1,7 @@
 import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-search';
+import { googlePlacePin, googleReady, googleReverse, googleSuggest, isGoogleId, type GoogleSuggestion } from './google-search';
+
+export type { GoogleSuggestion };
 
 /**
  * Finding places, for everything that does (Timi, 10 Dec 2026: Google refused us; our search main, TomTom the backup,
@@ -7,9 +10,11 @@ import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-sea
  *
  * SEARCH_PROVIDER: own (default) | google. google puts back the old Google lookups everywhere (the way back).
  *
- *   search      ours (places-service, 1.5 s) → TomTom when ours has nothing or does not answer → nothing
- *   place       a picked place by id: ours from places-service, TomTom's from the pin in its id
+ *   search      ours (places-service, 1.5 s) → TomTom when ours has nothing or does not answer → Google, for callers
+ *               that ask for it, when neither carries the words typed (GOOGLE_PLACES_FALLBACK=on) → nothing
+ *   place       a picked place by id: ours from places-service, TomTom's from the pin in its id, Google's from Google
  *   nameForSpot a GPS spot as words: the road there (our router) or the place there, and its area (ours) → TomTom
+ *               → Google (GOOGLE_PLACES_FALLBACK=on)
  *   spotsIn     bus stops and landmarks in an area ("Ikorodu"), for a rider who named only the area
  */
 export const searchProvider = (): 'own' | 'google' => (process.env.SEARCH_PROVIDER?.trim().toLowerCase() === 'google' ? 'google' : 'own');
@@ -71,9 +76,11 @@ export async function searchPlaces(
   query: string,
   limit = 8,
   near?: { lat: number; lng: number },
-): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'both' | 'none' }> {
+  options: { google?: { session?: string } } = {},
+): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'both' | 'none'; google: GoogleSuggestion[] }> {
+  const started = Date.now();
   const q = query.replace(/\s+/g, ' ').trim().slice(0, 100);
-  if (q.length < 2) return { places: [], from: 'none' };
+  if (q.length < 2) return { places: [], from: 'none', google: [] };
   const n = Math.min(8, Math.max(1, limit));
   const house = HOUSE_NUMBER.exec(q)?.[0].trim().replace(/^no\.?\s*/i, '') ?? null;
   const forOurs = house ? q.replace(HOUSE_NUMBER, '').replace(/^[\s,.-]+/, '') : q;
@@ -97,11 +104,12 @@ export async function searchPlaces(
   // Ayetoro Street in Akoka). Never for a named place ours found, wherever the rider is.
   const askBackup = key && worthAskingBackup(query) && (ours.length === 0 || house !== null);
   let backup: FoundPlace[] = [];
+  // The words that name the place ("tayo", "joseph" in "9 Tayo Joseph Street"): not kind words, four letters or more.
+  const wanted = forOurs.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)).map((w) => plainName(w));
   if (askBackup) {
     try {
       const found = await tomtomSearch(q, key, n, { near: rider, waitMs: ours.length ? BESIDE_OURS_WAIT_MS : undefined });
       // Only TomTom's answers that carry the words searched ("Allen Avenue" is not an answer to "Ikeja City Mall").
-      const wanted = forOurs.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)).map((w) => plainName(w));
       // A crossing ("Ayetoro Street & Wulemotu Ajoke Street") is not a destination.
       const destinations = found.filter((p) => !p.name.includes(' & '));
       backup = wanted.length ? destinations.filter((p) => wanted.some((w) => ` ${plainName(p.name)} `.includes(w))) : destinations;
@@ -109,7 +117,29 @@ export async function searchPlaces(
       if (!ours.length) warn('the backup did not answer either', error);
     }
   }
-  if (!ours.length && !backup.length) return { places: [], from: 'none' };
+
+  // Google last, only for a caller that asks (the app with g=1, the ride page, the bot), only when nothing ours or
+  // TomTom found carries every word typed, and only its suggestions that carry one: "9 Tayo Joseph Street" is in
+  // neither of ours; "Ikeja City Mall" never reaches Google.
+  let google: GoogleSuggestion[] = [];
+  const carries = (text: string, w: string) => ` ${plainName(text)} `.includes(` ${w}`);
+  const fullMatch = (p: { name: string; area: string | null }) => wanted.every((w) => carries(`${p.name} ${p.area ?? ''}`, w));
+  if (options.google && googleReady() && wanted.length && worthAskingBackup(query) && ![...ours, ...backup].some(fullMatch)) {
+    try {
+      // What is left of about 2 s, so a keystroke stays quick; a late answer is kept for the next keystroke.
+      const waitMs = Math.max(400, 2_000 - (Date.now() - started));
+      const found = await googleSuggest(q, { session: options.google.session, near: rider, waitMs });
+      google = found
+        .filter((g) => wanted.some((w) => carries(`${g.name} ${g.area ?? ''}`, w)))
+        // A place already listed by name (a typo ours forgave: "Ikeja Citty Mall") is not listed twice.
+        .filter((g) => ![...ours, ...backup].some((p) => plainName(p.name) === plainName(g.name)))
+        .sort((a, b) => Number(fullMatch(b)) - Number(fullMatch(a)))
+        .slice(0, 3);
+    } catch (error) {
+      warn('Google did not answer', error);
+    }
+  }
+  if (!ours.length && !backup.length) return { places: [], from: 'none', google };
 
   // One list: how well the words match (ours' score; TomTom's in its own order, level with ours' best), the area the
   // words name, then nearness to the rider (a match 20 km away gives way to an equal one nearby).
@@ -136,12 +166,16 @@ export async function searchPlaces(
     if (out.length >= limit) break;
   }
   const from = ours.length && backup.length ? 'both' : ours.length ? 'own' : 'tomtom';
-  return { places: out, from };
+  return { places: out, from, google };
 }
 
-/** A picked place by its id: ours ("p…") from places-service, TomTom's ("b…") from the pin in its id. */
-export async function placeById(id: string): Promise<{ lat: number; lng: number } | null> {
+/**
+ * A picked place by its id: ours ("p…") from places-service, TomTom's ("b…") from the pin in its id, Google's ("g…")
+ * from Google, in the search's session (so the typing and the pick are billed as one).
+ */
+export async function placeById(id: string, session?: string): Promise<{ lat: number; lng: number } | null> {
   if (isBackupId(id)) return backupPin(id);
+  if (isGoogleId(id)) return googlePlacePin(id, session);
   if (!/^p[0-9a-f]{16}$/.test(id)) return null;
   const { place } = await askService<{ place?: FoundPlace | null }>(`/place?id=${encodeURIComponent(id)}`);
   return place ? { lat: place.lat, lng: place.lng } : null;
@@ -184,6 +218,16 @@ export async function nameForSpot(lat: number, lng: number): Promise<string | nu
       if (parts.length >= 2) return parts.join(', ');
     } catch (error) {
       warn('the backup did not name the spot', error);
+    }
+  }
+  if (googleReady()) {
+    try {
+      const g = await googleReverse(lat, lng);
+      const parts = [first ?? g?.street ?? null, area ?? g?.area ?? null]
+        .filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
+      if (parts.length >= 2) return parts.join(', ');
+    } catch (error) {
+      warn('Google did not name the spot', error);
     }
   }
   return null;
