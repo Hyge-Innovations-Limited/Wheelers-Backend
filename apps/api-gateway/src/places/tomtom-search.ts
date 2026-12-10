@@ -45,11 +45,24 @@ interface TomTomResult {
 
 const asking = new Map<string, Promise<BackupPlace[]>>();
 
+/**
+ * After TomTom refuses (429 too many, 403) or does not answer in time, it is left alone for a minute: every search in
+ * that minute goes on without it at once, instead of each one waiting on it again (Timi, 10 Dec 2026: 429s in the log
+ * while typing). Routes ask TomTom separately (packages/config routing.ts) and fall back on their own.
+ */
+const REST_MS = 60_000;
+let restUntil = 0;
+export const tomtomResting = (): boolean => Date.now() < restUntil;
+const rest = () => { restUntil = Date.now() + REST_MS; };
+/** For tests: TomTom asked again at once. */
+export function wakeTomTom(): void { restUntil = 0; kept.clear(); }
+
 /** TomTom's places for some words, within 1.5 s; an answer that comes later is kept for the next time they are typed. */
 export async function tomtomSearch(query: string, apiKey: string, limit = 8): Promise<BackupPlace[]> {
   const key = `${limit}|${query.trim().toLowerCase()}`;
   const hit = kept.get(key);
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.places;
+  if (tomtomResting()) throw new Error('TomTom search: resting after a refusal or a time-out');
   let asked = asking.get(key);
   if (!asked) {
     asked = askTomTom(query, apiKey, limit, key).finally(() => asking.delete(key));
@@ -59,7 +72,7 @@ export async function tomtomSearch(query: string, apiKey: string, limit = 8): Pr
   try {
     return await Promise.race([
       asked,
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('TomTom search: no answer within 1.5 s')), TIME_LIMIT_MS); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { rest(); reject(new Error('TomTom search: no answer within 1.5 s')); }, TIME_LIMIT_MS); }),
     ]);
   } finally {
     clearTimeout(timer);
@@ -77,7 +90,10 @@ async function askTomTom(query: string, apiKey: string, limit: number, key: stri
   url.searchParams.set('topLeft', `${LAGOS.north},${LAGOS.west}`);
   url.searchParams.set('btmRight', `${LAGOS.south},${LAGOS.east}`);
   const response = await fetch(url, { signal: AbortSignal.timeout(LATE_LIMIT_MS) });
-  if (!response.ok) throw new Error(`TomTom search answered ${response.status}`);
+  if (!response.ok) {
+    if (response.status === 429 || response.status === 403) rest();
+    throw new Error(`TomTom search answered ${response.status}`);
+  }
   const body = (await response.json()) as { results?: TomTomResult[] };
 
   const places: BackupPlace[] = [];
@@ -102,8 +118,12 @@ export async function tomtomReverse(lat: number, lng: number, apiKey: string): P
   const url = new URL(`https://api.tomtom.com/search/2/reverseGeocode/${lat.toFixed(6)},${lng.toFixed(6)}.json`);
   url.searchParams.set('key', apiKey);
   url.searchParams.set('language', 'en-GB');
+  if (tomtomResting()) throw new Error('TomTom reverse: resting after a refusal or a time-out');
   const response = await fetch(url, { signal: AbortSignal.timeout(TIME_LIMIT_MS) });
-  if (!response.ok) throw new Error(`TomTom reverse answered ${response.status}`);
+  if (!response.ok) {
+    if (response.status === 429 || response.status === 403) rest();
+    throw new Error(`TomTom reverse answered ${response.status}`);
+  }
   const body = (await response.json()) as { addresses?: Array<{ address?: { streetName?: string; streetNumber?: string; municipalitySubdivision?: string; municipality?: string } }> };
   const a = body.addresses?.[0]?.address;
   if (!a) return null;

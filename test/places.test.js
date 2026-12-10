@@ -13,7 +13,8 @@ const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const { buildPlaceIndex, tokens } = require('../apps/api-gateway/dist/places/engine.js');
 const { handlePlacesRoute } = require('../apps/api-gateway/dist/http/places.route.js');
-const { backupId, backupPin, isBackupId } = require('../apps/api-gateway/dist/places/tomtom-search.js');
+const { backupId, backupPin, isBackupId, wakeTomTom, tomtomResting } = require('../apps/api-gateway/dist/places/tomtom-search.js');
+const { searchPlaces } = require('../apps/api-gateway/dist/places/lookup.js');
 const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.js');
 
 const prisma = new PrismaClient();
@@ -21,7 +22,7 @@ const SECRET = 'places-test-secret-at-least-32-characters-long';
 const made = { places: [], picks: [] };
 const realEnv = { SEARCH_PROVIDER: process.env.SEARCH_PROVIDER, PLACES_SERVICE_URL: process.env.PLACES_SERVICE_URL, TOMTOM_API_KEY: process.env.TOMTOM_API_KEY };
 const realWarn = console.warn;
-test.beforeEach(() => { console.warn = () => {}; });
+test.beforeEach(() => { console.warn = () => {}; wakeTomTom(); });
 test.afterEach(() => {
   console.warn = realWarn;
   for (const [k, v] of Object.entries(realEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -311,4 +312,65 @@ test('reverse: a spot as words, ours first (the road there, else a landmark; wit
     delete process.env.OSRM_URL;
     delete process.env.TOMTOM_API_KEY;
   }
+});
+
+test('a house number: ours answers first, without the number, and TomTom is not asked (Timi, 10 Dec 2026: "15 Aiyetoro street" said "check your connection")', async () => {
+  const asked = [];
+  const service = await listen((req, res) => {
+    asked.push(decodeURIComponent(req.url));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const q = new URL(req.url, 'http://x').searchParams.get('q');
+    res.end(JSON.stringify({ places: q === 'Aiyetoro street' ? [{ id: 'p1', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Fadeyi', lat: 6.53, lng: 3.37 }] : [] }));
+  });
+  process.env.PLACES_SERVICE_URL = service.url;
+  process.env.TOMTOM_API_KEY = 'tt-test-key';
+  standInTomTom();
+  const before = tomtom.calls;
+  try {
+    const started = Date.now();
+    const found = await searchPlaces('15 Aiyetoro street');
+    assert.equal(found.from, 'own');
+    assert.equal(found.places[0].name, 'Aiyetoro Street');
+    assert.ok(Date.now() - started < 300, 'no wait on TomTom');
+    assert.equal(tomtom.calls, before, 'TomTom not asked');
+    assert.match(asked[0], /q=Aiyetoro street&/);
+  } finally { service.server.close(); globalThis.fetch = realFetch; delete process.env.TOMTOM_API_KEY; }
+});
+
+test('a last word still being typed ("15 Aiyetoro s"): the words before it answer, so the list does not blink empty', async () => {
+  const service = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const q = new URL(req.url, 'http://x').searchParams.get('q');
+    res.end(JSON.stringify({ places: q === 'Aiyetoro' ? [{ id: 'p1', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Fadeyi', lat: 6.53, lng: 3.37 }] : [] }));
+  });
+  process.env.PLACES_SERVICE_URL = service.url;
+  delete process.env.TOMTOM_API_KEY;
+  try {
+    assert.equal((await searchPlaces('15 Aiyetoro s')).places[0].name, 'Aiyetoro Street');
+    assert.equal((await searchPlaces('Aiyetoro str')).from, 'none', 'a last word of three letters is a word: nothing is dropped');
+  } finally { service.server.close(); }
+});
+
+test('TomTom refusing (429) or too slow: left alone for a minute, every search in it goes on at once without it', async () => {
+  const empty = await listen((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"places":[]}'); });
+  process.env.PLACES_SERVICE_URL = empty.url;
+  process.env.TOMTOM_API_KEY = 'tt-test-key';
+  let calls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (url.startsWith('https://api.tomtom.com/')) { calls += 1; return new Response('{}', { status: 429 }); }
+    return realFetch(input, init);
+  };
+  try {
+    assert.deepEqual((await searchPlaces('nowhere one')).places, []);
+    assert.equal(calls, 1);
+    assert.equal(tomtomResting(), true);
+    const started = Date.now();
+    for (const q of ['nowhere two', 'nowhere three', 'nowhere four']) assert.deepEqual((await searchPlaces(q)).places, []);
+    assert.equal(calls, 1, 'not asked again within the minute');
+    assert.ok(Date.now() - started < 300, 'and nothing waited on it');
+    wakeTomTom();
+    await searchPlaces('nowhere five');
+    assert.equal(calls, 2, 'after the rest, asked again');
+  } finally { empty.server.close(); globalThis.fetch = realFetch; delete process.env.TOMTOM_API_KEY; }
 });

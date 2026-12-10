@@ -31,7 +31,7 @@ async function askService<T>(path: string): Promise<T> {
 const warn = (what: string, error: unknown) =>
   console.warn(`[places] ${what}`, { error: error instanceof Error ? error.message : String(error) });
 
-/** "15 Aiyetoro Street", "No 7 Osaro Isokpan": a house number. TomTom knows house numbers; ours knows one point per street. */
+/** "15 Aiyetoro Street", "No 7 Osaro Isokpan": a house number. Ours knows one point per street, not the house. */
 export const HOUSE_NUMBER = /^\s*(?:no\.?\s*)?\d+[a-z]?\b/i;
 
 /**
@@ -46,34 +46,33 @@ export function worthAskingBackup(q: string): boolean {
 }
 
 /**
- * Places for some words: ours, else TomTom's, else none. `from` says who answered. With a house number in front,
- * TomTom is asked first (it has the house; ours has the street), then ours.
+ * Places for some words: ours first, always; TomTom only when ours has nothing; else none. `from` says who answered.
+ * (Timi, 10 Dec 2026: "15 Aiyetoro street" in the app said "check your connection". Asking TomTom first for a house
+ * number made every keystroke wait up to 1.5 s on it, past the app's 2.5 s; ours had the street each time.)
+ * A house number is left out for ours (it knows streets, not houses). A last word still too short to match ("15
+ * Aiyetoro s") is left out too when the whole finds nothing, so the list does not blink empty mid-word.
  */
 export async function searchPlaces(query: string, limit = 8): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'none' }> {
   const q = query.replace(/\s+/g, ' ').trim().slice(0, 100);
   if (q.length < 2) return { places: [], from: 'none' };
-  const key = tomtomKey();
-  if (key && HOUSE_NUMBER.test(q)) {
-    try {
-      const places = await tomtomSearch(q, key, Math.min(8, Math.max(1, limit)));
-      if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
-    } catch (error) {
-      warn('the backup did not answer a house number; trying ours', error);
-    }
-  }
-  // Ours knows streets, not houses: "31 Emily Akinola, Akoka" is searched as "Emily Akinola, Akoka".
+  const n = Math.min(8, Math.max(1, limit));
+  // "31 Emily Akinola, Akoka" is searched as "Emily Akinola, Akoka".
   const forOurs = HOUSE_NUMBER.test(q) ? q.replace(HOUSE_NUMBER, '').replace(/^[\s,.-]+/, '') : q;
+  const words = forOurs.split(' ');
+  const typing = words.length > 1 && words[words.length - 1].length < 3 ? words.slice(0, -1).join(' ') : null;
   try {
-    if (forOurs.length >= 2) {
-      const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(forOurs)}&limit=${Math.min(8, Math.max(1, limit))}`);
+    for (const words of [forOurs, typing]) {
+      if (!words || words.length < 2) continue;
+      const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(words)}&limit=${n}`);
       if (places?.length) return { places: places.slice(0, limit), from: 'own' };
     }
   } catch (error) {
     warn('places-service did not answer; trying the backup', error);
   }
-  if (key && !HOUSE_NUMBER.test(q) && worthAskingBackup(query)) {
+  const key = tomtomKey();
+  if (key && worthAskingBackup(query)) {
     try {
-      const places = await tomtomSearch(q, key, Math.min(8, Math.max(1, limit)));
+      const places = await tomtomSearch(q, key, n);
       if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
     } catch (error) {
       warn('the backup did not answer either', error);
