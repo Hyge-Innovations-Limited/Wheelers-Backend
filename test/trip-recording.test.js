@@ -288,7 +288,7 @@ test('the sweep: older than 30 days goes, object and row; a failed delete is kep
   assert.ok(!storage.removed.includes(`trips/${ride.id}/recent-orphan.m4a`));
 });
 
-test('admin list: every recorded trip with its bucket and keys, newest first; found by trip code or name; support and owners only, logged', async () => {
+test('admin list: every recorded trip, newest first; found by trip code or name; its bucket and keys only for those allowed to listen; logged', async () => {
   const { driver } = await seedDriver();
   const rider = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: `Listrider ${randomUUID().slice(0, 6)}` } });
   seeded.users.push(rider.id);
@@ -301,12 +301,24 @@ test('admin list: every recorded trip with its bucket and keys, newest first; fo
   const path = '/admin/trip-recordings';
 
   assert.equal((await call(deps(storage), 'GET', path)).status, 401);
-  assert.equal((await call(deps(storage), 'GET', path, { token: await seedAdmin('STAFF') })).status, 403);
-
   const trip = (await prisma.ride.findUniqueOrThrow({ where: { id: ride.id } })).tripNumber;
+  // Staff without the switch see the trip in the list, but not where its files are, and cannot listen.
+  const staffToken = await seedAdmin('STAFF');
+  const seen = await call(deps(storage), 'GET', `${path}?q=WH-${String(trip).padStart(5, '0')}`, { token: staffToken });
+  assert.equal(seen.status, 200);
+  assert.equal(seen.body.mayListen, false);
+  assert.equal(seen.body.bucket, null);
+  const seenRow = seen.body.items.find((r) => r.rideId === ride.id);
+  assert.ok(seenRow, 'the trip is listed');
+  assert.deepEqual(seenRow.objectKeys, [], 'no file keys');
+  assert.deepEqual([seenRow.pieces, seenRow.kept, seenRow.seconds], [3, 3, 900]);
+  assert.ok(!JSON.stringify(seen.body).includes('segment-00'), 'no key anywhere in the answer');
+  assert.equal((await call(deps(storage), 'GET', `/admin/rides/${ride.id}/recordings`, { token: staffToken })).status, 403, 'listening still needs an owner');
+
   const byCode = await call(deps(storage), 'GET', `${path}?q=WH-${String(trip).padStart(5, '0')}`, { token: await seedAdmin('SUPPORT') });
   assert.equal(byCode.status, 200);
   assert.equal(byCode.body.bucket, 'wheelers-trip-recordings');
+  assert.equal(byCode.body.mayListen, true);
   const row = byCode.body.items.find((r) => r.rideId === ride.id);
   assert.ok(row, 'found by its trip code');
   assert.deepEqual(row.objectKeys, keys, 'every piece, in order');

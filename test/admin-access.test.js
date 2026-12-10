@@ -97,10 +97,15 @@ test('an admin no owner has touched keeps exactly today\'s access', async () => 
   for (const [m, p] of [['GET', '/admin/trip-recordings'], ['GET', '/admin/desk/people'], ['GET', '/admin/support/conversations']]) {
     assert.equal(await refused(support, m, p), false, `support ${m} ${p}`);
   }
-  // Trip recordings: owners and support as before; staff still not.
-  assert.equal((await call(staff, 'GET', '/admin/trip-recordings')).status, 403);
-  assert.equal((await call(support, 'GET', '/admin/trip-recordings')).status, 200);
-  assert.equal((await call(owner, 'GET', '/admin/trip-recordings')).status, 200);
+  // Trip recordings: everyone sees the list; listening is for owners and support as before, staff still not.
+  const staffList = await call(staff, 'GET', '/admin/trip-recordings');
+  assert.equal(staffList.status, 200);
+  assert.equal(staffList.body.mayListen, false);
+  assert.equal(staffList.body.bucket, null);
+  assert.equal(await refused(staff, 'GET', '/admin/rides/abc/recordings'), true);
+  assert.equal((await call(staff, 'GET', '/admin/rides/abc/recordings')).status, 403);
+  assert.equal((await call(support, 'GET', '/admin/trip-recordings')).body.mayListen, true);
+  assert.equal((await call(owner, 'GET', '/admin/trip-recordings')).body.mayListen, true);
   // The users list keeps its IDs for staff.
   const list = await call(staff, 'GET', '/admin/users?limit=5');
   assert.equal(list.status, 200);
@@ -148,20 +153,26 @@ test('Marketplace: IDs and details, no freeze or sign-out, no Feed or Stellar', 
   assert.ok(list.body.items.every((u) => typeof u.id === 'string'));
 });
 
-test('trip recordings only once an owner switches them on', async () => {
+test('the recordings list is seen by all; listening only once an owner switches it on', async () => {
   const staff = await admin('STAFF', MARKETPLACE);
-  assert.equal(await refused(staff, 'GET', '/admin/trip-recordings'), true);
+  assert.equal(await refused(staff, 'GET', '/admin/trip-recordings'), false, 'the list is open');
   assert.equal(await refused(staff, 'GET', '/admin/rides/abc/recordings'), true);
-  assert.equal((await call(staff, 'GET', '/admin/trip-recordings')).status, 403);
+  assert.equal((await call(staff, 'GET', '/admin/trip-recordings')).body.mayListen, false);
+  assert.equal((await call(staff, 'GET', '/admin/rides/abc/recordings')).status, 403);
   await adminClient.setAccess(staff.id, { ...MARKETPLACE, 'trip-recordings': true });
   auth.forgetAdmin(staff.id);
-  assert.equal(await refused(staff, 'GET', '/admin/trip-recordings'), false);
-  assert.equal((await call(staff, 'GET', '/admin/trip-recordings')).status, 200);
-  // A support login an owner switched it off for loses it too.
+  assert.equal(await refused(staff, 'GET', '/admin/rides/abc/recordings'), false);
+  assert.equal((await call(staff, 'GET', '/admin/trip-recordings')).body.mayListen, true);
+  assert.notEqual((await call(staff, 'GET', '/admin/rides/abc/recordings')).status, 403);
+  // A support login an owner switched it off for still sees the list, and cannot listen.
   const support = await admin('SUPPORT', { 'trip-recordings': false });
-  assert.equal(await refused(support, 'GET', '/admin/trip-recordings'), true);
+  assert.equal(await refused(support, 'GET', '/admin/trip-recordings'), false);
+  assert.equal(await refused(support, 'GET', '/admin/rides/abc/recordings'), true);
+  const list = await call(support, 'GET', '/admin/trip-recordings');
+  assert.equal(list.status, 200);
+  assert.equal(list.body.mayListen, false);
   // The door answers 403 first in the gateway; the route behind it refuses as well.
-  assert.notEqual((await call(support, 'GET', '/admin/trip-recordings')).status, 200);
+  assert.notEqual((await call(support, 'GET', '/admin/rides/abc/recordings')).status, 200);
 });
 
 test('a support login given the Users list gets it, and nothing else new', async () => {
@@ -327,9 +338,11 @@ test('a support login allowed trip recordings and a one-use action gets through 
   const support = await admin('SUPPORT', { 'trip-recordings': false });
   assert.equal((await ask(support, 'trip-recordings')).status, 201, 'support may ask');
   const asked = (await call(owner, 'GET', '/admin/team/access-requests')).body.requests.find((r) => r.askedBy === 'Test SUPPORT' && r.area === 'trip-recordings');
+  assert.equal(await refused(support, 'GET', '/admin/rides/abc/recordings'), true, 'not before the yes');
   await decide(owner, asked.id, true);
-  assert.equal(await refused(support, 'GET', '/admin/trip-recordings'), false);
-  assert.equal((await call(support, 'GET', '/admin/trip-recordings')).status, 200);
+  assert.equal(await refused(support, 'GET', '/admin/rides/abc/recordings'), false);
+  assert.equal((await call(support, 'GET', '/admin/trip-recordings')).body.mayListen, true);
+  assert.notEqual((await call(support, 'GET', '/admin/rides/abc/recordings')).status, 403);
 
   const act = await ask(support, 'user-actions', 'rider says phone stolen', 'person-5');
   await decide(owner, act.body.id, true);

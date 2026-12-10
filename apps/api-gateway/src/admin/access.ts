@@ -55,7 +55,9 @@ export function switchFor(method: string | undefined, path: string): AdminSwitch
   if (path === '/admin/users') return 'users';
   if (/^\/admin\/users\/[^/]+\/(withdrawals\/(freeze|unfreeze)|sign-out)$/.test(path)) return 'user-actions';
   if (/^\/admin\/users\/[^/]+(\/|$)/.test(path)) return m === 'GET' ? 'user-details' : 'user-actions';
-  if (path === '/admin/trip-recordings' || /^\/admin\/rides\/[^/]+\/recordings$/.test(path)) return 'trip-recordings';
+  // Listening needs the switch. The list of recorded trips (no audio, no links) does not:
+  // an admin sees what was recorded and asks to listen (Timi, 10 Dec 2026).
+  if (/^\/admin\/rides\/[^/]+\/recordings$/.test(path)) return 'trip-recordings';
   if (path === '/admin/feed' || path.startsWith('/admin/feed/')) return 'feed';
   if (path === '/admin/stellar' || path.startsWith('/admin/stellar/')) return 'stellar';
   return null;

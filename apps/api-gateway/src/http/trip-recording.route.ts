@@ -21,7 +21,7 @@ import {
  *   POST /drivers/me/trip-recordings/upload-url  { rideId, segmentIndex, bytes } → { url, key, expiresInSeconds }
  *   POST /drivers/me/trip-recordings/complete    { rideId, segmentIndex, durationSec? } → { ok }
  *   GET  /admin/rides/:id/recordings             support/owner: signed 5-minute links, each listen logged first
- *   GET  /admin/trip-recordings?from=&to=&q=&limit=&offset=   support/owner: every recorded trip, newest first, with its R2 bucket and keys
+ *   GET  /admin/trip-recordings?from=&to=&q=&limit=&offset=   every admin: every recorded trip, newest first; its R2 bucket and keys only for those allowed to listen
  *
  * A segment is accepted only for a trip marked as recorded while it ran (start),
  * within 48 hours of its end, no more segments than the trip's length
@@ -105,11 +105,12 @@ export async function handleTripRecordingRoute(req: IncomingMessage, res: Server
 
   try {
     if (list) {
-      // The list (no audio, no links): support and owners, every view logged.
+      // The list (no audio, no links): every dashboard admin, every view logged. Where the
+      // files are kept (the bucket and each file's key) is only for those allowed to listen.
       if (req.method !== 'GET') throw new RecordingError('Method not allowed', 405);
       const auth = await verifyAdminAuth(req, { jwtSecret: deps.jwtSecret, adminApiKey: deps.adminApiKey });
       if (!auth) throw new RecordingError('Unauthorized', 401);
-      if (!adminMay(auth, 'trip-recordings')) throw new RecordingError('Trip recordings need an owner to allow you.', 403);
+      const mayListen = adminMay(auth, 'trip-recordings');
       const day = (key: string, endOfDay: boolean): Date | null => {
         const raw = url.searchParams.get(key);
         if (!raw) return null;
@@ -132,7 +133,13 @@ export async function handleTripRecordingRoute(req: IncomingMessage, res: Server
         ip: clientIp(req),
       });
       const result = await tripRecordingClient.listRides({ from, to, q, limit: Number.isFinite(limit) ? limit : 50, offset: Number.isFinite(offset) ? offset : 0 });
-      sendJson(res, 200, { bucket: deps.storage?.bucketName ?? null, keepDays: TRIP_RECORDING_KEEP_DAYS, ...result });
+      sendJson(res, 200, {
+        bucket: mayListen ? deps.storage?.bucketName ?? null : null,
+        keepDays: TRIP_RECORDING_KEEP_DAYS,
+        mayListen,
+        total: result.total,
+        items: mayListen ? result.items : result.items.map((item) => ({ ...item, objectKeys: [] })),
+      });
       return true;
     }
 
