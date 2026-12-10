@@ -1177,9 +1177,9 @@ async function handleSuggest(req: IncomingMessage, res: ServerResponse, deps: Ri
     throw new PageError('Too many searches at once. Wait a moment and try again.', 429, 'TOO_MANY');
   }
   if (own) {
-    // Google's first (no pin until picked; the page shows "powered by Google" under them) when neither of ours
+    // Google's first (no pin until picked; the page shows "Google Maps" under them, Google's rule) when neither of ours
     // carries the words typed (GOOGLE_PLACES_FALLBACK=on); its pick is checked for the service area then.
-    const { places, google } = await findOurPlaces(query, 8, undefined, { google: { session: sessionFrom(url) } });
+    const { places, google } = await findOurPlaces(query, 8, undefined, { google: { session: sessionFrom(url), who: userId } });
     sendJson(res, 200, {
       places: [
         ...google.map((g) => ({ placeId: g.id, name: g.name, area: g.area ? `${g.area}, Lagos` : 'Lagos', address: addressOf(g), google: true })),

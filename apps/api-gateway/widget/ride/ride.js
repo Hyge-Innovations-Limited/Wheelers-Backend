@@ -189,6 +189,12 @@
     if (text !== undefined) node.textContent = text;
     return node;
   }
+  /** Under a list with Google's places in it, with no Google map beside it: Google's own words, never translated. */
+  function poweredBy() {
+    var node = el('p', 'powered-by', 'Google Maps');
+    node.setAttribute('translate', 'no');
+    return node;
+  }
   /**
    * A driver's face in the avatar circle, over the initials. Only a signed https URL is used (anything
    * else keeps the initials); a picture that fails to load is hidden and the initials show through.
@@ -1417,7 +1423,7 @@
     results.forEach(function (place) {
       holder.appendChild(placeRow(place, ICON_PIN, false, function () { pickSuggestion(place); }));
     });
-    if (results.some(function (p) { return p.google; })) holder.appendChild(el('p', 'powered-by', 'Powered by Google'));
+    if (results.some(function (p) { return p.google; })) holder.appendChild(poweredBy());
     if (showNothing) {
       holder.appendChild(el('p', 'nothing', 'No place found. Check the spelling.'));
     }
@@ -2407,7 +2413,7 @@
       editing.results.forEach(function (suggestion) {
         results.appendChild(placeRow({ title: suggestion.name, subtitle: suggestion.area }, ICON_PIN, false, function () { pickEditPlace(suggestion); }, 'saved'));
       });
-      if (editing.results.some(function (p) { return p.google; })) results.appendChild(el('p', 'powered-by', 'Powered by Google'));
+      if (editing.results.some(function (p) { return p.google; })) results.appendChild(poweredBy());
       if (!editing.searching && !editing.error && editing.searchedFor === typed && !editing.results.length) {
         results.appendChild(el('p', 'nothing', 'No place found. Check the spelling.'));
       }

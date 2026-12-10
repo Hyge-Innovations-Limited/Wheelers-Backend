@@ -1,4 +1,4 @@
-import { LAGOS_OUTLINE } from '@wheleers/config';
+import { isInServiceArea, LAGOS_OUTLINE } from '@wheleers/config';
 
 /**
  * Google, the last place search asked (Timi, 10 Dec 2026: "9 Tayo Joseph Street" was in Bolt's list, "powered by
@@ -13,6 +13,11 @@ import { LAGOS_OUTLINE } from '@wheleers/config';
  * Every call counts towards GOOGLE_PLACES_DAILY_MAX (500 a day unless set), across every gateway process when the
  * gateway has given its Redis (useGoogleCounter). Over it, Google is left alone until the next Lagos day. Google's
  * answers are kept in memory for 10 minutes only and never written down (Google's terms: its places are not ours).
+ *
+ * So one rider cannot spend the day's calls for everyone (the adversary audit, 10 Dec 2026): suggestions stop at 80%
+ * of the day (the rest kept for picks), and at GOOGLE_PLACES_USER_DAILY_MAX (40 unless set) for one rider; a pin is
+ * asked only for an id a search listed in the last 10 minutes; a spot is named only inside the service area, and the
+ * answer (even none) is kept 10 minutes.
  */
 export interface GoogleSuggestion {
   /** "g" + Google's place id. */
@@ -45,6 +50,12 @@ const dailyMax = (): number => {
   const n = Number(process.env.GOOGLE_PLACES_DAILY_MAX);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 500;
 };
+const userDailyMax = (): number => {
+  const n = Number(process.env.GOOGLE_PLACES_USER_DAILY_MAX);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 40;
+};
+/** Suggestions stop here, so picks of what was already shown still get their pins. */
+const SUGGEST_SHARE = 0.8;
 
 /** Google's id as ours: "g" + its place id (letters, digits, _ and -). */
 const GOOGLE_ID = /^g([A-Za-z0-9_-]{8,300})$/;
@@ -68,26 +79,45 @@ const lagosDay = () => new Date(Date.now() + 60 * 60 * 1000).toISOString().slice
 let localDay = '';
 let localCount = 0;
 let overDay = '';
+let suggestOverDay = '';
+let warnedDay = '';
+const localUsers = new Map<string, number>();
 
-/** One more Google call today; false when the day's allowance is used (then nothing is asked until tomorrow). */
-async function countOne(): Promise<boolean> {
-  const day = lagosDay();
-  if (overDay === day) return false;
-  const max = dailyMax();
-  let count: number;
-  if (localDay !== day) { localDay = day; localCount = 0; }
+async function incr(key: string, local: () => number): Promise<number> {
   try {
     if (!redisSend) throw new Error('no redis');
-    const key = `places:google:${day}`;
-    count = Number(await redisSend('INCR', key));
+    const count = Number(await redisSend('INCR', key));
     if (count === 1) await redisSend('EXPIRE', key, String(3 * 24 * 60 * 60));
     if (!Number.isFinite(count)) throw new Error('bad count');
+    return count;
   } catch {
-    count = ++localCount;
+    return local();
   }
-  if (count > max) {
-    overDay = day;
-    console.warn('[places] Google: the day\'s allowance is used; not asked again until tomorrow', { max });
+}
+
+/**
+ * One more Google call today; false when it may not be made. A suggestion stops at 80% of the day and at the rider's
+ * own allowance; a pin or a spot's name at the whole day. Over the day, nothing is asked until tomorrow.
+ */
+async function countOne(kind: 'suggest' | 'pin', who?: string): Promise<boolean> {
+  const day = lagosDay();
+  if (overDay === day || (kind === 'suggest' && suggestOverDay === day)) return false;
+  if (localDay !== day) { localDay = day; localCount = 0; localUsers.clear(); }
+  if (kind === 'suggest' && who) {
+    const mine = await incr(`places:google:u:${who}:${day}`, () => { const n = (localUsers.get(who) ?? 0) + 1; localUsers.set(who, n); return n; });
+    if (mine > userDailyMax()) return false;
+  }
+  const max = dailyMax();
+  const count = await incr(`places:google:${day}`, () => ++localCount);
+  if (count >= max * 0.8 && warnedDay !== day) {
+    warnedDay = day;
+    console.warn('[places] Google: 80% of the day\'s allowance used; suggestions stop here, picks go on', { count, max });
+  }
+  if (count > max) { overDay = day; return false; }
+  if (kind === 'suggest' && count > max * SUGGEST_SHARE) {
+    suggestOverDay = day;
+    // Not made: given back, so the picks keep their share.
+    try { if (!redisSend) throw new Error('no redis'); await redisSend('DECR', `places:google:${day}`); } catch { localCount = Math.max(0, localCount - 1); }
     return false;
   }
   return true;
@@ -105,12 +135,15 @@ export async function googleCallsToday(): Promise<number> {
 }
 
 /** For tests: Google asked again at once, nothing kept, the day's count from nought. */
-export function wakeGoogle(): void { restUntil = 0; kept.clear(); pins.clear(); localCount = 0; localDay = ''; overDay = ''; }
+export function wakeGoogle(): void {
+  restUntil = 0; kept.clear(); pins.clear(); listed.clear(); names.clear();
+  localCount = 0; localDay = ''; overDay = ''; suggestOverDay = ''; warnedDay = ''; localUsers.clear();
+}
 
 /** A refusal: 403 (the key or its billing) rests Google 10 minutes; 429, or no answer, a minute. */
-async function ask(url: string, init: RequestInit): Promise<Response> {
+async function ask(url: string, init: RequestInit, kind: 'suggest' | 'pin', who?: string): Promise<Response> {
   if (googleResting()) throw new Error('Google: resting after a refusal or a time-out');
-  if (!(await countOne())) throw new Error('Google: the day\'s allowance is used');
+  if (!(await countOne(kind, who))) throw new Error('Google: the day\'s allowance (or the rider\'s) is used');
   let response: Response;
   try {
     response = await fetch(url, { ...init, signal: AbortSignal.timeout(LATE_LIMIT_MS) });
@@ -152,7 +185,7 @@ const asking = new Map<string, Promise<GoogleSuggestion[]>>();
  */
 export async function googleSuggest(
   query: string,
-  options: { session?: string; near?: { lat: number; lng: number }; waitMs?: number } = {},
+  options: { session?: string; near?: { lat: number; lng: number }; waitMs?: number; who?: string } = {},
 ): Promise<GoogleSuggestion[]> {
   const key = googleKey();
   if (!googleFallbackOn() || !key) throw new Error('Google: off');
@@ -162,13 +195,13 @@ export async function googleSuggest(
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.found;
   let asked = asking.get(memo);
   if (!asked) {
-    asked = askSuggest(q, key, memo, sessionOrNone(options.session), options.near).finally(() => asking.delete(memo));
+    asked = askSuggest(q, key, memo, sessionOrNone(options.session), options.near, options.who).finally(() => asking.delete(memo));
     asking.set(memo, asked);
   }
   return within(asked, options.waitMs ?? TIME_LIMIT_MS, 'Google autocomplete');
 }
 
-async function askSuggest(q: string, apiKey: string, memo: string, session?: string, near?: { lat: number; lng: number }): Promise<GoogleSuggestion[]> {
+async function askSuggest(q: string, apiKey: string, memo: string, session?: string, near?: { lat: number; lng: number }, who?: string): Promise<GoogleSuggestion[]> {
   const response = await ask('https://places.googleapis.com/v1/places:autocomplete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey },
@@ -180,7 +213,7 @@ async function askSuggest(q: string, apiKey: string, memo: string, session?: str
       ...(near && inLagos(near.lat, near.lng) ? { origin: { latitude: near.lat, longitude: near.lng } } : {}),
       ...(session ? { sessionToken: session } : {}),
     }),
-  });
+  }, 'suggest', who);
   if (!response.ok) throw new Error(`Google autocomplete answered ${response.status}`);
   const body = (await response.json().catch(() => null)) as {
     suggestions?: Array<{ placePrediction?: { placeId?: string; text?: { text?: string }; structuredFormat?: { mainText?: { text?: string }; secondaryText?: { text?: string } } } }>;
@@ -198,6 +231,7 @@ async function askSuggest(q: string, apiKey: string, memo: string, session?: str
     if (found.some((f) => f.name.toLowerCase() === name.toLowerCase() && f.area === area)) continue;
     found.push({ id: `g${placeId}`, name, area: area && area.toLowerCase() !== name.toLowerCase() ? area : null });
   }
+  for (const f of found) markListed(f.id);
   kept.delete(memo);
   kept.set(memo, { at: Date.now(), found });
   if (kept.size > KEPT) { const oldest = kept.keys().next().value; if (oldest !== undefined) kept.delete(oldest); }
@@ -207,37 +241,80 @@ async function askSuggest(q: string, apiKey: string, memo: string, session?: str
 /* ── a pick ────────────────────────────────────────────────────────────── */
 
 const pins = new Map<string, { at: number; pin: { lat: number; lng: number } | null }>();
+const keepPin = (id: string, pin: { lat: number; lng: number } | null) => {
+  pins.delete(id);
+  pins.set(id, { at: Date.now(), pin });
+  if (pins.size > KEPT) { const oldest = pins.keys().next().value; if (oldest !== undefined) pins.delete(oldest); }
+};
 
-/** Where a picked Google suggestion is, inside Lagos; null when Google does not know it or it is outside. */
-export async function googlePlacePin(id: string, session?: string): Promise<{ lat: number; lng: number } | null> {
+/** Ids a search listed in the last 10 minutes: only these are looked up (in Redis too, for the other processes). */
+const listed = new Map<string, number>();
+function markListed(id: string): void {
+  listed.delete(id);
+  listed.set(id, Date.now());
+  if (listed.size > KEPT * 4) { const oldest = listed.keys().next().value; if (oldest !== undefined) listed.delete(oldest); }
+  if (redisSend) void redisSend('SET', `places:google:listed:${id}`, '1', 'EX', String(KEEP_MS / 1000)).catch(() => undefined);
+}
+async function wasListed(id: string): Promise<boolean> {
+  const at = listed.get(id);
+  if (at && Date.now() - at < KEEP_MS) return true;
+  if (!redisSend) return false;
+  try { return Boolean(await redisSend('GET', `places:google:listed:${id}`)); } catch { return false; }
+}
+
+/**
+ * Where a picked Google suggestion is, inside the service area; null when it was never listed by a search, Google
+ * does not know it, or it is outside. The answer (even none) is kept 10 minutes. `waitMs`: the bot's shorter wait.
+ */
+export async function googlePlacePin(id: string, session?: string, waitMs?: number): Promise<{ lat: number; lng: number } | null> {
   const m = GOOGLE_ID.exec(id);
   const key = googleKey();
   if (!m || !googleFallbackOn() || !key) return null;
   const hit = pins.get(id);
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.pin;
+  if (!(await wasListed(id))) return null; // an id no search of ours showed: never sent to Google
   const s = sessionOrNone(session);
-  const response = await ask(`https://places.googleapis.com/v1/places/${encodeURIComponent(m[1])}${s ? `?sessionToken=${encodeURIComponent(s)}` : ''}`, {
-    headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'location' },
-  });
-  if (response.status === 404 || response.status === 400) return null;
-  if (!response.ok) throw new Error(`Google place answered ${response.status}`);
-  const body = (await response.json().catch(() => null)) as { location?: { latitude?: number; longitude?: number } } | null;
-  const lat = body?.location?.latitude;
-  const lng = body?.location?.longitude;
-  const pin = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && inLagos(lat, lng) ? { lat, lng } : null;
-  pins.set(id, { at: Date.now(), pin });
-  if (pins.size > KEPT) { const oldest = pins.keys().next().value; if (oldest !== undefined) pins.delete(oldest); }
-  return pin;
+  const asked = (async () => {
+    const response = await ask(`https://places.googleapis.com/v1/places/${encodeURIComponent(m[1])}${s ? `?sessionToken=${encodeURIComponent(s)}` : ''}`, {
+      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'location' },
+    }, 'pin');
+    if (response.status === 404 || response.status === 400) { keepPin(id, null); return null; }
+    if (!response.ok) throw new Error(`Google place answered ${response.status}`);
+    const body = (await response.json().catch(() => null)) as { location?: { latitude?: number; longitude?: number } } | null;
+    const lat = body?.location?.latitude;
+    const lng = body?.location?.longitude;
+    const pin = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && inLagos(lat, lng) && isInServiceArea(lat, lng) ? { lat, lng } : null;
+    keepPin(id, pin);
+    return pin;
+  })();
+  return waitMs ? within(asked, waitMs, 'Google place') : asked;
 }
 
 /* ── naming a spot ─────────────────────────────────────────────────────── */
 
-/** A spot's street and area from Google (Geocoding API): "Razak Balogun Street", "Surulere". 1.5 s limit. */
-export async function googleReverse(lat: number, lng: number): Promise<{ street: string | null; area: string | null } | null> {
+type SpotName = { street: string | null; area: string | null } | null;
+const names = new Map<string, { at: number; name: SpotName }>();
+
+/**
+ * A spot's street and area from Google (Geocoding API): "Razak Balogun Street", "Surulere". 1.5 s limit. Only inside
+ * the service area; the answer (even none) kept 10 minutes for the same spot (to about 10 m).
+ */
+export async function googleReverse(lat: number, lng: number): Promise<SpotName> {
   const key = googleKey();
-  if (!googleFallbackOn() || !key) return null;
+  if (!googleFallbackOn() || !key || !isInServiceArea(lat, lng)) return null;
+  const spot = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const hit = names.get(spot);
+  if (hit && Date.now() - hit.at < KEEP_MS) return hit.name;
+  const name = await askReverse(lat, lng, key);
+  names.delete(spot);
+  names.set(spot, { at: Date.now(), name });
+  if (names.size > KEPT) { const oldest = names.keys().next().value; if (oldest !== undefined) names.delete(oldest); }
+  return name;
+}
+
+async function askReverse(lat: number, lng: number, key: string): Promise<SpotName> {
   const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat.toFixed(6)},${lng.toFixed(6)}&key=${encodeURIComponent(key)}`;
-  const response = await within(ask(url, {}), TIME_LIMIT_MS, 'Google reverse');
+  const response = await within(ask(url, {}, 'pin'), TIME_LIMIT_MS, 'Google reverse');
   if (!response.ok) throw new Error(`Google reverse answered ${response.status}`);
   const body = (await response.json().catch(() => null)) as {
     status?: string;

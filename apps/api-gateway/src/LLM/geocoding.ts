@@ -170,17 +170,19 @@ const ownResult = (p: FoundPlace): GeocodeResult => ({ lat: p.lat, lng: p.lng, n
 async function ownLookup(text: string, limit: number, areas: boolean): Promise<GeocodeResult[]> {
   const { places, google } = await findOurPlaces(text, Math.min(8, limit + 3), undefined, { google: {} });
   const results: GeocodeResult[] = [];
+  // Google's first answer, its pin within 1.5 s: ahead of ours only when it carries every word, else after them.
   const first = google[0];
-  const pin = first ? await placeById(first.id).catch(() => null) : null;
-  if (first && pin && isInServiceArea(pin.lat, pin.lng)) {
-    results.push({ lat: pin.lat, lng: pin.lng, name: first.name, formattedAddress: addressOf(first), countryCode: 'NG' });
-  }
+  const pin = first ? await placeById(first.id, undefined, 1_500).catch(() => null) : null;
+  const fromGoogle = first && pin && isInServiceArea(pin.lat, pin.lng)
+    ? { lat: pin.lat, lng: pin.lng, name: first.name, formattedAddress: addressOf(first), countryCode: 'NG' } : null;
+  if (fromGoogle && first?.full) results.push(fromGoogle);
   for (const p of places) {
     if (p.kind === 'area' && (!areas || p.name.trim().toLowerCase() === 'lagos')) continue;
     if (!isInServiceArea(p.lat, p.lng)) { rememberOutsideMatch(text, addressOf(p)); continue; }
     results.push(ownResult(p));
     if (results.length >= limit) break;
   }
+  if (fromGoogle && !first?.full && results.length < limit) results.push(fromGoogle);
   return results;
 }
 

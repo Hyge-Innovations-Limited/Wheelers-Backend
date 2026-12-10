@@ -79,7 +79,7 @@ async function handleSearch(req: IncomingMessage, res: ServerResponse, deps: Pla
   const lng = Number(url.searchParams.get('lng'));
   const near = url.searchParams.has('lat') && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
   const session = url.searchParams.get('session') ?? '';
-  const withGoogle = url.searchParams.get('g') === '1' ? { google: { session: SESSION.test(session) ? session : undefined } } : {};
+  const withGoogle = url.searchParams.get('g') === '1' ? { google: { session: SESSION.test(session) ? session : undefined, who: userId } } : {};
   const { places, google } = await searchPlaces(q, 8, near, withGoogle);
   const list = [...google.map(shownGoogle), ...places.map(shown)].slice(0, 8);
   sendJson(res, 200, { provider: 'own', places: list });

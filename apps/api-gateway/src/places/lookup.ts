@@ -60,6 +60,8 @@ const kmBetween = (a: { lat: number; lng: number }, b: { lat: number; lng: numbe
 };
 /** Words that name a kind of place, not which one: sharing them ("Church Street" for "Aiyetoro Street") is no match. */
 const GENERIC_WORDS = new Set(['street', 'road', 'avenue', 'close', 'crescent', 'lane', 'drive', 'estate', 'junction', 'market', 'plaza', 'stop', 'station', 'lagos', 'nigeria']);
+/** Words that say where a place is, not which one ("Ikeja City Mall Lagos State", "opposite UBA"). */
+const WHERE_WORDS = new Set(['state', 'near', 'opposite', 'beside', 'behind', 'before', 'after', 'inside', 'along', 'around', 'close', 'gate', 'area']);
 const plainName = (name: string) => name.toLowerCase().replace(/^\d+[a-z]?\s+/, '').replace(/^ay/, 'aiy').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
@@ -76,8 +78,8 @@ export async function searchPlaces(
   query: string,
   limit = 8,
   near?: { lat: number; lng: number },
-  options: { google?: { session?: string } } = {},
-): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'both' | 'none'; google: GoogleSuggestion[] }> {
+  options: { google?: { session?: string; who?: string } } = {},
+): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'both' | 'none'; google: Array<GoogleSuggestion & { full: boolean }> }> {
   const started = Date.now();
   const q = query.replace(/\s+/g, ' ').trim().slice(0, 100);
   if (q.length < 2) return { places: [], from: 'none', google: [] };
@@ -121,19 +123,28 @@ export async function searchPlaces(
   // Google last, only for a caller that asks (the app with g=1, the ride page, the bot), only when nothing ours or
   // TomTom found carries every word typed, and only its suggestions that carry one: "9 Tayo Joseph Street" is in
   // neither of ours; "Ikeja City Mall" never reaches Google.
-  let google: GoogleSuggestion[] = [];
+  let google: Array<GoogleSuggestion & { full: boolean }> = [];
   const carries = (text: string, w: string) => ` ${plainName(text)} `.includes(` ${w}`);
-  const fullMatch = (p: { name: string; area: string | null }) => wanted.every((w) => carries(`${p.name} ${p.area ?? ''}`, w));
-  if (options.google && googleReady() && wanted.length && worthAskingBackup(query) && ![...ours, ...backup].some(fullMatch)) {
+  // Words that say where, not which place ("near", "opposite", "state"): not needed in a match before Google is asked.
+  const named = wanted.filter((w) => !WHERE_WORDS.has(w));
+  const fullMatch = (p: { name: string; area: string | null }) => named.every((w) => carries(`${p.name} ${p.area ?? ''}`, w));
+  // "9 Tayo Joseph S", "… Str", "… Stree": the last word only starts a kind word, so Google is asked (or its kept
+  // answer reused) for the words before it; one call for the whole street name, not one per letter.
+  const qWords = q.split(' ');
+  const lastWord = qWords[qWords.length - 1].toLowerCase();
+  const forGoogle = qWords.length > 1 && !HOUSE_NUMBER.test(lastWord) && [...GENERIC_WORDS].some((g) => g.startsWith(lastWord) && g !== lastWord)
+    ? qWords.slice(0, -1).join(' ') : q;
+  if (options.google && googleReady() && named.length && worthAskingBackup(forGoogle) && ![...ours, ...backup].some(fullMatch)) {
     try {
       // What is left of about 2 s, so a keystroke stays quick; a late answer is kept for the next keystroke.
       const waitMs = Math.max(400, 2_000 - (Date.now() - started));
-      const found = await googleSuggest(q, { session: options.google.session, near: rider, waitMs });
+      const found = await googleSuggest(forGoogle, { session: options.google.session, near: rider, waitMs, who: options.google.who });
       google = found
-        .filter((g) => wanted.some((w) => carries(`${g.name} ${g.area ?? ''}`, w)))
+        .filter((g) => named.some((w) => carries(`${g.name} ${g.area ?? ''}`, w)))
         // A place already listed by name (a typo ours forgave: "Ikeja Citty Mall") is not listed twice.
         .filter((g) => ![...ours, ...backup].some((p) => plainName(p.name) === plainName(g.name)))
-        .sort((a, b) => Number(fullMatch(b)) - Number(fullMatch(a)))
+        .map((g) => ({ ...g, full: fullMatch(g) }))
+        .sort((a, b) => Number(b.full) - Number(a.full))
         .slice(0, 3);
     } catch (error) {
       warn('Google did not answer', error);
@@ -173,9 +184,9 @@ export async function searchPlaces(
  * A picked place by its id: ours ("p…") from places-service, TomTom's ("b…") from the pin in its id, Google's ("g…")
  * from Google, in the search's session (so the typing and the pick are billed as one).
  */
-export async function placeById(id: string, session?: string): Promise<{ lat: number; lng: number } | null> {
+export async function placeById(id: string, session?: string, waitMs?: number): Promise<{ lat: number; lng: number } | null> {
   if (isBackupId(id)) return backupPin(id);
-  if (isGoogleId(id)) return googlePlacePin(id, session);
+  if (isGoogleId(id)) return googlePlacePin(id, session, waitMs);
   if (!/^p[0-9a-f]{16}$/.test(id)) return null;
   const { place } = await askService<{ place?: FoundPlace | null }>(`/place?id=${encodeURIComponent(id)}`);
   return place ? { lat: place.lat, lng: place.lng } : null;

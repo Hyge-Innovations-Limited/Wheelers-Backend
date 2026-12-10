@@ -581,7 +581,7 @@ button.ink-note:active, .ink-note-act:active { opacity: 0.72; }
 .result-chevron { flex: 0 0 auto; width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .nothing { padding: 16px 0; font-size: 14px; line-height: 21px; color: var(--muted); }
 /* Under a list with Google's places in it (Google's terms, when there is no Google map beside them). */
-.powered-by { padding: 8px 0 4px; font-size: 12px; line-height: 16px; color: var(--muted); text-align: right; }
+.powered-by { padding: 8px 0 4px; font-size: 12px; line-height: 16px; color: var(--muted); text-align: right; white-space: nowrap; }
 
 /* ── 0b · Plan your trip ─────────────────────────────────────────────── */
 section[data-view="plan"] { gap: 12px; min-height: calc(100vh - 36px); }

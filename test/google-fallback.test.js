@@ -16,7 +16,7 @@ const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const { handlePlacesRoute } = require('../apps/api-gateway/dist/http/places.route.js');
 const { handleRidePageRoute } = require('../apps/api-gateway/dist/http/ride-page.route.js');
-const { searchPlaces, nameForSpot } = require('../apps/api-gateway/dist/places/lookup.js');
+const { searchPlaces, nameForSpot, placeById } = require('../apps/api-gateway/dist/places/lookup.js');
 const google = require('../apps/api-gateway/dist/places/google-search.js');
 const { wakeTomTom } = require('../apps/api-gateway/dist/places/tomtom-search.js');
 const geocoding = require('../apps/api-gateway/dist/LLM/geocoding.js');
@@ -130,7 +130,7 @@ test('switch off (the default) or no key: Google never asked, the search as befo
 
 test('on: asked only when nothing ours carries every word; only its answers carrying a word; inside Lagos, in the session', async () => {
   const found = await searchPlaces('9 Tayo Joseph Street', 8, { lat: 6.5, lng: 3.36 }, { google: { session: 'sess_0123456789' } });
-  assert.deepEqual(found.google, [{ id: 'gChIJtayoJoseph9abc', name: '9 Tayo Joseph Street', area: 'Surulere' }], 'Allen Avenue left out');
+  assert.deepEqual(found.google, [{ id: 'gChIJtayoJoseph9abc', name: '9 Tayo Joseph Street', area: 'Surulere', full: true }], 'Allen Avenue left out');
   assert.deepEqual(found.places.map((p) => p.name), ['9 Joseph Street'], 'ours still there');
   const [call] = autocompletes();
   assert.equal(call.body.input, '9 Tayo Joseph Street');
@@ -144,8 +144,10 @@ test('on: asked only when nothing ours carries every word; only its answers carr
   assert.equal(autocompletes().length, 1, 'the same words again within 10 minutes: kept, not asked');
   assert.deepEqual((await searchPlaces('Ikeja City Mall', 8, undefined, { google: {} })).google, []);
   assert.deepEqual((await searchPlaces('9 Tayo Joseph Street', 8)).google, [], 'a caller that did not ask gets none');
-  for (const q of ['tay', 'tayo j', 'bus stop']) assert.deepEqual((await searchPlaces(q, 8, undefined, { google: {} })).google, [], q);
+  for (const q of ['tay', 'tayo jo', 'bus stop']) assert.deepEqual((await searchPlaces(q, 8, undefined, { google: {} })).google, [], q);
   assert.equal(autocompletes().length, 1, 'ours had the mall; half-typed or kind words only: Google not asked');
+  await searchPlaces('tayo j', 8, undefined, { google: {} });
+  assert.equal(autocompletes().at(-1).body.input, 'tayo', '"j" may start "junction": the words before it (as typed a moment ago, so usually kept)');
   await searchPlaces('Tayo Joseph', 8, undefined, { google: { session: 'not a token!' } });
   assert.equal(autocompletes()[1].body.sessionToken, undefined, 'a bad session is left off, never sent');
 });
@@ -191,16 +193,59 @@ test('refusals rest Google (403: 10 minutes), and the day\'s allowance is shared
   google.wakeGoogle();
   g.status = 200; g.calls = [];
   const store = new Map();
-  google.useGoogleCounter(async (cmd, key) => {
-    if (cmd === 'INCR') { const n = (store.get(key) ?? 0) + 1; store.set(key, n); return n; }
+  google.useGoogleCounter(async (cmd, key, ...rest) => {
+    if (cmd === 'INCR' || cmd === 'DECR') { const n = (store.get(key) ?? 0) + (cmd === 'INCR' ? 1 : -1); store.set(key, n); return n; }
     if (cmd === 'GET') return store.get(key) ?? null;
+    if (cmd === 'SET') { store.set(key, rest[0]); return 'OK'; }
     return 'OK';
   });
-  process.env.GOOGLE_PLACES_DAILY_MAX = '2';
-  for (const q of ['Tayo Joseph one', 'Tayo Joseph two', 'Tayo Joseph three', 'Tayo Joseph four']) await searchPlaces(q, 8, undefined, { google: {} });
-  assert.equal(g.calls.length, 2, 'two a day: the third and fourth never reach Google');
-  assert.equal(await google.googleCallsToday(), 3, 'counted in Redis (the refused one too)');
-  assert.match([...store.keys()][0], /^places:google:\d{4}-\d{2}-\d{2}$/);
+  process.env.GOOGLE_PLACES_DAILY_MAX = '5';
+  for (const q of ['Tayo Joseph one', 'Tayo Joseph two', 'Tayo Joseph three', 'Tayo Joseph four', 'Tayo Joseph five', 'Tayo Joseph six']) {
+    await searchPlaces(q, 8, undefined, { google: {} });
+  }
+  assert.equal(g.calls.length, 4, 'suggestions stop at 80% of the day (4 of 5)');
+  assert.equal(await google.googleCallsToday(), 4, 'counted in Redis; the refused one given back');
+  assert.ok([...store.keys()].some((k) => /^places:google:\d{4}-\d{2}-\d{2}$/.test(k)));
+  assert.ok(store.has('places:google:listed:gChIJtayoJoseph9abc'), 'what was listed is known to every process');
+  assert.deepEqual(await placeById('gChIJtayoJoseph9abc'), { lat: TAYO.latitude, lng: TAYO.longitude }, 'the last fifth is kept for picks');
+  assert.equal(g.calls.length, 5);
+  assert.deepEqual(await placeById('gChIJtayoJoseph9abc'), { lat: TAYO.latitude, lng: TAYO.longitude }, 'kept 10 minutes: no sixth call');
+  assert.equal(g.calls.length, 5, 'over the day: nothing more');
+});
+
+test('one rider cannot spend the day: their own allowance; ids never listed and spots outside the area never reach Google', async () => {
+  process.env.GOOGLE_PLACES_USER_DAILY_MAX = '2';
+  try {
+    for (const q of ['Tayo Joseph uno', 'Tayo Joseph dos', 'Tayo Joseph tres']) await searchPlaces(q, 8, undefined, { google: { who: 'rider-a' } });
+    assert.equal(autocompletes().length, 2, 'rider A: two, then none');
+    await searchPlaces('Tayo Joseph cuatro', 8, undefined, { google: { who: 'rider-b' } });
+    assert.equal(autocompletes().length, 3, 'rider B still gets Google');
+  } finally { delete process.env.GOOGLE_PLACES_USER_DAILY_MAX; }
+  g.calls = [];
+  for (let i = 0; i < 5; i++) assert.equal(await placeById(`gChIJmadeUpId0000${i}`), null);
+  assert.equal(g.calls.length, 0, 'an id no search listed is never sent to Google');
+  assert.equal(await nameForSpot(51.5, -0.14), null, 'London');
+  assert.equal(await nameForSpot(0, 0), null);
+  assert.equal(g.calls.length, 0, 'outside the service area: Google not asked');
+  await nameForSpot(6.4975, 3.353);
+  await nameForSpot(6.49751, 3.35301);
+  assert.equal(g.calls.length, 1, 'the same spot (to about 10 m) within 10 minutes: kept');
+});
+
+test('fewer calls while typing: a half-typed kind word reuses the words before it; "Lagos State", "near" do not send for Google', async () => {
+  for (const q of ['9 Tayo Joseph', '9 Tayo Joseph S', '9 Tayo Joseph St', '9 Tayo Joseph Str', '9 Tayo Joseph Stree']) {
+    const r = await searchPlaces(q, 8, undefined, { google: {} });
+    if (q.length > 13) assert.equal(r.google[0]?.name, '9 Tayo Joseph Street', q);
+  }
+  assert.deepEqual(autocompletes().map((c) => c.body.input), ['9 Tayo Joseph'], 'one Google call for the whole street');
+  await searchPlaces('Ikeja City Mall Lagos State', 8, undefined, { google: {} });
+  await searchPlaces('Ikeja City Mall near', 8, undefined, { google: {} });
+  assert.equal(autocompletes().length, 1, 'ours has the mall: where-words do not make it a miss');
+});
+
+test('the bot: a Google answer missing a typed word goes after ours, not first', async () => {
+  const r = await geocoding.textSearchPlaces('', 'Joseph Ikotun', undefined, 5);
+  assert.deepEqual(r.map((p) => p.name), ['Joseph Street', '9 Tayo Joseph Street'], 'ours (one word) first, Google (one word) after');
 });
 
 test('a spot ours and TomTom cannot name: Google names it, last', async () => {
