@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { prisma } from '@wheleers/db';
 
 /**
@@ -143,14 +143,23 @@ export function newBackupCodes(): string[] {
 }
 
 const normalBackup = (code: string) => code.toLowerCase().replace(/[^a-z0-9]/g, '');
-export const hashBackupCode = (adminId: string, code: string) =>
-  createHash('sha256').update(`${adminId}:${normalBackup(code)}`).digest('hex');
+/**
+ * HMAC with ADMIN_TOTP_KEY, not a plain hash (adversary audit: 31^8 codes, a plain SHA-256 of a
+ * database copy is cracked on one GPU in minutes). Null without the key.
+ */
+export function hashBackupCode(adminId: string, code: string): string | null {
+  const key = totpKey();
+  if (!key) return null;
+  return createHmac('sha256', key).update(`backup:${adminId}:${normalBackup(code)}`).digest('hex');
+}
 export const looksLikeBackupCode = (code: string) => normalBackup(code).length === 8 && !/^\d+$/.test(normalBackup(code));
 
 /* ── Required ────────────────────────────────────────────────────────────── */
 
 /** ADMIN_AUTHENTICATOR_REQUIRED: off (default: the deploy changes nothing), owners, all. */
 export function authenticatorRequired(role: string): boolean {
+  // Without a usable key nobody could set the app up: required would shut everyone out (adversary audit).
+  if (!authenticatorReady()) return false;
   const mode = (process.env.ADMIN_AUTHENTICATOR_REQUIRED ?? 'off').trim().toLowerCase();
   if (mode === 'all') return true;
   if (mode === 'owners') return role === 'OWNER';
@@ -163,7 +172,6 @@ interface CodeAdmin {
   id: string;
   totpSecret: string | null;
   totpEnabledAt: Date | null;
-  totpBlockedUntil: Date | null;
 }
 
 export type CodeCheck =
@@ -173,45 +181,68 @@ export type CodeCheck =
 const BLOCKED: CodeCheck = { ok: false, status: 429, error: `Too many wrong codes. Try again in ${TOTP_BLOCK_MINUTES} minutes.`, code: 'TOO_MANY_TRIES' };
 
 /**
- * A code from the app (6 digits) or a backup code, for an admin who has the app on. Wrong: counted,
- * five in a row blocks for 15 minutes. Right: the count starts again; the step (or the backup code)
- * is spent in the same write, so two requests with one code cannot both pass.
+ * A code from the app (6 digits) or a backup code, for an admin who has the app on.
+ *
+ * A try is taken BEFORE the code is looked at, in one statement (adversary audit, 11 Dec 2026: with
+ * the count after the check, a burst of requests read the row before the fifth wrong one was
+ * written, so every guess in the burst was checked). No try left, or blocked: 429, the code is
+ * never checked. Right: the count starts again; the step (or the backup code) is spent in the same
+ * write, so two requests with one code cannot both pass. Wrong: the try stays taken; the fifth
+ * blocks for 15 minutes.
+ *
+ * count false: the caller limits tries itself (forgot password: per username and IP in Redis, so a
+ * stranger cannot use it to lock an admin out of sign-in).
  */
-export async function checkAdminCode(admin: CodeAdmin, rawCode: unknown, now = Date.now()): Promise<CodeCheck> {
+export async function checkAdminCode(admin: CodeAdmin, rawCode: unknown, now = Date.now(), opts: { count?: boolean } = {}): Promise<CodeCheck> {
+  const count = opts.count !== false;
   if (!admin.totpEnabledAt || !admin.totpSecret) return { ok: false, status: 409, error: 'The authenticator is not set up.', code: 'NO_AUTHENTICATOR' };
-  if (admin.totpBlockedUntil && admin.totpBlockedUntil.getTime() > now) return BLOCKED;
   const code = typeof rawCode === 'string' ? rawCode.trim() : '';
   if (!code) return { ok: false, status: 400, error: 'Enter the code from your authenticator app.', code: 'CODE_NEEDED' };
 
+  let used = 0;
+  if (count) {
+    const at = new Date(now);
+    const rows = await prisma.$queryRaw<Array<{ totpFails: number }>>`
+      UPDATE "AdminUser" SET "totpFails" = "totpFails" + 1
+      WHERE id = ${admin.id} AND ("totpBlockedUntil" IS NULL OR "totpBlockedUntil" <= ${at}) AND "totpFails" < ${TOTP_TRIES}
+      RETURNING "totpFails"`;
+    if (rows.length === 0) return BLOCKED;
+    used = rows[0]!.totpFails;
+  }
+
   if (looksLikeBackupCode(code)) {
     const hash = hashBackupCode(admin.id, code);
+    if (!hash) return { ok: false, status: 503, error: 'The authenticator cannot be checked right now.', code: 'AUTHENTICATOR_UNAVAILABLE' };
     // Spent in the same statement it is checked in.
     const spent = await prisma.$executeRaw`
       UPDATE "AdminUser" SET "totpBackupCodes" = array_remove("totpBackupCodes", ${hash}), "totpFails" = 0, "totpBlockedUntil" = NULL
       WHERE id = ${admin.id} AND ${hash} = ANY("totpBackupCodes")`;
     if (spent === 1) return { ok: true, via: 'backup' };
-    return wrong(admin.id, now);
+    return count ? wrong(admin.id, used, now) : WRONG;
   }
 
   const secret = decryptSecret(admin.totpSecret);
   if (!secret) return { ok: false, status: 503, error: 'The authenticator cannot be checked right now.', code: 'AUTHENTICATOR_UNAVAILABLE' };
   const step = matchStep(secret, code.replace(/\s/g, ''), now);
-  if (step === null) return wrong(admin.id, now);
+  if (step === null) return count ? wrong(admin.id, used, now) : WRONG;
   const taken = await prisma.adminUser.updateMany({
     where: { id: admin.id, OR: [{ totpLastStep: null }, { totpLastStep: { lt: step } }] },
     data: { totpLastStep: step, totpFails: 0, totpBlockedUntil: null },
   });
   if (taken.count === 1) return { ok: true, via: 'app' };
+  // A right code already used is not a guess: the try is given back.
+  if (count) await prisma.$executeRaw`UPDATE "AdminUser" SET "totpFails" = GREATEST("totpFails" - 1, 0) WHERE id = ${admin.id}`;
   return { ok: false, status: 403, error: 'That code was just used. Wait for the next one.', code: 'CODE_USED' };
 }
 
-async function wrong(adminId: string, now: number): Promise<CodeCheck> {
-  const row = await prisma.adminUser.update({ where: { id: adminId }, data: { totpFails: { increment: 1 } }, select: { totpFails: true } });
-  if (row.totpFails >= TOTP_TRIES) {
+const WRONG: Extract<CodeCheck, { ok: false }> = { ok: false, status: 403, error: 'Wrong code.', code: 'WRONG_CODE' };
+
+async function wrong(adminId: string, used: number, now: number): Promise<CodeCheck> {
+  if (used >= TOTP_TRIES) {
     await prisma.adminUser.update({ where: { id: adminId }, data: { totpFails: 0, totpBlockedUntil: new Date(now + TOTP_BLOCK_MINUTES * 60_000) } });
     return BLOCKED;
   }
-  return { ok: false, status: 403, error: 'Wrong code.', code: 'WRONG_CODE', triesLeft: TOTP_TRIES - row.totpFails };
+  return { ...WRONG, triesLeft: TOTP_TRIES - used };
 }
 
 /* ── The sign-in ticket ──────────────────────────────────────────────────── */

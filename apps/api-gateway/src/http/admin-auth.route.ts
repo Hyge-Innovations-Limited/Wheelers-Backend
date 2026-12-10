@@ -294,7 +294,7 @@ export async function adminSessionRefuses(req: IncomingMessage, jwtSecret: strin
   const admin = await adminById(payload.sub).catch(() => null);
   if (!admin?.active) return null;
   if (admin.passwordChangedAt && payload.iat < Math.floor(admin.passwordChangedAt.getTime() / 1000)) {
-    return { status: 401, body: { error: 'Your password was changed. Sign in again.', code: 'SIGNED_OUT' } };
+    return { status: 401, body: { error: 'You were signed out. Sign in again.', code: 'SIGNED_OUT' } };
   }
   const security = adminSecurity(admin);
   if (!security.mustChangePassword && !security.mustSetUpAuthenticator) return null;

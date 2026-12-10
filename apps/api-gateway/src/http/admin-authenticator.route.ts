@@ -10,25 +10,65 @@ import {
 import { ADMIN_SESSION_SECONDS, extractAdminId, forgetAdmin, sendAdminLogin } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 import { getString, isRecord } from '../utils/object';
+import type { RedisClient } from '../redis/client';
 
 /**
  * The authenticator app and passwords (Timi, 11 Dec 2026; admin/authenticator.ts):
  *
  *   POST /admin/login/code                { ticket, code, deviceId? }   the code after the password → the login
- *   POST /admin/me/authenticator/start                                   a new secret: { qrSvg, secret }
+ *   POST /admin/me/authenticator/start    { current }                   a new secret: { qrSvg, secret } (the password again)
  *   POST /admin/me/authenticator/confirm  { code }                       on, with a code from it → { backupCodes } (shown once)
+ *                                                                        and a new login: every other login signed out
  *   POST /admin/me/password               { current, next, code? }      change it (the code too when the app is on)
  *   POST /admin/password/forgot           { username, code, next }      a new password with the app's code (or a backup code)
  *
- * Wrong codes count against the admin (five, then 15 minutes). A password change signs that admin
- * out everywhere else: the answer carries a new login for this browser. No "turn off": a lost
- * phone is cleared on the server (npm run admin:reset).
+ * Wrong codes count against the admin (five, then 15 minutes), except on forgot password, which
+ * counts per username and per address in Redis (a stranger cannot lock an admin out of sign-in).
+ * The current password: five wrong, then 15 minutes. A password change signs that admin out
+ * everywhere else: the answer carries a new login for this browser. No "turn off": a lost phone
+ * is cleared on the server (npm run admin:reset).
  */
 
 export const ADMIN_PASSWORD_MIN = 12;
 
 interface Deps {
   jwtSecret: string;
+  redis: RedisClient;
+}
+
+const LIMIT_SECONDS = 15 * 60;
+const PASSWORD_TRIES = 5;
+const FORGOT_TRIES_PER_NAME = 5;
+const FORGOT_TRIES_PER_ADDRESS = 10;
+const CODE_TRIES_PER_ADDRESS = 30;
+
+/**
+ * One try taken from a Redis count that lives 15 minutes from the first. The window is made
+ * before the count (SET NX EX, then INCR), so a count never lives on without an end.
+ * Redis down: 'down' (the caller refuses where a guess could get through).
+ */
+async function takeTry(redis: RedisClient, key: string, max: number): Promise<'ok' | 'blocked' | 'down'> {
+  try {
+    await redis.send('SET', key, '0', 'EX', String(LIMIT_SECONDS), 'NX');
+    const n = Number(await redis.send('INCR', key));
+    return n > max ? 'blocked' : 'ok';
+  } catch {
+    return 'down';
+  }
+}
+
+const TOO_MANY = { error: 'Too many tries. Try again in 15 minutes.', code: 'TOO_MANY_TRIES' };
+const BUSY = { error: 'Try again in a minute.', code: 'UNAVAILABLE' };
+const passwordTriesKey = (adminId: string) => `admin:password-tries:${adminId}`;
+
+/** The current password, five wrong at most in 15 minutes. Null: right (the count starts again). */
+async function currentPasswordRefused(redis: RedisClient, admin: { id: string; passwordHash: string }, current: string | undefined): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const taken = await takeTry(redis, passwordTriesKey(admin.id), PASSWORD_TRIES);
+  if (taken === 'down') return { status: 503, body: BUSY };
+  if (taken === 'blocked') return { status: 429, body: TOO_MANY };
+  if (!current || !(await verifyPassword(current, admin.passwordHash))) return { status: 403, body: { error: 'Your current password is wrong.', code: 'WRONG_PASSWORD' } };
+  await redis.del(passwordTriesKey(admin.id)).catch(() => undefined);
+  return null;
 }
 
 const PATHS = new Set(['/admin/login/code', '/admin/me/authenticator/start', '/admin/me/authenticator/confirm', '/admin/me/password', '/admin/password/forgot']);
@@ -66,6 +106,11 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
 
   // ── The code after the password ──────────────────────────────────────────
   if (path === '/admin/login/code') {
+    // Per address too (the admin's own count is on its row): 'down' lets it through, the row still counts.
+    if (await takeTry(deps.redis, `admin:code-ip:${ip}`, CODE_TRIES_PER_ADDRESS) === 'blocked') {
+      sendJson(res, 429, TOO_MANY);
+      return true;
+    }
     const ticket = readTicket(body.ticket, deps.jwtSecret);
     const admin = ticket ? await adminClient.findById(ticket.adminId) : null;
     if (!ticket || !admin?.active || !admin.totpEnabledAt) {
@@ -87,29 +132,37 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
   }
 
   // ── Forgot password: the app's code is the proof ─────────────────────────
+  // Its own count (per username and per address, in Redis), never the admin's sign-in count: a
+  // stranger guessing here cannot lock an admin out (adversary audit). Every refusal of a name or
+  // a code is the same answer, so the page does not say which names exist or have the app.
   if (path === '/admin/password/forgot') {
     const username = getString(body, 'username')?.trim().toLowerCase() ?? '';
     const next = getString(body, 'next');
-    const admin = username ? await adminClient.findByUsername(username) : null;
-    // One answer for an unknown name and for no app, so the page does not say which names exist.
-    if (!admin?.active || !admin.totpEnabledAt) {
-      recordAdminActivity({ adminId: admin?.id ?? null, adminName: admin?.name ?? username, kind: 'password-reset-failed', ip, detail: { username } });
-      sendJson(res, 403, { error: 'Wrong username or code.', code: 'WRONG_CODE' });
+    const code = getString(body, 'code')?.trim() ?? '';
+    if (!username || !code) {
+      sendJson(res, 400, { error: 'Enter your username and the code from your authenticator app.', code: 'CODE_NEEDED' });
       return true;
     }
-    const problem = passwordProblem(next, admin.username);
+    const problem = passwordProblem(next, username);
     if (problem) {
       sendJson(res, 400, { error: problem, code: 'WEAK_PASSWORD' });
       return true;
     }
-    const check = await checkAdminCode(admin, body.code);
-    if (!check.ok) {
-      recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'password-reset-failed', ip, detail: { username, why: check.code } });
-      const status = check.code === 'WRONG_CODE' ? 403 : check.status;
-      sendJson(res, status, { error: check.code === 'WRONG_CODE' ? 'Wrong username or code.' : check.error, code: check.code, ...(check.triesLeft !== undefined ? { triesLeft: check.triesLeft } : {}) });
+    const byAddress = await takeTry(deps.redis, `admin:forgot-ip:${ip}`, FORGOT_TRIES_PER_ADDRESS);
+    const byName = byAddress === 'ok' ? await takeTry(deps.redis, `admin:forgot-name:${username}`, FORGOT_TRIES_PER_NAME) : byAddress;
+    if (byName !== 'ok') {
+      sendJson(res, byName === 'down' ? 503 : 429, byName === 'down' ? BUSY : TOO_MANY);
+      return true;
+    }
+    const admin = await adminClient.findByUsername(username);
+    const check = admin?.active && admin.totpEnabledAt ? await checkAdminCode(admin, code, Date.now(), { count: false }) : null;
+    if (!admin || !check?.ok) {
+      recordAdminActivity({ adminId: admin?.id ?? null, adminName: admin?.name ?? username, kind: 'password-reset-failed', ip, detail: { username, ...(check && !check.ok ? { why: check.code } : {}) } });
+      sendJson(res, 403, { error: 'Wrong username or code.', code: 'WRONG_CODE' });
       return true;
     }
     await setPassword(admin.id, next!);
+    await deps.redis.del(`admin:forgot-name:${username}`).catch(() => undefined);
     recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'password-reset', ip, flagged: true, detail: { how: check.via === 'backup' ? 'backup code' : 'authenticator' } });
     sendJson(res, 200, { ok: true });
     return true;
@@ -130,6 +183,14 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
     }
     if (!authenticatorReady()) {
       sendJson(res, 503, { error: 'The authenticator cannot be set up yet. Tell an owner.', code: 'NOT_CONFIGURED' });
+      return true;
+    }
+    // The password again: a login taken from a browser alone cannot put its own app on this
+    // admin and then reset the password with it (adversary audit).
+    const refused = await currentPasswordRefused(deps.redis, admin, getString(body, 'current'));
+    if (refused) {
+      if (refused.status === 403) recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'authenticator-failed', ip, detail: { why: 'password' } });
+      sendJson(res, refused.status, refused.body);
       return true;
     }
     const secret = newSecret();
@@ -157,12 +218,20 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
       return true;
     }
     const backupCodes = newBackupCodes();
+    const hashed = backupCodes.map((c) => hashBackupCode(admin.id, c));
+    if (hashed.some((h) => h === null)) {
+      sendJson(res, 503, { error: 'The authenticator cannot be set up yet. Tell an owner.', code: 'NOT_CONFIGURED' });
+      return true;
+    }
+    // Every other login of this admin is signed out (whole seconds, as setPassword): a login made
+    // before the app was on cannot carry on without it. This browser gets a new one below.
+    const changedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
     // Only while still pending and off: two confirms at once give one set of backup codes.
     const on = await prisma.adminUser.updateMany({
       where: { id: admin.id, totpEnabledAt: null, totpPending: admin.totpPending },
       data: {
         totpSecret: admin.totpPending, totpPending: null, totpEnabledAt: new Date(), totpLastStep: step,
-        totpBackupCodes: backupCodes.map((c) => hashBackupCode(admin.id, c)), totpFails: 0, totpBlockedUntil: null,
+        totpBackupCodes: hashed as string[], totpFails: 0, totpBlockedUntil: null, passwordChangedAt: changedAt,
       },
     });
     if (on.count !== 1) {
@@ -170,8 +239,12 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
       return true;
     }
     forgetAdmin(admin.id);
-    recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'authenticator-on', ip });
-    sendJson(res, 200, { authenticator: true, backupCodes });
+    recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'authenticator-on', ip, flagged: true });
+    sendJson(res, 200, {
+      authenticator: true, backupCodes,
+      accessToken: createLocalAccessToken(admin.id, deps.jwtSecret, ADMIN_SESSION_SECONDS),
+      expiresAt: new Date(Date.now() + ADMIN_SESSION_SECONDS * 1000).toISOString(),
+    });
     return true;
   }
 
@@ -179,9 +252,10 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
   const current = getString(body, 'current');
   const next = getString(body, 'next');
   // After a reset on the server, the one-time password is the current one.
-  if (!current || !(await verifyPassword(current, admin.passwordHash))) {
-    recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'password-change-failed', ip, detail: { why: 'current' } });
-    sendJson(res, 403, { error: 'Your current password is wrong.', code: 'WRONG_PASSWORD' });
+  const refused = await currentPasswordRefused(deps.redis, admin, current);
+  if (refused) {
+    if (refused.status === 403) recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'password-change-failed', ip, detail: { why: 'current' } });
+    sendJson(res, refused.status, refused.body);
     return true;
   }
   const problem = passwordProblem(next, admin.username) ?? (next === current ? 'Choose a password you have not used here.' : null);

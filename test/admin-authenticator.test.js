@@ -34,7 +34,8 @@ const redis = {
   get: async (k) => store.get(k) ?? null,
   set: async (k, v) => { store.set(k, String(v)); return 'OK'; },
   del: async (k) => { store.delete(k); return 1; },
-  send: async (cmd, k) => {
+  send: async (cmd, k, ...rest) => {
+    if (cmd === 'SET') { if (rest.includes('NX') && store.has(k)) return null; store.set(k, String(rest[0])); return 'OK'; }
     if (cmd === 'EXPIRE') return store.has(k) ? 1 : 0;
     if (cmd === 'INCR') { const n = Number(store.get(k) ?? 0) + 1; store.set(k, String(n)); return n; }
     return null;
@@ -70,12 +71,12 @@ const freeStep = (id) => prisma.adminUser.update({ where: { id }, data: { totpLa
 
 async function setUp(a) {
   const token = (await login(a)).body.accessToken;
-  const start = await call(token, 'POST', '/admin/me/authenticator/start');
+  const start = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
   assert.equal(start.status, 200);
   const done = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: codeFor(start.body.secret) });
   assert.equal(done.status, 200);
   await freeStep(a.id);
-  return { secret: start.body.secret, backupCodes: done.body.backupCodes, token };
+  return { secret: start.body.secret, backupCodes: done.body.backupCodes, token: done.body.accessToken };
 }
 
 test.before(async () => {
@@ -88,7 +89,7 @@ test.before(async () => {
       if (refused) { rs.writeHead(refused.status, { 'content-type': 'application/json' }); return rs.end(JSON.stringify(refused.body)); }
     }
     if (await lock.handleAdminAreaLockRoute(rq, rs, { jwtSecret: SECRET, redis }, url)) return;
-    if (await authr.handleAdminAuthenticatorRoute(rq, rs, { jwtSecret: SECRET }, url)) return;
+    if (await authr.handleAdminAuthenticatorRoute(rq, rs, { jwtSecret: SECRET, redis }, url)) return;
     if (url.pathname === '/admin/login') return auth.handleAdminLoginRoute(rq, rs, deps);
     if (await team.handleAdminTeamRoute(rq, rs, deps, url)) return;
     rs.statusCode = 404; rs.end('{}');
@@ -96,6 +97,9 @@ test.before(async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
+
+// Each test its own Redis counts (the per-address limits would add up across tests).
+test.beforeEach(() => store.clear());
 
 test.after(async () => {
   server.close();
@@ -150,7 +154,11 @@ test('without the app, sign-in is exactly as before; with the switch off nothing
 test('setup: QR and secret, a wrong code refused, the right one turns it on with ten backup codes', async () => {
   const a = await admin();
   const token = (await login(a)).body.accessToken;
-  const start = await call(token, 'POST', '/admin/me/authenticator/start');
+  // The password again first: a login taken from a browser alone cannot put its own app on.
+  assert.equal((await call(token, 'POST', '/admin/me/authenticator/start')).status, 403, 'no password');
+  assert.equal((await call(token, 'POST', '/admin/me/authenticator/start', { current: 'not-the-password-1' })).status, 403, 'wrong password');
+  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpPending, null, 'nothing made without it');
+  const start = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
   assert.equal(start.status, 200);
   assert.match(start.body.qrSvg, /^<svg/);
   assert.match(start.body.secret, /^[A-Z2-7 ]+$/);
@@ -158,21 +166,27 @@ test('setup: QR and secret, a wrong code refused, the right one turns it on with
   assert.ok(row.totpPending && !row.totpPending.includes(start.body.secret.replace(/ /g, '')), 'kept encrypted');
   assert.equal(row.totpEnabledAt, null, 'not on until a code');
   assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: '000000' === codeFor(start.body.secret) ? '111111' : '000000' })).status, 403);
+  // Logins made before it are older than it by at least a second.
+  await new Promise((r) => setTimeout(r, 1100));
   const done = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: codeFor(start.body.secret) });
   assert.equal(done.status, 200);
+  assert.ok(done.body.accessToken, 'a new login for this browser');
+  assert.equal((await call(token, 'GET', '/admin/me')).status, 401, 'every login from before the app is signed out');
   assert.equal(done.body.backupCodes.length, 10);
   assert.ok(done.body.backupCodes.every((c) => /^[a-z2-9]{4}-[a-z2-9]{4}$/.test(c)));
   const on = await prisma.adminUser.findUnique({ where: { id: a.id } });
   assert.ok(on.totpEnabledAt);
   assert.equal(on.totpPending, null);
   assert.ok(on.totpBackupCodes.every((h) => /^[0-9a-f]{64}$/.test(h)), 'backup codes hashed');
-  assert.equal((await call(token, 'POST', '/admin/me/authenticator/start')).status, 409, 'once on, no new secret');
-  assert.equal((await call(token, 'GET', '/admin/me')).body.authenticator, true);
+  assert.equal((await call(done.body.accessToken, 'POST', '/admin/me/authenticator/start', { current: a.password })).status, 409, 'once on, no new secret');
+  assert.equal((await call(done.body.accessToken, 'GET', '/admin/me')).body.authenticator, true);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await prisma.adminActivity.findMany({ where: { adminId: a.id, kind: 'authenticator-on', flagged: true } })).length, 1, 'flagged on Activity');
   // Without the key nobody can set up.
   const b = await admin();
   const key = process.env.ADMIN_TOTP_KEY;
   delete process.env.ADMIN_TOTP_KEY;
-  assert.equal((await call((await login(b)).body.accessToken, 'POST', '/admin/me/authenticator/start')).status, 503);
+  assert.equal((await call((await login(b)).body.accessToken, 'POST', '/admin/me/authenticator/start', { current: b.password })).status, 503);
   process.env.ADMIN_TOTP_KEY = key;
 });
 
@@ -255,6 +269,14 @@ test('change password: current and code; every other login signed out, this brow
   assert.equal((await call(changed.body.accessToken, 'GET', '/admin/me')).status, 200);
   assert.equal((await login(a)).status, 401, 'old password gone');
   assert.equal((await login(a, 'a-brand-new-password')).body.needsCode, true);
+
+  // The current password: five wrong, then even the right one waits.
+  const b = await admin();
+  const bt = (await login(b)).body.accessToken;
+  for (let i = 0; i < 5; i++) assert.equal((await call(bt, 'POST', '/admin/me/password', { current: `wrong-guess-${i}-xx`, next: 'b-brand-new-password' })).status, 403);
+  const waits = await call(bt, 'POST', '/admin/me/password', { current: b.password, next: 'b-brand-new-password' });
+  assert.equal(waits.status, 429);
+  assert.equal((await call(bt, 'POST', '/admin/me/authenticator/start', { current: b.password })).status, 429, 'setup shares the count');
 });
 
 test('forgot password: the app code is the proof; unknown names and no app get one answer', async () => {
@@ -263,8 +285,14 @@ test('forgot password: the app code is the proof; unknown names and no app get o
   const none = await admin();
   const wrongName = await call(null, 'POST', '/admin/password/forgot', { username: 'nobody-here-xyz', code: '123456', next: 'another-long-password' });
   const noApp = await call(null, 'POST', '/admin/password/forgot', { username: none.username, code: '123456', next: 'another-long-password' });
+  const badCode = await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: '123456' === codeFor(secret) ? '654321' : '123456', next: 'another-long-password' });
   assert.equal(wrongName.status, 403);
   assert.deepEqual(noApp.body, wrongName.body);
+  assert.deepEqual(badCode.body, wrongName.body, 'a wrong code: the same answer, no tries left shown');
+  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpFails, 0, 'never the sign-in count');
+  // A weak password is refused before any name is looked up: same answer for every name.
+  assert.deepEqual((await call(null, 'POST', '/admin/password/forgot', { username: 'nobody-here-xyz', code: '123456', next: 'short' })).body,
+    (await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: '123456', next: 'short' })).body);
   assert.equal((await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: codeFor(secret), next: a.username + '-pw-long' })).status, 400, 'no username in it');
   const reset = await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: codeFor(secret), next: 'forgot-it-new-password' });
   assert.equal(reset.status, 200);
@@ -272,6 +300,25 @@ test('forgot password: the app code is the proof; unknown names and no app get o
   assert.equal((await login(a, 'forgot-it-new-password')).body.needsCode, true);
   await new Promise((r) => setTimeout(r, 200));
   assert.equal((await prisma.adminActivity.findMany({ where: { adminId: a.id, kind: 'password-reset', flagged: true } })).length, 1);
+
+  // Five tries a name in 15 minutes (then even the right code waits); sign-in is untouched.
+  store.clear();
+  await freeStep(a.id);
+  for (let i = 0; i < 5; i++) await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: '000000' === codeFor(secret) ? '111111' : '000000', next: 'forgot-it-again-password' });
+  const capped = await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: codeFor(secret), next: 'forgot-it-again-password' });
+  assert.equal(capped.status, 429);
+  const stillIn = await login(a, 'forgot-it-new-password');
+  assert.equal((await call(null, 'POST', '/admin/login/code', { ticket: stillIn.body.ticket, code: codeFor(secret) })).status, 200, 'sign-in not locked by forgot guesses');
+  // Ten tries an address, whatever the names.
+  store.clear();
+  for (let i = 0; i < 10; i++) await call(null, 'POST', '/admin/password/forgot', { username: `nobody-${i}-xyz`, code: '123456', next: 'another-long-password' });
+  assert.equal((await call(null, 'POST', '/admin/password/forgot', { username: 'nobody-new-xyz', code: '123456', next: 'another-long-password' })).status, 429);
+  // Redis down: refused, never let through.
+  const send = redis.send;
+  redis.send = async () => { throw new Error('down'); };
+  try {
+    assert.equal((await call(null, 'POST', '/admin/password/forgot', { username: a.username, code: '123456', next: 'another-long-password' })).status, 503);
+  } finally { redis.send = send; }
 });
 
 test('required (ADMIN_AUTHENTICATOR_REQUIRED=all): without the app, only Account until it is set up', async () => {
@@ -286,11 +333,12 @@ test('required (ADMIN_AUTHENTICATOR_REQUIRED=all): without the app, only Account
     assert.equal(team.status, 403);
     assert.equal(team.body.code, 'AUTHENTICATOR_REQUIRED');
     assert.equal((await call(token, 'GET', '/admin/me')).body.mustSetUpAuthenticator, true);
-    const start = await call(token, 'POST', '/admin/me/authenticator/start');
+    const start = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
     assert.equal(start.status, 200);
-    assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: codeFor(start.body.secret) })).status, 200);
+    const done = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: codeFor(start.body.secret) });
+    assert.equal(done.status, 200);
     auth.forgetAdmin(a.id);
-    assert.equal((await call(token, 'GET', '/admin/team')).status, 200, 'set up: the dashboard opens');
+    assert.equal((await call(done.body.accessToken, 'GET', '/admin/team')).status, 200, 'set up: the dashboard opens');
     // owners: staff not asked.
     process.env.ADMIN_AUTHENTICATOR_REQUIRED = 'owners';
     const s = await admin('STAFF');
@@ -325,4 +373,24 @@ test('npm run admin:reset: lost phone and password, both sign out everywhere; a 
   assert.equal(changed.status, 200);
   assert.equal((await call(changed.body.accessToken, 'GET', '/admin/me')).body.mustChangePassword, false);
   assert.equal((await prisma.adminActivity.findMany({ where: { adminId: a.id, kind: 'reset', flagged: true } })).length, 1);
+});
+
+test('a burst of guesses at once: still five, then a wait (adversary audit)', async () => {
+  const a = await admin();
+  const { secret } = await setUp(a);
+  const ticket = (await login(a)).body.ticket;
+  const right = codeFor(secret);
+  // 40 different wrong codes sent together: before the fix every one was checked.
+  const guesses = Array.from({ length: 40 }, (_, i) => String(100000 + i * 7919).slice(0, 6)).filter((c) => c !== right && c !== codeFor(secret, -1) && c !== codeFor(secret, 1));
+  const answers = await Promise.all(guesses.map((code) => call(null, 'POST', '/admin/login/code', { ticket, code })));
+  const checked = answers.filter((r) => r.status === 403).length;
+  assert.ok(checked <= 5, `at most five checked, got ${checked}`);
+  assert.equal(answers.filter((r) => r.status === 200).length, 0);
+  store.clear();
+  assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: right })).status, 429, 'blocked, even the right code');
+  store.clear(); // the per-address count, so only the admin's own count speaks
+  // Mid-burst: five tries taken and the wait not yet written. No code is read, not even the right one.
+  await prisma.adminUser.update({ where: { id: a.id }, data: { totpFails: 5, totpBlockedUntil: null } });
+  await freeStep(a.id);
+  assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: codeFor(secret) })).status, 429, 'the sixth is never checked');
 });

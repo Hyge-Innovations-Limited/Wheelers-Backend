@@ -115,6 +115,7 @@ import {
   extractAdminId,
 } from "./http/admin-auth.route";
 import { handleAdminAuthenticatorRoute } from "./http/admin-authenticator.route";
+import { authenticatorReady } from "./admin/authenticator";
 import {
   handleAdminPlatformStatsRoute,
   handleAdminDriverAnalyticsRoute,
@@ -492,6 +493,11 @@ async function bootstrap(): Promise<void> {
   const consumer = await createConsumer({
     groupId: sharedEnv.KAFKA_CLIENT_ID,
   });
+
+  // A set but unusable ADMIN_TOTP_KEY: admins with the app on cannot sign in (their codes cannot be read). Say so at boot.
+  if ((process.env.ADMIN_TOTP_KEY ?? "").trim() && !authenticatorReady()) {
+    console.error("[admin] ADMIN_TOTP_KEY is set but is not 32 bytes (64 hex or base64): the authenticator app is off; admins who use it cannot sign in.");
+  }
 
   const redisCommandClient = new RedisClient(sharedEnv.REDIS_URL);
   const redisSubscriberClient = new RedisClient(sharedEnv.REDIS_URL);
@@ -1720,7 +1726,7 @@ async function bootstrap(): Promise<void> {
 
     // ── Admin auth routes ──────────────────────────────────────────────────
 
-    if (await handleAdminAuthenticatorRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET }, url)) {
+    if (await handleAdminAuthenticatorRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
       return;
     }
 
