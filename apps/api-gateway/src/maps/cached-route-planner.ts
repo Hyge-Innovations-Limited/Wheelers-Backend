@@ -98,7 +98,7 @@ export class CachedRoutePlanner extends GoogleMapsRoutePlanner {
     const route = await cachedMaps<CachedRoute>(key, traffic ? TRAFFIC_ROUTE_TTL_SECONDS : ROUTE_TTL_SECONDS, async () => {
       const fresh = await super.planRoute(params);
       // ROUTING_PROVIDER=shadow: our own router asked for the same trip and both kept; never holds this quote up.
-      void compareWithOwnRouter(params, fresh);
+      if (fresh.provider !== 'tomtom') void compareWithOwnRouter(params, fresh); // Google against ours, nothing else
       return { distanceKm: fresh.distanceKm, durationSeconds: fresh.durationSeconds, geometry: fresh.geometry, trafficRatio: fresh.trafficRatio };
     }, { keep: isCachedRoute, valid: isCachedRoute });
 

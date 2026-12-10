@@ -18,7 +18,7 @@ const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.
 const prisma = new PrismaClient();
 const SECRET = 'places-test-secret-at-least-32-characters-long';
 const made = { places: [], picks: [] };
-const realEnv = { SEARCH_PROVIDER: process.env.SEARCH_PROVIDER, PLACES_SERVICE_URL: process.env.PLACES_SERVICE_URL };
+const realEnv = { SEARCH_PROVIDER: process.env.SEARCH_PROVIDER, PLACES_SERVICE_URL: process.env.PLACES_SERVICE_URL, TOMTOM_API_KEY: process.env.TOMTOM_API_KEY };
 const realWarn = console.warn;
 test.beforeEach(() => { console.warn = () => {}; });
 test.afterEach(() => {
@@ -145,22 +145,82 @@ test('search: switch on, our places with the line under the name and the whole a
   } finally { door.server.close(); service.server.close(); }
 });
 
-test('search: places-service down, failing or slow: "google", so the rider is never left with an empty box', async () => {
+// TomTom, stood in for: answers inside and outside Lagos, counted.
+const realFetch = globalThis.fetch;
+const tomtom = { calls: 0, fail: false };
+function standInTomTom() {
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (!url.startsWith('https://api.tomtom.com/')) return realFetch(input, init);
+    tomtom.calls += 1;
+    assert.match(url, /key=tt-test-key/);
+    assert.match(url, /countrySet=NG/);
+    if (tomtom.fail) return new Response('{}', { status: 403 });
+    return Response.json({ results: [
+      { id: 'NG/POI/p0/1', type: 'POI', poi: { name: 'Chisco Bus Stop' }, address: { municipalitySubdivision: 'Lekki', municipality: 'Lagos' }, position: { lat: 6.4419, lon: 3.5129 } },
+      { id: 'NG/POI/p0/2', type: 'POI', poi: { name: 'Chisco Abuja' }, address: { municipality: 'Abuja' }, position: { lat: 9.07, lon: 7.48 } },
+    ] });
+  };
+}
+
+test('search: ours finds nothing, or is down, failing or slow: TomTom answers (inside Lagos only); never Google once on', async () => {
   const door = await gatewayDoor();
   process.env.SEARCH_PROVIDER = 'own';
+  process.env.TOMTOM_API_KEY = 'tt-test-key';
+  standInTomTom();
+  const chisco = { id: 'b' + require('node:crypto').createHash('sha1').update('NG/POI/p0/1').digest('hex').slice(0, 16), name: 'Chisco Bus Stop', area: 'Lekki, Lagos', address: 'Chisco Bus Stop, Lekki, Lagos', kind: 'place', lat: 6.4419, lng: 3.5129 };
   try {
+    const empty = await listen((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"places":[],"ms":1}'); });
+    process.env.PLACES_SERVICE_URL = empty.url;
+    assert.deepEqual(await (await get(door.url, '/places/search?q=chisco%20bus%20stop')).json(), { provider: 'own', places: [chisco] }, 'ours found nothing');
+    empty.server.close();
+
     process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9'; // nothing listens
-    assert.deepEqual(await (await get(door.url, '/places/search?q=ikeja')).json(), { provider: 'google' });
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20b')).json()).places, [chisco], 'ours down');
     const failing = await standInService({ status: 503 });
     process.env.PLACES_SERVICE_URL = failing.url;
-    assert.deepEqual(await (await get(door.url, '/places/search?q=ikeja')).json(), { provider: 'google' });
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bu')).json()).places, [chisco], 'ours failing');
     failing.server.close();
     const slow = await standInService({ delayMs: 2500 });
     process.env.PLACES_SERVICE_URL = slow.url;
     const started = Date.now();
-    assert.deepEqual(await (await get(door.url, '/places/search?q=ikeja')).json(), { provider: 'google' });
-    assert.ok(Date.now() - started < 2300, 'the time limit (1.5 s) answered, not the slow service');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus')).json()).places, [chisco], 'ours slow');
+    assert.ok(Date.now() - started < 2300, 'the 1.5 s limit answered, not the slow service');
     slow.server.closeAllConnections(); slow.server.close();
+
+    const before = tomtom.calls;
+    process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9';
+    await get(door.url, '/places/search?q=chisco%20bus%20stop');
+    assert.equal(tomtom.calls, before, 'the same words again within 10 minutes: kept, TomTom not asked');
+
+    const ours = await standInService();
+    process.env.PLACES_SERVICE_URL = ours.url;
+    const calls = tomtom.calls;
+    assert.equal((await (await get(door.url, '/places/search?q=ikeja%20city')).json()).places[0].name, 'Ikeja City Mall');
+    assert.equal(tomtom.calls, calls, 'ours answered: TomTom never asked');
+    ours.server.close();
+
+    tomtom.fail = true;
+    process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9';
+    assert.deepEqual(await (await get(door.url, '/places/search?q=nowhere%20at%20all')).json(), { provider: 'own', places: [] }, 'both down: nothing, and still not Google');
+    delete process.env.TOMTOM_API_KEY;
+    assert.deepEqual(await (await get(door.url, '/places/search?q=nowhere%20again')).json(), { provider: 'own', places: [] }, 'no TomTom key: nothing');
+  } finally {
+    door.server.close();
+    globalThis.fetch = realFetch;
+    tomtom.fail = false;
+    delete process.env.TOMTOM_API_KEY;
+  }
+});
+
+test('pick of a TomTom place: only what was typed is kept, never its place or pin', async () => {
+  const door = await gatewayDoor();
+  try {
+    const r = await fetch(`${door.url}/places/pick`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token()}` },
+      body: JSON.stringify({ typed: 'places-test chisco', placeId: 'b0123456789abcdef', position: 0, lat: 6.44, lng: 3.51 }) });
+    assert.equal(r.status, 202);
+    const [pick] = await prisma.placePick.findMany({ where: { typed: 'places-test chisco' } });
+    assert.deepEqual([pick.placeId, pick.position, pick.lat, pick.lng], [null, null, null, null]);
   } finally { door.server.close(); }
 });
 
@@ -176,7 +236,7 @@ test('pick: kept with what was typed, the place picked counts up, its change tim
     assert.equal((await fetch(`${door.url}/places/pick`, { headers: { authorization: `Bearer ${token()}` } })).status, 405);
     assert.equal((await post({ typed: 'places-test spot', placeId: id, position: 2, lat: 6.5, lng: 3.35 })).status, 202);
     assert.equal((await post({ typed: 'places-test nothing like it' })).status, 202, 'a pick with no place (set on map) is kept too');
-    const picks = await prisma.placePick.findMany({ where: { typed: { startsWith: 'places-test' } }, orderBy: { createdAt: 'asc' } });
+    const picks = await prisma.placePick.findMany({ where: { typed: { in: ['places-test spot', 'places-test nothing like it'] } }, orderBy: { createdAt: 'asc' } });
     assert.equal(picks.length, 2);
     assert.equal(picks[0].placeId, id);
     assert.equal(picks[0].position, 2);

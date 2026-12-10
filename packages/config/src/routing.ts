@@ -31,6 +31,8 @@ export type PlannedRouteMetrics = {
    * is on (PRICING_TRAFFIC_FACTOR=on). Absent otherwise.
    */
   trafficRatio?: number;
+  /** 'tomtom' when Google failed and TomTom answered (the backup); absent for Google's own answer. */
+  provider?: 'tomtom';
 };
 
 export class RoutePlanningError extends Error {
@@ -50,7 +52,32 @@ export class GoogleMapsRoutePlanner {
     this.normalizedBaseUrl = normalizeGoogleMapsBaseUrl(baseUrl);
   }
 
+  /**
+   * Google's route; when Google fails (an error, a refused key, no answer) and TOMTOM_API_KEY is set, TomTom's instead
+   * (Timi, 10 Dec 2026: the backup is TomTom, not a broken price). Only when both fail is the error Google's.
+   */
   async planRoute(params: {
+    origin: RouteWaypoint;
+    stops?: RouteWaypoint[];
+    destination: RouteWaypoint;
+  }): Promise<PlannedRouteMetrics> {
+    try {
+      return await this.planRouteWithGoogle(params);
+    } catch (googleError) {
+      const key = process.env.TOMTOM_API_KEY?.trim();
+      if (!key) throw googleError;
+      try {
+        const metrics = await planRouteWithTomTom(params, key);
+        console.warn('[routing] Google failed; TomTom answered', { error: googleError instanceof Error ? googleError.message.slice(0, 160) : String(googleError) });
+        return metrics;
+      } catch (tomtomError) {
+        console.warn('[routing] Google and TomTom both failed', { tomtom: tomtomError instanceof Error ? tomtomError.message.slice(0, 160) : String(tomtomError) });
+        throw googleError;
+      }
+    }
+  }
+
+  private async planRouteWithGoogle(params: {
     origin: RouteWaypoint;
     stops?: RouteWaypoint[];
     destination: RouteWaypoint;
@@ -126,6 +153,71 @@ export class GoogleMapsRoutePlanner {
       ...(trafficRatio !== undefined ? { trafficRatio } : {}),
     };
   }
+}
+
+const TOMTOM_TIME_LIMIT_MS = 6_000;
+/** The line on the map: TomTom gives every bend; a few hundred points draw the same line. */
+const MAX_LINE_POINTS = 300;
+
+/** TomTom's route (Routing API, live traffic), priced exactly as Google's would be. */
+export async function planRouteWithTomTom(
+  params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint },
+  apiKey: string,
+): Promise<PlannedRouteMetrics> {
+  const traffic = trafficFactorOn();
+  const path = [params.origin, ...(params.stops ?? []), params.destination].map((p) => `${p.lat},${p.lng}`).join(':');
+  const url = new URL(`https://api.tomtom.com/routing/1/calculateRoute/${path}/json`);
+  url.searchParams.set('key', apiKey);
+  url.searchParams.set('travelMode', 'car');
+  url.searchParams.set('traffic', traffic ? 'true' : 'false');
+  url.searchParams.set('routeRepresentation', 'polyline');
+  if (traffic) url.searchParams.set('computeTravelTimeFor', 'all');
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(TOMTOM_TIME_LIMIT_MS) });
+  } catch {
+    throw new RoutePlanningError('TomTom route: no answer');
+  }
+  const body = (await response.json().catch(() => null)) as {
+    routes?: Array<{
+      summary?: { lengthInMeters?: number; travelTimeInSeconds?: number; noTrafficTravelTimeInSeconds?: number };
+      legs?: Array<{ points?: Array<{ latitude?: number; longitude?: number }> }>;
+    }>;
+  } | null;
+  const route = body?.routes?.[0];
+  const meters = route?.summary?.lengthInMeters;
+  const seconds = route?.summary?.travelTimeInSeconds;
+  if (!response.ok || typeof meters !== 'number' || typeof seconds !== 'number' || meters <= 0) {
+    throw new RoutePlanningError(`TomTom route request failed with status ${response.status}`);
+  }
+  const all = (route?.legs ?? []).flatMap((leg) => leg.points ?? [])
+    .filter((p): p is { latitude: number; longitude: number } => typeof p.latitude === 'number' && typeof p.longitude === 'number')
+    .map((p) => ({ lat: p.latitude, lng: p.longitude }));
+  const step = Math.max(1, Math.ceil(all.length / MAX_LINE_POINTS));
+  const coordinates = all.filter((_, i) => i % step === 0 || i === all.length - 1);
+  if (coordinates.length < 2) coordinates.splice(0, coordinates.length, params.origin, params.destination);
+
+  const distanceKm = round3(meters / 1000);
+  const durationSeconds = Math.max(0, Math.round(seconds));
+  const empty = route?.summary?.noTrafficTravelTimeInSeconds;
+  const trafficRatio = traffic && typeof empty === 'number' && empty > 0 && durationSeconds > 0
+    ? Math.max(1, Math.round((durationSeconds / empty) * 100) / 100)
+    : undefined;
+  const priceFactors = { trafficRatio, durationSeconds, origin: params.origin, destination: params.destination };
+  const ridePrice = calculateSuggestedFare(distanceKm, priceFactors);
+  return {
+    distanceKm,
+    durationSeconds,
+    suggestedFareNgn: ridePrice.suggestedFareNgn,
+    minOfferNgn: ridePrice.minOfferNgn,
+    ratePerKmNgn: ridePrice.ratePerKmNgn,
+    fareEstimateNgn: ridePrice.suggestedFareNgn,
+    ridePrice,
+    priceReason: priceReasonOf(distanceKm, priceFactors, ridePrice),
+    geometry: { coordinates, bounds: computeBounds(coordinates) },
+    ...(trafficRatio !== undefined ? { trafficRatio } : {}),
+    provider: 'tomtom',
+  };
 }
 
 /** Time now ÷ time on an empty road for the first route, or undefined when Google did not say. */

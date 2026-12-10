@@ -86,6 +86,7 @@ export type { PricingMlModel, MlTrip, FareChoice } from './pricing-ml';
 export type { SuggestedFare, PriceReason, RidePriceBreakdown, RideFeeBreakdown, PricingVersion, RateFactors, PricingSettings, PricingModel, MarketFormula, AreaFactors, DayPeriod, PremiumRange, TripPremium, HourCurve, DayKind, LincSample, Rain } from './pricing';
 export {
   GoogleMapsRoutePlanner,
+  planRouteWithTomTom,
   RoutePlanningError,
   estimateRideFareNgn,
 } from './routing';

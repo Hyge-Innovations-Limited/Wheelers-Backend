@@ -3,6 +3,7 @@ import { prisma } from '@wheleers/db';
 import { verifyLocalAccessToken } from '../auth/local';
 import type { RedisClient } from '../redis/client';
 import { overLimit } from '../trip-chat/limits';
+import { isBackupId, tomtomSearch } from '../places/tomtom-search';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 
@@ -10,9 +11,11 @@ import { readJsonBody, sendJson } from './utils';
  * Our own place search for the app's search box (Timi, 10 Dec 2026: our infra, not Google Maps). The places live in
  * places-service (places/server.ts, 127.0.0.1:PLACES_PORT); this is the door to it. App sign-in only.
  *
- *   GET  /places/search?q=   { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }
- *                            or { provider: 'google' }: the switch is off (SEARCH_PROVIDER, default google), or
- *                            places-service did not answer in time. The app then searches Google as before.
+ *   GET  /places/search?q=   { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }: ours, or when
+ *                            ours finds nothing or does not answer in 1.5 s, TomTom's (TOMTOM_API_KEY; ids "b…"),
+ *                            or none. Google is never asked once the switch is on.
+ *                            { provider: 'google' }: the switch is off (SEARCH_PROVIDER, default google); the app
+ *                            searches Google as it always has.
  *   POST /places/pick        { typed, placeId?, position?, lat?, lng? } → 202. What the rider typed and picked, so the
  *                            search can learn (PlacePick; the place's picks count goes up). Never holds the rider up.
  */
@@ -56,16 +59,24 @@ async function handleSearch(req: IncomingMessage, res: ServerResponse, deps: Pla
   }
   const q = (url.searchParams.get('q') ?? '').trim().slice(0, MAX_QUERY);
   if (q.length < 2) { sendJson(res, 200, { provider: 'own', places: [] }); return; }
+  let places: ServicePlace[] = [];
   try {
     const answer = await fetch(`${serviceUrl()}/search?q=${encodeURIComponent(q)}&limit=8`, { signal: AbortSignal.timeout(SERVICE_TIME_LIMIT_MS) });
     if (!answer.ok) throw new Error(`places-service answered ${answer.status}`);
-    const body = (await answer.json()) as { places?: ServicePlace[] };
-    sendJson(res, 200, { provider: 'own', places: (body.places ?? []).map(shown) });
+    places = ((await answer.json()) as { places?: ServicePlace[] }).places ?? [];
   } catch (error) {
-    // Never leave the rider with an empty box because our search is down: the app falls back to Google.
-    console.warn('[places] places-service did not answer; the app uses Google', { error: error instanceof Error ? error.message : String(error) });
-    sendJson(res, 200, { provider: 'google' });
+    console.warn('[places] places-service did not answer; trying the backup', { error: error instanceof Error ? error.message : String(error) });
   }
+  // Ours found nothing or did not answer: TomTom, the backup (never Google once the switch is on).
+  const tomtomKey = process.env.TOMTOM_API_KEY?.trim();
+  if (!places.length && tomtomKey) {
+    try {
+      places = await tomtomSearch(q, tomtomKey);
+    } catch (error) {
+      console.warn('[places] the backup did not answer either', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  sendJson(res, 200, { provider: 'own', places: places.map(shown) });
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -77,10 +88,13 @@ async function handlePick(req: IncomingMessage, res: ServerResponse, deps: Place
   const body = (await readJsonBody(req).catch(() => null)) as Record<string, unknown> | null;
   const typed = typeof body?.typed === 'string' ? body.typed.trim().slice(0, MAX_QUERY) : '';
   if (!typed) { sendJson(res, 400, { error: 'typed is required' }); return; }
-  const placeId = typeof body?.placeId === 'string' && body.placeId.length <= 64 ? body.placeId : null;
-  const position = num(body?.position);
-  const lat = num(body?.lat);
-  const lng = num(body?.lng);
+  const picked = typeof body?.placeId === 'string' && body.placeId.length <= 64 ? body.placeId : null;
+  // A backup (TomTom) place is never kept: only that ours had nothing for what was typed.
+  const backup = picked !== null && isBackupId(picked);
+  const placeId = backup ? null : picked;
+  const position = backup ? null : num(body?.position);
+  const lat = backup ? null : num(body?.lat);
+  const lng = backup ? null : num(body?.lng);
   try {
     if (!deps.redis || !(await overLimit(deps.redis, `places:pick:${userId}`, PICKS_A_MINUTE, 60))) {
       await prisma.placePick.create({
