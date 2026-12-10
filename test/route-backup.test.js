@@ -138,3 +138,28 @@ test('TomTom\'s line comes as Google\'s encoding (precision 5), decoded the same
     assert.deepEqual(r.geometry.coordinates, [{ lat: 38.5, lng: -120.2 }, { lat: 40.7, lng: -120.95 }, { lat: 43.252, lng: -126.453 }]);
   } finally { globalThis.fetch = realStub; }
 });
+
+test('TOMTOM_MINUTES_FIX: off by default; on, TomTom minutes read like Google by part of the Lagos day; distance and the traffic ratio untouched', async () => {
+  const { tomtomMinutesFactor, TOMTOM_MINUTES_FIX } = require('../packages/config/dist/index.js');
+  const realFix = process.env.TOMTOM_MINUTES_FIX;
+  try {
+    delete process.env.TOMTOM_MINUTES_FIX;
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T08:00:00Z')), 1, 'off: as TomTom gives them');
+    process.env.TOMTOM_MINUTES_FIX = 'on';
+    // Lagos is UTC+1: 06:00 UTC is 07:00 in Lagos.
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T06:00:00Z')), TOMTOM_MINUTES_FIX.morning);
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T13:00:00Z')), TOMTOM_MINUTES_FIX.afternoon);
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T16:00:00Z')), TOMTOM_MINUTES_FIX.evening, '17:00 Lagos');
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T21:00:00Z')), TOMTOM_MINUTES_FIX.night, '22:00 Lagos');
+    assert.equal(tomtomMinutesFactor(new Date('2026-12-10T03:00:00Z')), TOMTOM_MINUTES_FIX.night, '04:00 Lagos');
+    assert.deepEqual(TOMTOM_MINUTES_FIX, { morning: 1.15, afternoon: 1.15, evening: 1.11, night: 1.13 });
+    const r = await planner.planRoute(trip);
+    assert.equal(r.provider, 'tomtom');
+    assert.equal(r.distanceKm, 17.699, 'distance untouched');
+    assert.equal(r.durationSeconds, Math.round(1620 * tomtomMinutesFactor()), 'minutes multiplied by the part of the day now');
+    process.env.TOMTOM_MINUTES_FIX = 'off';
+    assert.equal((await planner.planRoute(trip)).durationSeconds, 1620, 'off again: as TomTom gives them');
+  } finally {
+    if (realFix === undefined) delete process.env.TOMTOM_MINUTES_FIX; else process.env.TOMTOM_MINUTES_FIX = realFix;
+  }
+});

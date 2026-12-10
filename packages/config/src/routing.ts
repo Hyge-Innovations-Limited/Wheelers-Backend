@@ -254,6 +254,29 @@ export async function planRouteWithOwnRouter(params: { origin: RouteWaypoint; st
 }
 
 const TOMTOM_TIME_LIMIT_MS = 6_000;
+
+/**
+ * TomTom's minutes read like Google's (Timi, 10 Dec 2026: prices fell after TomTom took over from Google, which
+ * refuses us). Measured on the server the same day: 120 trips Google priced, asked of TomTom at the same weekday and
+ * hour, priced with the live settings: TomTom's distance the same (1.00), its minutes 10 to 13% shorter, so the middle
+ * trip came out 4% cheaper and 35 of 120 more than 10% cheaper. With these factors: the middle trip 0%, 101 of 120
+ * within 10% (from 80), 12 more than 10% cheaper (from 35), 7 more than 10% dearer (from 5). By part of the Lagos day.
+ * On with TOMTOM_MINUTES_FIX=on; off, TomTom's minutes as they come.
+ */
+export const TOMTOM_MINUTES_FIX: Readonly<Record<'morning' | 'afternoon' | 'evening' | 'night', number>> = {
+  morning: 1.15, // 05:00 to 12:00
+  afternoon: 1.15, // 12:00 to 16:00
+  evening: 1.11, // 16:00 to 21:00
+  night: 1.13, // 21:00 to 05:00
+};
+
+/** The factor on TomTom's minutes now (1 when the fix is off). Lagos is UTC+1 all year. */
+export function tomtomMinutesFactor(at: Date = new Date()): number {
+  if (process.env.TOMTOM_MINUTES_FIX?.trim().toLowerCase() !== 'on') return 1;
+  const h = (at.getUTCHours() + 1) % 24;
+  const part = h >= 5 && h < 12 ? 'morning' : h >= 12 && h < 16 ? 'afternoon' : h >= 16 && h < 21 ? 'evening' : 'night';
+  return TOMTOM_MINUTES_FIX[part];
+}
 /** The line on the map: TomTom gives every bend; a few hundred points draw the same line. */
 const MAX_LINE_POINTS = 300;
 
@@ -300,11 +323,12 @@ export async function planRouteWithTomTom(
   if (coordinates.length < 2) coordinates.splice(0, coordinates.length, params.origin, params.destination);
 
   const distanceKm = round3(meters / 1000);
-  const durationSeconds = Math.max(0, Math.round(seconds));
   const empty = route?.summary?.noTrafficTravelTimeInSeconds;
-  const trafficRatio = traffic && typeof empty === 'number' && empty > 0 && durationSeconds > 0
-    ? Math.max(1, Math.round((durationSeconds / empty) * 100) / 100)
+  // The traffic ratio from TomTom's own two times; the minutes priced read like Google's (TOMTOM_MINUTES_FIX).
+  const trafficRatio = traffic && typeof empty === 'number' && empty > 0 && seconds > 0
+    ? Math.max(1, Math.round((seconds / empty) * 100) / 100)
     : undefined;
+  const durationSeconds = Math.max(0, Math.round(seconds * tomtomMinutesFactor()));
   const priceFactors = { trafficRatio, durationSeconds, origin: params.origin, destination: params.destination };
   const ridePrice = calculateSuggestedFare(distanceKm, priceFactors);
   return {

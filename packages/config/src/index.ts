@@ -87,6 +87,8 @@ export type { SuggestedFare, PriceReason, RidePriceBreakdown, RideFeeBreakdown, 
 export {
   GoogleMapsRoutePlanner,
   planRouteWithTomTom,
+  tomtomMinutesFactor,
+  TOMTOM_MINUTES_FIX,
   planRouteWithOwnRouter,
   routeProvider,
   RoutePlanningError,
