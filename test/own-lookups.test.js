@@ -76,13 +76,19 @@ test('the bot: a named place, a bus stop and a misspelling land where Google put
   // One letter off in a word of five letters or more (shorter words must be exact: "cty" for "city" is not found).
   const typo = await geocoding.geocodeAddress('', 'Ikeja City Malll');
   assert.ok(typo && km(typo, ICM) < 0.5, 'one letter off still finds it');
+  // A house number: ours knows the street (TomTom, which knows houses, is off here).
+  const [house] = await geocoding.findPlaceOptions('', '31 Emily Akinola, Akoka');
+  assert.ok(house && /Emily Akinola/.test(house.formattedAddress) && km(house, { lat: 6.5272, lng: 3.3886 }) < 1, `31 Emily Akinola: ${house?.formattedAddress}`);
   const half = await geocoding.geocodeAddress('', 'Ikeja City Mal'); // a word's start needs 3 letters
   assert.ok(half && km(half, ICM) < 0.5, 'the start of the last word finds it');
 });
 
-test('the bot: a whole town is too broad to send a driver to, so its bus stops and landmarks are offered instead', async () => {
-  assert.equal(await geocoding.geocodeAddress('', 'Ikorodu'), null, 'Ikorodu alone: not a stop');
-  assert.deepEqual(await geocoding.findPlaceOptions('', 'Yaba'), [], 'Yaba alone: no stop offered, the bot asks where');
+test('the bot, as with Google: a town looked up is its middle; a list of places never lists the town; its spots are offered', async () => {
+  const town = await geocoding.geocodeAddress('', 'Ikorodu');
+  assert.ok(town && km(town, IKORODU) < 3, `Ikorodu looked up: its middle (${town?.formattedAddress})`);
+  const listed = await geocoding.textSearchPlaces('', 'Ikorodu', undefined, 8);
+  assert.ok(listed.length >= 2, `${listed.length} places for Ikorodu`);
+  assert.ok(listed.every((p) => p.name.trim().toLowerCase() !== 'ikorodu'), 'the town itself is not in the list');
   const terminal = await geocoding.geocodeAddress('', 'Ikorodu terminal');
   assert.ok(terminal && km(terminal, IKORODU) < 4.5, 'a stop in the town, named: found');
   const spots = await geocoding.findAreaSpots('', 'Ikorodu', IKORODU);
@@ -98,7 +104,7 @@ test('the bot: a list of places for a word, all inside the service area; a share
   assert.ok(shoprites.length >= 2, `${shoprites.length} Shoprites`);
   assert.ok(shoprites.every((p) => /shoprite/i.test(p.name ?? p.formattedAddress)));
   const pin = await geocoding.reverseGeocode('', 6.615405, 3.357267);
-  assert.match(pin.formattedAddress, /^Ikeja City Mall, /, 'a pin on the mall reads as the mall');
+  assert.match(pin.formattedAddress, /^Ikeja City Mall, /, 'a pin on the mall, with no router to name the road, reads as the mall');
   assert.equal(pin.countryCode, 'NG');
   const nowhere = await geocoding.reverseGeocode('', 6.7, 2.62);
   assert.ok(nowhere, 'a pin nothing can name still comes back, as its coordinates or an area');

@@ -564,7 +564,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
       // "3 of us, with my dog" said in the chat, else the trip's own (search again): the box starts with it.
       ...(await searchTripDetails(deps.redisClient, userId, undefined, quote.tripDetails)),
       // The page can change the trip (place search and route planning are set up), starting from these places.
-      canEditTrip: Boolean(deps.googleMapsApiKey && deps.routePlanner),
+      canEditTrip: Boolean(placesLookupOn(deps) && deps.routePlanner),
       // The NIN popup (verification/nin-prompt.ts): only when it is due.
       ...(await ninPromptField(deps, userId)),
       places: {
@@ -1102,12 +1102,15 @@ async function whileNotConfirming(deps: RidePageRouteDeps, rideId: string, work:
   }
 }
 
+/** Places can be looked up: our own search (the default), or Google with its key (SEARCH_PROVIDER=google). */
+const placesLookupOn = (deps: RidePageRouteDeps): boolean => searchProvider() === 'own' || Boolean(deps.googleMapsApiKey);
+
 /* ── GET /ride-page/places?q=&field= ──────────────────────────────────── */
 
 /** The rider's search box: places matching what they typed, near the other end of the trip. */
 async function handlePlaces(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps, url: URL): Promise<void> {
   const userId = authenticate(req, deps);
-  if (!deps.googleMapsApiKey) throw new PageError('Changing the trip is not available right now. Send the new trip in the chat.', 503, 'EDIT_OFF');
+  if (!placesLookupOn(deps)) throw new PageError('Changing the trip is not available right now. Send the new trip in the chat.', 503, 'EDIT_OFF');
   const query = (url.searchParams.get('q') ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (query.length < 3) return sendJson(res, 200, { places: [] });
   // Every lookup is billed by Google: plenty for typing, not for a script.
@@ -1118,7 +1121,7 @@ async function handlePlaces(req: IncomingMessage, res: ServerResponse, deps: Rid
   const field = url.searchParams.get('field');
   // Looking for a pickup: near the destination, and the other way round.
   const near = trip ? (field === 'pickup' ? { lat: trip.destLat, lng: trip.destLng } : { lat: trip.pickupLat, lng: trip.pickupLng }) : undefined;
-  const matches = await findPlaceOptions(deps.googleMapsApiKey, query, { ...(near ? { near } : {}), limit: 6 }).catch(() => []);
+  const matches = await findPlaceOptions(deps.googleMapsApiKey ?? '', query, { ...(near ? { near } : {}), limit: 6 }).catch(() => []);
   sendJson(res, 200, {
     places: matches.slice(0, 6).map((match) => {
       const [name, ...rest] = match.formattedAddress.split(',');
@@ -1132,7 +1135,7 @@ async function handlePlaces(req: IncomingMessage, res: ServerResponse, deps: Rid
 /** Where the rider's phone says they are, as a place: the pickup "Use my current location" fills in. */
 async function handleWhere(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps, url: URL): Promise<void> {
   const userId = authenticate(req, deps);
-  if (!deps.googleMapsApiKey) throw new PageError('Type your pickup instead.', 503, 'EDIT_OFF');
+  if (!placesLookupOn(deps)) throw new PageError('Type your pickup instead.', 503, 'EDIT_OFF');
   const lat = Number(url.searchParams.get('lat'));
   const lng = Number(url.searchParams.get('lng'));
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 3 || lat > 14.5 || lng < 2 || lng > 15) {
@@ -1142,7 +1145,7 @@ async function handleWhere(req: IncomingMessage, res: ServerResponse, deps: Ride
     throw new PageError('Type your pickup instead.', 429, 'TOO_MANY');
   }
   const inArea = !firstOutsideServiceArea([{ lat, lng }]);
-  const found = await reverseGeocode(deps.googleMapsApiKey, lat, lng).catch(() => null);
+  const found = await reverseGeocode(deps.googleMapsApiKey ?? '', lat, lng).catch(() => null);
   const address = found?.formattedAddress ?? '';
   const [name, ...rest] = address.split(',');
   sendJson(res, 200, { place: address ? { lat, lng, address, name: (name ?? address).trim(), area: rest.join(',').trim() } : null, inArea });

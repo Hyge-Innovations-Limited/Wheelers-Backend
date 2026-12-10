@@ -122,3 +122,19 @@ test('ROUTING_PROVIDER=google (the way back): Google, then TomTom when Google fa
   delete process.env.TOMTOM_API_KEY;
   await assert.rejects(planner.planRoute(trip), /Google Maps route request failed with status 403/);
 });
+
+test('TomTom\'s line comes as Google\'s encoding (precision 5), decoded the same way', async () => {
+  const realStub = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (url.startsWith('https://api.tomtom.com/routing/')) {
+      assert.match(url, /routeRepresentation=encodedPolyline/);
+      return Response.json({ routes: [{ summary: { lengthInMeters: 5000, travelTimeInSeconds: 600 }, legs: [{ encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@', encodedPolylinePrecision: 5 }] }] });
+    }
+    return realStub(input, init);
+  };
+  try {
+    const r = await planner.planRoute(trip);
+    assert.deepEqual(r.geometry.coordinates, [{ lat: 38.5, lng: -120.2 }, { lat: 40.7, lng: -120.95 }, { lat: 43.252, lng: -126.453 }]);
+  } finally { globalThis.fetch = realStub; }
+});

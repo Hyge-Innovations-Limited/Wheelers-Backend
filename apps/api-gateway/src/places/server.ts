@@ -1,7 +1,7 @@
 import { createServer, type ServerResponse } from 'node:http';
 import { loadWorkspaceEnv } from '@wheleers/config';
 import { prisma } from '@wheleers/db';
-import { buildPlaceIndex, type PlaceIndex, type PlaceRow } from './engine';
+import { buildPlaceIndex, isLandmark, type PlaceIndex, type PlaceRow } from './engine';
 
 /**
  * places-service (pm2): our own place search in a process of its own (Timi, 10 Dec 2026: our infra, not Google Maps),
@@ -92,8 +92,11 @@ const server = createServer((req, res) => {
       const lat = Number(url.searchParams.get('lat'));
       const lng = Number(url.searchParams.get('lng'));
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return send(res, 400, { error: 'lat and lng' });
-      const [place] = index.near(lat, lng, 0.06, (p) => p.kind === 'place', 1);
-      const [area] = index.near(lat, lng, 4, (p) => p.kind === 'area' && p.sub !== 'city' && p.sub !== 'town', 1);
+      // A shop's long name is not how a rider names a pickup ("Casvo Gadgets - Best Tech Gadgets…"): only landmarks
+      // (bus stops, junctions, markets, hospitals, schools, hotels) and places from the map itself; else the road.
+      const [place] = index.near(lat, lng, 0.06, (p) => p.kind === 'place' && p.name.length <= 40 && (p.src === 'osm' || p.src === 'mined' || isLandmark(p)), 1);
+      // The area from the map's own areas (not estates we placed from addresses), nearest first.
+      const [area] = index.near(lat, lng, 4, (p) => p.kind === 'area' && p.src === 'osm' && p.sub !== 'city' && p.sub !== 'town', 1);
       return send(res, 200, { place: place ?? null, area: area ?? null });
     }
     if (url.pathname === '/spots') {

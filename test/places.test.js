@@ -179,15 +179,15 @@ test('search: ours finds nothing, or is down, failing or slow: TomTom answers (i
     empty.server.close();
 
     process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9'; // nothing listens
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20b')).json()).places, [chisco], 'ours down');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus%20sto')).json()).places, [chisco], 'ours down');
     const failing = await standInService({ status: 503 });
     process.env.PLACES_SERVICE_URL = failing.url;
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bu')).json()).places, [chisco], 'ours failing');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus')).json()).places, [chisco], 'ours failing');
     failing.server.close();
     const slow = await standInService({ delayMs: 2500 });
     process.env.PLACES_SERVICE_URL = slow.url;
     const started = Date.now();
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus')).json()).places, [chisco], 'ours slow');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20busstop')).json()).places, [chisco], 'ours slow');
     assert.ok(Date.now() - started < 2300, 'the 1.5 s limit answered, not the slow service');
     slow.server.closeAllConnections(); slow.server.close();
 
@@ -195,6 +195,10 @@ test('search: ours finds nothing, or is down, failing or slow: TomTom answers (i
     process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9';
     await get(door.url, '/places/search?q=chisco%20bus%20stop');
     assert.equal(tomtom.calls, before, 'the same words again within 10 minutes: kept, TomTom not asked');
+    for (const halfTyped of ['chi', 'chisco%20b', 'chisco%20bu']) {
+      assert.deepEqual((await (await get(door.url, `/places/search?q=${halfTyped}`)).json()).places, [], halfTyped);
+    }
+    assert.equal(tomtom.calls, before, 'a word still being typed (under 3 letters, or under 4 in all) is not sent to TomTom');
 
     const ours = await standInService();
     process.env.PLACES_SERVICE_URL = ours.url;
@@ -259,7 +263,7 @@ test('backup ids carry their pin, inside Lagos only, and nothing else passes for
   for (const bad of ['p0123456789abcdef', 'b6441900_3512900', 'b6441900_3512900_zz', 'ChIJabc', '']) assert.equal(isBackupId(bad), false, bad);
 });
 
-test('reverse: a spot as words, ours first (the place there, else the road; with its area), TomTom when ours has one part', async () => {
+test('reverse: a spot as words, ours first (the road there, else a landmark; with its area), TomTom when ours has one part', async () => {
   const door = await gatewayDoor();
   let near = { place: null, area: { name: 'Yaba' } };
   const service = await listen((req, res) => {
@@ -287,8 +291,11 @@ test('reverse: a spot as words, ours first (the place there, else the road; with
   const label = async () => (await (await get(door.url, '/places/reverse?lat=6.5095&lng=3.3711')).json()).label;
   try {
     assert.equal(await label(), 'Herbert Macaulay Way, Yaba', 'the road there, and the area');
-    near = { place: { name: 'Ikeja City Mall', area: 'Alausa' }, area: { name: 'Alausa' } };
-    assert.equal(await label(), 'Ikeja City Mall, Alausa', 'a named place beats the road');
+    near = { place: { name: 'Ikeja City Mall', area: 'Alausa' }, area: { name: 'Agidingbi' } };
+    assert.equal(await label(), 'Herbert Macaulay Way, Alausa', 'the road first; the place\'s own area');
+    roadName = '';
+    assert.equal(await label(), 'Ikeja City Mall, Alausa', 'no road: the landmark there');
+    roadName = 'Herbert Macaulay Way';
     assert.equal(tomtomReverse, 0, 'ours could say two things: TomTom not asked');
     near = { place: null, area: null };
     assert.equal(await label(), 'Herbert Macaulay Way, Ketu', 'ours had only the road: TomTom gives the area');

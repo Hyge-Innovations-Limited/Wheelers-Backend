@@ -20,6 +20,7 @@ const realEnv = { ROUTE_COMPARE: process.env.ROUTE_COMPARE, OSRM_URL: process.en
 const started = new Date();
 let tomtomCalls = 0;
 let tomtomDown = false;
+let tomtomDelayMs = 0;
 let router; let routerCalls = 0; let routerAnswer = { delayMs: 0, status: 200, body: null };
 
 test.before(async () => {
@@ -37,6 +38,7 @@ test.before(async () => {
     const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     if (url.startsWith('https://api.tomtom.com/routing/')) {
       tomtomCalls += 1;
+      if (tomtomDelayMs) await new Promise((r) => setTimeout(r, tomtomDelayMs));
       if (tomtomDown) return new Response('{}', { status: 503 });
       return Response.json({ routes: [{ summary: { lengthInMeters: 10_000, travelTimeInSeconds: 1200, noTrafficTravelTimeInSeconds: 900 }, legs: [{ points: [{ latitude: 6.52, longitude: 3.0 }, { latitude: 6.5158, longitude: 3.3896 }] }] }] });
     }
@@ -48,6 +50,7 @@ test.afterEach(() => {
   for (const [k, v] of Object.entries(realEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   routerAnswer = { delayMs: 0, status: 200, body: null };
   tomtomDown = false;
+  tomtomDelayMs = 0;
 });
 test.after(async () => {
   globalThis.fetch = realFetch;
@@ -135,6 +138,32 @@ test('our router\'s answer (TomTom failing) is never kept: the next quote asks T
     const again = tomtomCalls;
     await planner.planRoute(trip(n));
     assert.equal(tomtomCalls, again, 'and TomTom\'s answer is kept as before');
+  } finally {
+    configureMapsCache(null);
+    await redis.disconnect();
+  }
+});
+
+test('TomTom slower than 3 s: the quote goes out on our router; TomTom\'s late answer is kept, so the next quote is TomTom\'s', async () => {
+  const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
+  const redis = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15');
+  await redis.connect();
+  configureMapsCache(redis);
+  process.env.OSRM_URL = `http://127.0.0.1:${router.address().port}`;
+  const n = 51 + ((Date.now() + 17) % 40);
+  try {
+    tomtomDelayMs = 3600;
+    const started = Date.now();
+    const first = await planner.planRoute(trip(n));
+    const waited = Date.now() - started;
+    assert.equal(first.distanceKm, 10.45, 'our router priced it');
+    assert.ok(waited >= 2900 && waited < 3600, `waited ${waited} ms for TomTom, no more than 3 s`);
+    await new Promise((r) => setTimeout(r, 1200)); // TomTom answers at 3.6 s and is kept
+    tomtomDelayMs = 0;
+    const calls = tomtomCalls;
+    const second = await planner.planRoute(trip(n));
+    assert.equal(second.distanceKm, 10, 'the next quote: TomTom\'s, from the kept answer');
+    assert.equal(tomtomCalls, calls, 'TomTom not asked again');
   } finally {
     configureMapsCache(null);
     await redis.disconnect();

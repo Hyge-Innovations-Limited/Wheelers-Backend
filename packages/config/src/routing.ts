@@ -64,7 +64,7 @@ export class GoogleMapsRoutePlanner {
     stops?: RouteWaypoint[];
     destination: RouteWaypoint;
   }): Promise<PlannedRouteMetrics> {
-    if (routeProvider() === 'tomtom') return planRouteWithoutGoogle(params);
+    if (routeProvider() === 'tomtom') return planRouteWithoutGoogle(params, (late) => this.onLateRoute(params, late));
     try {
       return await this.planRouteWithGoogle(params);
     } catch (googleError) {
@@ -80,6 +80,12 @@ export class GoogleMapsRoutePlanner {
       }
     }
   }
+
+  /**
+   * TomTom answered after the quote had gone out on our own router's route: a planner that remembers routes keeps this
+   * one, so the next quote for the trip (edit, confirm) is TomTom's. Nothing here.
+   */
+  protected onLateRoute(_params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }, _late: PlannedRouteMetrics): void {}
 
   private async planRouteWithGoogle(params: {
     origin: RouteWaypoint;
@@ -164,15 +170,35 @@ export function routeProvider(): 'tomtom' | 'google' {
   return process.env.ROUTING_PROVIDER?.trim().toLowerCase() === 'google' ? 'google' : 'tomtom';
 }
 
-/** TomTom, then our own router; the error says why both failed. */
-async function planRouteWithoutGoogle(params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }): Promise<PlannedRouteMetrics> {
+/**
+ * How long a quote waits for TomTom before it is priced on our own router instead. Measured from Lagos on 10 Dec 2026:
+ * TomTom took 0.2 to 4 s a route (longer trips slower). A late answer is not lost: `onLate` gets it.
+ */
+const TOMTOM_WAIT_MS = 3_000;
+
+/** TomTom (waited for up to 3 s), then our own router; the error says why both failed. */
+async function planRouteWithoutGoogle(
+  params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint },
+  onLate?: (late: PlannedRouteMetrics) => void,
+): Promise<PlannedRouteMetrics> {
   const key = process.env.TOMTOM_API_KEY?.trim();
   let tomtomFailure = 'no TOMTOM_API_KEY';
   if (key) {
-    try {
-      return await planRouteWithTomTom(params, key);
-    } catch (error) {
-      tomtomFailure = error instanceof Error ? error.message : String(error);
+    const asked = planRouteWithTomTom(params, key);
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    const LATE = Symbol('late');
+    const first = await Promise.race([
+      asked.then((metrics) => ({ metrics }), (error: unknown) => ({ error })),
+      new Promise<typeof LATE>((resolve) => { waited = setTimeout(() => resolve(LATE), TOMTOM_WAIT_MS); }),
+    ]);
+    clearTimeout(waited);
+    if (first === LATE) {
+      tomtomFailure = `no answer within ${TOMTOM_WAIT_MS / 1000} s`;
+      if (onLate) asked.then((late) => { try { onLate(late); } catch { /* never in the way */ } }, () => undefined);
+    } else if ('metrics' in first) {
+      return first.metrics;
+    } else {
+      tomtomFailure = first.error instanceof Error ? first.error.message : String(first.error);
     }
   }
   try {
@@ -242,7 +268,8 @@ export async function planRouteWithTomTom(
   url.searchParams.set('key', apiKey);
   url.searchParams.set('travelMode', 'car');
   url.searchParams.set('traffic', traffic ? 'true' : 'false');
-  url.searchParams.set('routeRepresentation', 'polyline');
+  // The line as Google's encoding (precision 5): 2 KB instead of 16 KB for a 20 km trip.
+  url.searchParams.set('routeRepresentation', 'encodedPolyline');
   if (traffic) url.searchParams.set('computeTravelTimeFor', 'all');
   let response: Response;
   try {
@@ -253,7 +280,7 @@ export async function planRouteWithTomTom(
   const body = (await response.json().catch(() => null)) as {
     routes?: Array<{
       summary?: { lengthInMeters?: number; travelTimeInSeconds?: number; noTrafficTravelTimeInSeconds?: number };
-      legs?: Array<{ points?: Array<{ latitude?: number; longitude?: number }> }>;
+      legs?: Array<{ points?: Array<{ latitude?: number; longitude?: number }>; encodedPolyline?: string; encodedPolylinePrecision?: number }>;
     }>;
   } | null;
   const route = body?.routes?.[0];
@@ -262,9 +289,12 @@ export async function planRouteWithTomTom(
   if (!response.ok || typeof meters !== 'number' || typeof seconds !== 'number' || meters <= 0) {
     throw new RoutePlanningError(`TomTom route request failed with status ${response.status}`);
   }
-  const all = (route?.legs ?? []).flatMap((leg) => leg.points ?? [])
-    .filter((p): p is { latitude: number; longitude: number } => typeof p.latitude === 'number' && typeof p.longitude === 'number')
-    .map((p) => ({ lat: p.latitude, lng: p.longitude }));
+  const all = (route?.legs ?? []).flatMap((leg) => {
+    if (typeof leg.encodedPolyline === 'string' && leg.encodedPolyline && (leg.encodedPolylinePrecision ?? 5) === 5) return decodePolyline(leg.encodedPolyline);
+    return (leg.points ?? [])
+      .filter((p): p is { latitude: number; longitude: number } => typeof p.latitude === 'number' && typeof p.longitude === 'number')
+      .map((p) => ({ lat: p.latitude, lng: p.longitude }));
+  });
   const step = Math.max(1, Math.ceil(all.length / MAX_LINE_POINTS));
   const coordinates = all.filter((_, i) => i % step === 0 || i === all.length - 1);
   if (coordinates.length < 2) coordinates.splice(0, coordinates.length, params.origin, params.destination);

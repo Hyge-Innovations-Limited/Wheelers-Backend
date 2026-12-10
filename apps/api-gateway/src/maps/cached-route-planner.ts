@@ -87,14 +87,26 @@ function recordQuote(
   }).catch((error) => console.warn('[pricing] quote not logged', { error: error instanceof Error ? error.message : String(error) }));
 }
 
+const routeCacheKey = (params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }, traffic: boolean) =>
+  mapsKey('route', traffic ? TRAFFIC_ROUTE_CACHE_VERSION : ROUTE_CACHE_VERSION, point(params.origin), (params.stops ?? []).map(point).join(';'), point(params.destination));
+
 export class CachedRoutePlanner extends GoogleMapsRoutePlanner {
+  /** TomTom answered after the quote went out on our own router: keep it, so the trip's next quote is TomTom's. */
+  protected override onLateRoute(params: { origin: RouteWaypoint; stops?: RouteWaypoint[]; destination: RouteWaypoint }, late: PlannedRouteMetrics): void {
+    const traffic = trafficFactorOn();
+    const route: CachedRoute = { distanceKm: late.distanceKm, durationSeconds: late.durationSeconds, geometry: late.geometry, trafficRatio: late.trafficRatio, provider: late.provider };
+    void cachedMaps<CachedRoute>(routeCacheKey(params, traffic), traffic ? TRAFFIC_ROUTE_TTL_SECONDS : ROUTE_TTL_SECONDS, async () => route,
+      { keep: (r) => isCachedRoute(r) && r.provider !== 'own', valid: isCachedRoute }).catch(() => undefined);
+    void compareWithOwnRouter(params, late);
+  }
+
   override async planRoute(params: {
     origin: RouteWaypoint;
     stops?: RouteWaypoint[];
     destination: RouteWaypoint;
   }): Promise<PlannedRouteMetrics> {
     const traffic = trafficFactorOn();
-    const key = mapsKey('route', traffic ? TRAFFIC_ROUTE_CACHE_VERSION : ROUTE_CACHE_VERSION, point(params.origin), (params.stops ?? []).map(point).join(';'), point(params.destination));
+    const key = routeCacheKey(params, traffic);
     const route = await cachedMaps<CachedRoute>(key, traffic ? TRAFFIC_ROUTE_TTL_SECONDS : ROUTE_TTL_SECONDS, async () => {
       const fresh = await super.planRoute(params);
       // ROUTE_COMPARE=on: our own router asked for the same trip and both kept; never holds this quote up.

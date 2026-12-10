@@ -155,22 +155,19 @@ function partialMatchLooksRelated(query: string, formattedAddress: string): bool
  * With SEARCH_PROVIDER=own (the default) every lookup below answers from places/lookup.ts instead of Google; the bot's
  * own logic (simpler queries, options, nearby first, the area picker) is unchanged. SEARCH_PROVIDER=google: Google.  */
 
-/** A whole town or district is not somewhere a driver can stop: the bot asks "where in Ikorodu?" instead. */
-const TOO_BROAD_AREAS = new Set(['city', 'town', 'suburb', 'island', 'village']);
-const ownIsStop = (p: FoundPlace) => !(p.kind === 'area' && (p.sub === null || TOO_BROAD_AREAS.has(p.sub)));
+/**
+ * Google's rules, kept. The address lookups (geocodeOnce, geocodeManyOnce) answered a town or district ("Yaba",
+ * "Ikorodu") with its middle, refusing only a whole state or country; whether to ask "where in Yaba?" is decided before,
+ * from the rider's words. The lists of places (searchPlaces, textSearchPlaces) never listed a town or district.
+ */
 const ownResult = (p: FoundPlace): GeocodeResult => ({ lat: p.lat, lng: p.lng, name: p.name, formattedAddress: addressOf(p), countryCode: 'NG' });
 
-/**
- * Ours (else TomTom's) for some words, as the bot's results: stops only, inside the service area. When the best match
- * is a whole town ("Ikorodu"), the words name the town, not a stop in it: nothing, so the bot asks where in it (and
- * offers its bus stops), as it did when Google answered a town.
- */
-async function ownLookup(text: string, limit: number): Promise<GeocodeResult[]> {
+/** Ours (else TomTom's) for some words, as the bot's results, inside the service area; `areas`: towns and districts too. */
+async function ownLookup(text: string, limit: number, areas: boolean): Promise<GeocodeResult[]> {
   const { places } = await findOurPlaces(text, Math.min(8, limit + 3));
-  if (places[0] && !ownIsStop(places[0])) return [];
   const results: GeocodeResult[] = [];
   for (const p of places) {
-    if (!ownIsStop(p)) continue;
+    if (p.kind === 'area' && (!areas || p.name.trim().toLowerCase() === 'lagos')) continue;
     if (!isInServiceArea(p.lat, p.lng)) { rememberOutsideMatch(text, addressOf(p)); continue; }
     results.push(ownResult(p));
     if (results.length >= limit) break;
@@ -582,7 +579,7 @@ export async function textSearchPlaces(
   anyMatch = false,
 ): Promise<GeocodeResult[]> {
   const text = query.trim();
-  if (searchProvider() === 'own') return text ? ownLookup(text, limit) : [];
+  if (searchProvider() === 'own') return text ? ownLookup(text, limit, false) : [];
   if (placesDisabled || !text || !apiKey) return [];
 
   const cacheKey = `text|${anyMatch}|${text.toLowerCase()}|${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : ''}|${limit}`;
@@ -740,7 +737,7 @@ async function placeLocationFromGoogle(apiKey: string, placeId: string): Promise
  */
 export async function searchPlaces(apiKey: string, query: string, near?: GeoPoint, limit = 5): Promise<GeocodeResult[]> {
   const text = query.trim();
-  if (searchProvider() === 'own') return text ? ownLookup(text, limit) : [];
+  if (searchProvider() === 'own') return text ? ownLookup(text, limit, false) : [];
   if (placesDisabled || !text || !apiKey) return [];
 
   const cacheKey = `auto|${text.toLowerCase()}|${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : ''}|${limit}`;
@@ -1023,7 +1020,7 @@ async function geocodeManyOnce(
   extra: Record<string, string>,
   limit: number,
 ): Promise<GeocodeResult[]> {
-  if (searchProvider() === 'own') return ownLookup(address, limit);
+  if (searchProvider() === 'own') return ownLookup(address, limit, true);
   const params = new URLSearchParams({ address, key: apiKey, ...extra });
   const url = `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`;
 
@@ -1065,7 +1062,7 @@ async function geocodeOnce(
   address: string,
   extra: Record<string, string>,
 ): Promise<GeocodeResult | null> {
-  if (searchProvider() === 'own') return (await ownLookup(address, 1))[0] ?? null;
+  if (searchProvider() === 'own') return (await ownLookup(address, 1, true))[0] ?? null;
   const extras = Object.keys(extra).sort().map((k) => `${k}=${extra[k]}`).join('&');
   return cachedMaps(mapsKey('geocode', PLACES_CACHE_VERSION, address.trim().toLowerCase(), extras), SHARED_TTL_SECONDS,
     () => geocodeOnceFromGoogle(apiKey, address, extra),

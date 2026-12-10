@@ -127,6 +127,8 @@ function kindsOf(name: string, sub: string | null): Set<string> {
   for (const [re, k] of SUB_KIND) if (re.test(sub || '')) kinds.add(k);
   return kinds;
 }
+/** A bus stop, junction, market, hospital, school or hotel: how Lagos riders name a pickup. */
+export const isLandmark = (p: { name: string; sub: string | null }): boolean => [...kindsOf(p.name, p.sub)].some((k) => LANDMARK_KINDS.has(k) || k === 'lodging');
 const hitOf = (e: PlaceRow, score = 0): PlaceHit => ({ id: e.id, name: e.name, kind: e.kind, sub: e.sub, area: e.area, lat: e.lat, lng: e.lng, src: e.src, score });
 
 export function buildPlaceIndex(rows: PlaceRow[]): PlaceIndex {

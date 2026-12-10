@@ -9,7 +9,9 @@ import { createHash } from 'node:crypto';
  */
 export interface BackupPlace { id: string; name: string; kind: string; sub: null; area: string | null; lat: number; lng: number }
 
+/** How long a search waits for TomTom. A late answer still lands in the 10-minute memory, for the next keystroke. */
 const TIME_LIMIT_MS = 1_500;
+const LATE_LIMIT_MS = 6_000;
 const KEEP_MS = 10 * 60 * 1000;
 const KEPT = 500;
 const LAGOS = { north: 7.0, west: 2.6, south: 6.3, east: 4.5 };
@@ -41,10 +43,30 @@ interface TomTomResult {
   position?: { lat?: number; lon?: number };
 }
 
+const asking = new Map<string, Promise<BackupPlace[]>>();
+
+/** TomTom's places for some words, within 1.5 s; an answer that comes later is kept for the next time they are typed. */
 export async function tomtomSearch(query: string, apiKey: string, limit = 8): Promise<BackupPlace[]> {
-  const key = query.trim().toLowerCase();
+  const key = `${limit}|${query.trim().toLowerCase()}`;
   const hit = kept.get(key);
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.places;
+  let asked = asking.get(key);
+  if (!asked) {
+    asked = askTomTom(query, apiKey, limit, key).finally(() => asking.delete(key));
+    asking.set(key, asked);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      asked,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('TomTom search: no answer within 1.5 s')), TIME_LIMIT_MS); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function askTomTom(query: string, apiKey: string, limit: number, key: string): Promise<BackupPlace[]> {
 
   const url = new URL(`https://api.tomtom.com/search/2/search/${encodeURIComponent(query.trim())}.json`);
   url.searchParams.set('key', apiKey);
@@ -54,7 +76,7 @@ export async function tomtomSearch(query: string, apiKey: string, limit = 8): Pr
   url.searchParams.set('language', 'en-GB');
   url.searchParams.set('topLeft', `${LAGOS.north},${LAGOS.west}`);
   url.searchParams.set('btmRight', `${LAGOS.south},${LAGOS.east}`);
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIME_LIMIT_MS) });
+  const response = await fetch(url, { signal: AbortSignal.timeout(LATE_LIMIT_MS) });
   if (!response.ok) throw new Error(`TomTom search answered ${response.status}`);
   const body = (await response.json()) as { results?: TomTomResult[] };
 

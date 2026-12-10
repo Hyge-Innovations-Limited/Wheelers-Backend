@@ -35,6 +35,17 @@ const warn = (what: string, error: unknown) =>
 export const HOUSE_NUMBER = /^\s*(?:no\.?\s*)?\d+[a-z]?\b/i;
 
 /**
+ * Worth asking TomTom: four letters or more, and the last word finished or three letters long. "ik", "ikeja c" are
+ * still being typed; asking the backup for them is slow and tells nothing.
+ */
+export function worthAskingBackup(q: string): boolean {
+  if (q.length < 4) return false;
+  if (/\s$/.test(q)) return true;
+  const last = q.trim().split(/\s+/).pop() ?? '';
+  return last.length >= 3;
+}
+
+/**
  * Places for some words: ours, else TomTom's, else none. `from` says who answered. With a house number in front,
  * TomTom is asked first (it has the house; ours has the street), then ours.
  */
@@ -50,13 +61,17 @@ export async function searchPlaces(query: string, limit = 8): Promise<{ places: 
       warn('the backup did not answer a house number; trying ours', error);
     }
   }
+  // Ours knows streets, not houses: "31 Emily Akinola, Akoka" is searched as "Emily Akinola, Akoka".
+  const forOurs = HOUSE_NUMBER.test(q) ? q.replace(HOUSE_NUMBER, '').replace(/^[\s,.-]+/, '') : q;
   try {
-    const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(q)}&limit=${Math.min(8, Math.max(1, limit))}`);
-    if (places?.length) return { places: places.slice(0, limit), from: 'own' };
+    if (forOurs.length >= 2) {
+      const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(forOurs)}&limit=${Math.min(8, Math.max(1, limit))}`);
+      if (places?.length) return { places: places.slice(0, limit), from: 'own' };
+    }
   } catch (error) {
     warn('places-service did not answer; trying the backup', error);
   }
-  if (key && !HOUSE_NUMBER.test(q)) {
+  if (key && !HOUSE_NUMBER.test(q) && worthAskingBackup(query)) {
     try {
       const places = await tomtomSearch(q, key, Math.min(8, Math.max(1, limit)));
       if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
@@ -87,7 +102,7 @@ async function roadAt(lat: number, lng: number): Promise<string | null> {
 
 /**
  * A GPS spot as words a person reads, the way ride apps show it: "Herbert Macaulay Way, Yaba", "Ikeja City Mall,
- * Alausa". Ours first (the place there, else the road there; with its area), TomTom when ours has only one part.
+ * Alausa". Ours first (the road there, else a landmark there; with its area), TomTom when ours has only one part.
  * Null when neither can say two things about it.
  */
 export async function nameForSpot(lat: number, lng: number): Promise<string | null> {
@@ -96,8 +111,10 @@ export async function nameForSpot(lat: number, lng: number): Promise<string | nu
     askService<{ place?: FoundPlace | null; area?: FoundPlace | null }>(`/near?lat=${lat}&lng=${lng}`).catch((error) => { warn('places-service did not name the spot', error); return null; }),
     roadAt(lat, lng).catch(() => null),
   ]);
-  const first = near?.place?.name ?? road;
-  const area = near?.area?.name ?? near?.place?.area ?? null;
+  // The road first, as Google's answers were read before (the street, else the named place there).
+  const first = road ?? near?.place?.name ?? null;
+  // The place's own area first (it was filed under it), else the map's nearest area.
+  const area = near?.place?.area ?? near?.area?.name ?? null;
   const label = [first, area].filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
   if (label.length >= 2) return label.join(', ');
 
