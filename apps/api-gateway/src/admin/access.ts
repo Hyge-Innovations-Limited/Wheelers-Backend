@@ -14,7 +14,7 @@
  * page or tool asks; the dashboard menu only follows what /admin/me says.
  */
 
-export const ADMIN_SWITCHES = ['users', 'user-details', 'user-actions', 'trip-recordings', 'feed', 'stellar'] as const;
+export const ADMIN_SWITCHES = ['users', 'user-details', 'user-actions', 'trip-recordings', 'feed', 'stellar', 'usage-health', 'activity', 'alerts', 'studio', 'downloads'] as const;
 export type AdminSwitch = (typeof ADMIN_SWITCHES)[number];
 export type AdminAccess = Record<AdminSwitch, boolean>;
 
@@ -22,12 +22,16 @@ type Role = 'OWNER' | 'STAFF' | 'SUPPORT';
 
 const ROLE_DEFAULTS: Record<Exclude<Role, 'OWNER'>, AdminAccess> = {
   // Staff: the whole dashboard but the owners' pages (trip recordings among them).
-  STAFF: { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': false, feed: true, stellar: true },
+  // Usage and Health, Activity and Alerts: on, as before; the Studio and the Excel + Power BI
+  // downloads: off, owners only as before (Timi, 10 Dec 2026: Marketplace gets the Studio and the
+  // downloads, and not Usage, Health, Activity or Alerts; owners tick it per person).
+  STAFF: { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': false, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: false, downloads: false },
   // Support: the support desk (admin/support-desk.ts), which has trip recordings and no Users page.
-  SUPPORT: { users: false, 'user-details': false, 'user-actions': false, 'trip-recordings': true, feed: false, stellar: false },
+  // Activity is on the support desk; the rest is not.
+  SUPPORT: { users: false, 'user-details': false, 'user-actions': false, 'trip-recordings': true, feed: false, stellar: false, 'usage-health': false, activity: true, alerts: false, studio: false, downloads: false },
 };
 
-const ALL_ON: AdminAccess = { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': true, feed: true, stellar: true };
+const ALL_ON: AdminAccess = { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': true, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: true, downloads: true };
 
 export function isAdminSwitch(value: unknown): value is AdminSwitch {
   return typeof value === 'string' && (ADMIN_SWITCHES as readonly string[]).includes(value);
@@ -60,6 +64,10 @@ export function switchFor(method: string | undefined, path: string): AdminSwitch
   if (/^\/admin\/rides\/[^/]+\/recordings$/.test(path)) return 'trip-recordings';
   if (path === '/admin/feed' || path.startsWith('/admin/feed/')) return 'feed';
   if (path === '/admin/stellar' || path.startsWith('/admin/stellar/')) return 'stellar';
+  if (path === '/admin/health' || path.startsWith('/admin/health/') || path === '/admin/usage/services') return 'usage-health';
+  if (path === '/admin/analytics/app-activity') return 'activity';
+  if (path === '/admin/alerts' || path.startsWith('/admin/alerts/')) return 'alerts';
+  // The Studio and the downloads are checked in their route (admin-insights), which flags a blocked download.
   return null;
 }
 

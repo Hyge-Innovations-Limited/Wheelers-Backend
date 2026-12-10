@@ -9,7 +9,7 @@ import { buildStudioDataset, studioDatasetWorkbook } from '../analytics/studio-d
 import { gzipSync } from 'node:zlib';
 import { zipFiles } from '../analytics/zip';
 import type { WorkbookScope } from '../analytics/workbook';
-import { verifyAdminAuth } from './admin-auth.route';
+import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { clientIp, recordAdminActivity } from '../admin/activity';
 import { dashboardKey, kept60s } from '../admin/dashboard-cache';
 import { sendJson } from './utils';
@@ -164,8 +164,8 @@ export async function handleAdminInsightsRoute(req: IncomingMessage, res: Server
         sendJson(res, 200, { filters: f, checks: await adminAnalyticsClient.reconcile(f) });
         return true;
       case '/admin/insights/studio': {
-        // Rider and driver behaviour, row by row in its table: owners only, as the download.
-        if (auth.role !== 'OWNER') {
+        // Rider and driver behaviour, row by row in its table: owners, and admins an owner gave the Studio (Team).
+        if (!adminMay(auth, 'studio')) {
           sendJson(res, 403, { error: 'The Studio is not available.' });
           return true;
         }
@@ -173,8 +173,8 @@ export async function handleAdminInsightsRoute(req: IncomingMessage, res: Server
         return true;
       }
       case '/admin/insights/studio-dataset': {
-        // The Analytics Studio's rows (analytics/studio-dataset.ts): owners only, as the Studio. No names or phones.
-        if (auth.role !== 'OWNER') {
+        // The Analytics Studio's rows (analytics/studio-dataset.ts): as the Studio. No names or phones.
+        if (!adminMay(auth, 'studio')) {
           sendJson(res, 403, { error: 'The Studio is not available.' });
           return true;
         }
@@ -210,8 +210,9 @@ export async function handleAdminInsightsRoute(req: IncomingMessage, res: Server
         const contacts = url.searchParams.get('contacts') === '1';
         // The one-row-per-item sheets (lost requests, cancels, prices) and the extra Drivers / Riders columns: always, unless raw=0.
         const raw = url.searchParams.get('raw') !== '0';
-        // The workbook holds every rider's and driver's details: owners only.
-        if (auth.role !== 'OWNER') {
+        // The workbook holds every rider's and driver's details: owners, and admins an owner gave the downloads (Team).
+        // With phone numbers (contacts=1): owners only, always.
+        if (!adminMay(auth, 'downloads') || (contacts && auth.role !== 'OWNER')) {
           recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'export-blocked', page: path, flagged: true, ip: clientIp(req), detail: { scope, from: f.from, to: f.to } });
           sendJson(res, 403, { error: 'This download is not available.' });
           return true;

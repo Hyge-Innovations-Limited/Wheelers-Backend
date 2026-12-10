@@ -21,6 +21,7 @@ const metrics = require('../apps/api-gateway/dist/http/admin-metrics.route.js');
 const recordings = require('../apps/api-gateway/dist/http/trip-recording.route.js');
 const access = require('../apps/api-gateway/dist/admin/access.js');
 const grants = require('../apps/api-gateway/dist/admin/access-requests.js');
+const insights = require('../apps/api-gateway/dist/http/admin-insights.route.js');
 
 const SECRET = 'admin-access-test-secret-long-enough-for-jwt';
 const deps = { jwtSecret: SECRET, adminApiKey: 'test-key' };
@@ -68,6 +69,7 @@ test.before(async () => {
     if (url.pathname === '/admin/users') return metrics.handleAdminListUsersRoute(rq, rs, deps, url);
     if (await recordings.handleTripRecordingRoute(rq, rs, recDeps, url)) return;
     if (await team.handleAdminTeamRoute(rq, rs, deps, url)) return;
+    if (await insights.handleAdminInsightsRoute(rq, rs, deps, url)) return;
     rs.statusCode = 404; rs.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -352,4 +354,46 @@ test('a support login allowed trip recordings and a one-use action gets through 
   const seen = await auth.verifyAdminAuth(request, deps);
   assert.ok(seen && seen.role === 'SUPPORT');
   assert.equal(await auth.supportDeskRefuses(req(support, 'POST', '/admin/users/person-5/sign-out'), SECRET), true, 'spent');
+});
+
+test('Marketplace (10 Dec): no Usage, Health, Activity or Alerts; the Studio and the downloads, phone numbers still owners only', async () => {
+  const staff = await admin('STAFF');
+  const support = await admin('SUPPORT');
+  const owner = await admin('OWNER');
+  const market = await admin('STAFF', { ...MARKETPLACE, 'usage-health': false, activity: false, alerts: false, studio: true, downloads: true });
+  const pages = [['GET', '/admin/health'], ['GET', '/admin/health/sql'], ['GET', '/admin/usage/services'], ['GET', '/admin/analytics/app-activity'], ['GET', '/admin/alerts'], ['GET', '/admin/alerts/count'], ['POST', '/admin/alerts/abc/acknowledge']];
+  for (const [m, p] of pages) {
+    assert.equal(await refused(staff, m, p), false, `untouched staff keeps ${m} ${p}`);
+    assert.equal(await refused(owner, m, p), false, `owner ${m} ${p}`);
+    assert.equal(await refused(market, m, p), true, `marketplace ${m} ${p}`);
+  }
+  // Support as before: Activity on its desk, the rest refused.
+  assert.equal(await refused(support, 'GET', '/admin/analytics/app-activity'), false);
+  for (const p of ['/admin/health', '/admin/usage/services', '/admin/alerts/count']) assert.equal(await refused(support, 'GET', p), true, `support ${p}`);
+  // Effective switches: untouched staff unchanged, owners everything.
+  const d = access.effectiveAccess('STAFF', null);
+  assert.equal(d.studio, false); assert.equal(d.downloads, false); assert.equal(d['usage-health'], true); assert.equal(d.activity, true); assert.equal(d.alerts, true);
+  assert.ok(Object.values(access.effectiveAccess('OWNER', null)).every(Boolean));
+
+  const day = 'from=2020-01-01&to=2020-01-01';
+  // Untouched staff: still no Studio and no download, and the blocked download still flagged.
+  assert.equal((await call(staff, 'GET', `/admin/insights/studio-dataset?${day}`)).status, 403);
+  assert.equal((await call(staff, 'GET', `/admin/insights/studio?${day}`)).status, 403);
+  assert.equal((await call(staff, 'GET', `/admin/insights/export?scope=fees&${day}`)).status, 403);
+  // Written in the background: wait for it.
+  let flags = [];
+  for (let i = 0; i < 40 && flags.length === 0; i++) {
+    flags = await prisma.adminActivity.findMany({ where: { adminId: staff.id, kind: 'export-blocked' } });
+    if (flags.length === 0) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(flags.length, 1);
+  // Marketplace: the Studio and the downloads; with phone numbers refused.
+  assert.equal((await call(market, 'GET', `/admin/insights/studio-dataset?${day}`)).status, 200);
+  const file = await fetch(`${base}/admin/insights/export?scope=fees&${day}`, { headers: { authorization: `Bearer ${market.token}` } });
+  assert.equal(file.status, 200);
+  assert.match(String(file.headers.get('content-type')), /spreadsheetml/);
+  await file.arrayBuffer();
+  assert.equal((await call(market, 'GET', `/admin/insights/export?scope=fees&contacts=1&${day}`)).status, 403);
+  // An owner as before.
+  assert.equal((await call(owner, 'GET', `/admin/insights/studio-dataset?${day}`)).status, 200);
 });
