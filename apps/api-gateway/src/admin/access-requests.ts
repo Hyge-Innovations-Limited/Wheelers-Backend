@@ -62,5 +62,11 @@ export async function useGrant(grant: AccessGrant, adminId: string): Promise<boo
 /** The person an /admin/users/:id… or /admin/desk/people/:id… path is about. */
 export function userIdInPath(path: string): string | null {
   const match = /^\/admin\/(?:users|desk\/people)\/([^/]+)/.exec(path);
-  return match ? decodeURIComponent(match[1]!) : null;
+  if (!match) return null;
+  // A broken %-escape matches no person: refused, not a crash at the door.
+  try {
+    return decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
 }

@@ -290,6 +290,8 @@ test('Marketplace asks to freeze one person: that person, one action, once', asy
   const asked = await ask(market, 'user-actions', 'stolen phone, rider called us', 'person-1');
   await decide(owner, asked.body.id, true);
   assert.equal(await refused(market, 'POST', '/admin/users/person-2/withdrawals/freeze'), true, 'not another person');
+  assert.equal(await refused(market, 'PUT', '/admin/users/person-1/withdrawals/freeze'), true, 'not a PUT');
+  assert.equal(await refused(market, 'POST', '/admin/users/%E0/sign-out'), true, 'a broken id is refused, not a crash');
   assert.equal(await refused(market, 'POST', '/admin/users/person-1/withdrawals/freeze'), false, 'once');
   assert.equal(await refused(market, 'POST', '/admin/users/person-1/withdrawals/freeze'), true, 'not twice');
   assert.equal(await refused(market, 'POST', '/admin/users/person-1/sign-out'), true);

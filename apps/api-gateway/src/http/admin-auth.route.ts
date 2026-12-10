@@ -44,7 +44,8 @@ async function adminMayUsePath(
     // Switched off: an owner may have said yes to this admin's ask (admin/access-requests).
     const grant = grantCovers(await activeGrants(admin.id), area, userIdInPath(path));
     if (!grant) return false;
-    if (area === 'user-actions' && spend) return useGrant(grant, admin.id);
+    // Freeze, unfreeze and sign-out are POSTs: anything else is refused without spending the grant.
+    if (area === 'user-actions') return method === 'POST' && (!spend || await useGrant(grant, admin.id));
     return true;
   }
   if (admin.role === 'SUPPORT') return supportDeskAllows(method, path);
