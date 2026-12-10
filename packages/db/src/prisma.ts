@@ -33,9 +33,19 @@ function shouldLogPrismaQueries(): boolean {
  */
 export const CONNECTION_LIFETIME_SECONDS = 60 * 60;
 
-/** DATABASE_URL with the pool's settings added. Whatever the URL already sets itself is left as it is. */
+/**
+ * DATABASE_URL with the pool's settings added. Whatever the URL already sets itself is left as it is, except the pool's
+ * size for a process given its own (DB_POOL_SIZE, set in ecosystem.config.cjs: places-service reads its table once an
+ * hour and needs 2, not the 10 every other service gets).
+ */
 export function buildDatasourceUrl(base: string | undefined = process.env['DATABASE_URL']): string | undefined {
   if (!base) return undefined;
+  const ownPool = Number.parseInt(process.env['DB_POOL_SIZE'] ?? '', 10);
+  if (Number.isFinite(ownPool) && ownPool > 0) {
+    base = /[?&]connection_limit=\d+/.test(base)
+      ? base.replace(/([?&])connection_limit=\d+/, `$1connection_limit=${ownPool}`)
+      : `${base}${base.includes('?') ? '&' : '?'}connection_limit=${ownPool}`;
+  }
   const add: string[] = [];
   if (!base.includes('connection_limit')) add.push('connection_limit=20', 'pool_timeout=30');
   if (!base.includes('max_idle_connection_lifetime')) add.push(`max_idle_connection_lifetime=${CONNECTION_LIFETIME_SECONDS}`);

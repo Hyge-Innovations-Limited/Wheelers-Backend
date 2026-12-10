@@ -84,11 +84,17 @@ try {
 } catch { /* an unparseable REDIS_URL is reported below */ }
 
 let services = 8;
-// The watchdog opens no database connections.
-try { services = require('../ecosystem.config.cjs').apps.filter((a) => a.name !== 'watchdog').length; } catch { /* keep the default */ }
+// The watchdog opens no database connections. A service with its own DB_POOL_SIZE (places-service: 2) counts as that.
+let ownPools = [];
+try {
+  const apps = require('../ecosystem.config.cjs').apps.filter((a) => a.name !== 'watchdog');
+  services = apps.length;
+  ownPools = apps.map((a) => Number.parseInt(a.env?.DB_POOL_SIZE ?? '', 10)).filter((n) => Number.isFinite(n) && n > 0);
+} catch { /* keep the default */ }
 const poolSize = Number(/[?&]connection_limit=(\d+)/.exec(file.DATABASE_URL ?? '')?.[1] ?? NaN);
-if (Number.isFinite(poolSize) && services * poolSize > 97) {
-  warnings.push(`DATABASE_URL connection_limit=${poolSize} × ${services} services = ${services * poolSize} connections; Postgres accepts ~97 by default. Run scripts/db-capacity.mjs for the exact figure.`);
+const connections = Number.isFinite(poolSize) ? (services - ownPools.length) * poolSize + ownPools.reduce((a, b) => a + b, 0) : NaN;
+if (Number.isFinite(connections) && connections > 97) {
+  warnings.push(`DATABASE_URL connection_limit=${poolSize} × ${services - ownPools.length} services${ownPools.length ? ` + ${ownPools.join(' + ')} (own pools)` : ''} = ${connections} connections; Postgres accepts ~97 by default. Run scripts/db-capacity.mjs for the exact figure.`);
 }
 if (file.EXPO_ACCESS_TOKEN === 'dev') {
   warnings.push('EXPO_ACCESS_TOKEN=dev is a placeholder; it is ignored (a fake token makes Expo reject every push). Remove the line, or set a real token from expo.dev → Access tokens.');
@@ -126,7 +132,7 @@ console.log('\nEffective production settings (from .env — the only source):');
 for (const [label, value] of [
   ['public URL riders are sent to', publicUrl],
   ['gateway port', file.PORT || '3000 (default)'],
-  ['database', `${host(file.DATABASE_URL)} · pool ${Number.isFinite(poolSize) ? poolSize : 'default'} × ${services} services`],
+  ['database', `${host(file.DATABASE_URL)} · pool ${Number.isFinite(poolSize) ? poolSize : 'default'} × ${services - ownPools.length} services${ownPools.length ? ` + ${ownPools.join(' + ')} (own pools)` : ''}`],
   ['redis', host(file.REDIS_URL)],
   ['stellar', file.STELLAR_ENABLED === 'true' ? `TESTNET, own ledger, live XLM price${file.STELLAR_NGN_PER_XLM ? ` (fallback ₦${file.STELLAR_NGN_PER_XLM})` : ''}` : 'off'],
   ['trip code', file.TRIP_CODE_REQUIRED === 'true' ? 'required to start trips' : 'not required'],

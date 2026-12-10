@@ -133,7 +133,8 @@ module.exports = {
     // in memory, answers in about a millisecond. The app, the WhatsApp bot and the ride page ask it (unless SEARCH_PROVIDER=google). Measured on the laptop
     // with 57,847 places: 146 MB with these two Node settings, 317 MB without, and no slower (1.4 ms a keystroke).
     {
-      ...app("api-gateway", { memory: "300M" }),
+      // Reads its table once an hour: a pool of 2 database connections, not the 10 the others get (scripts/check-env.mjs counts it so).
+      ...app("api-gateway", { memory: "300M", extraEnv: { DB_POOL_SIZE: "2" } }),
       name: "places-service",
       script: "dist/places/server.js",
       node_args: "--max-old-space-size=256 --max-semi-space-size=2",
