@@ -14,6 +14,7 @@ import { demandFactorAt } from '../pricing/busyness';
 import { surgeFactorAt } from '../pricing/surge';
 import { rainAt } from '../pricing/weather';
 import { cachedMaps, mapsKey } from './shared-cache';
+import { compareWithOwnRouter } from './own-router';
 
 /**
  * The route planner, with Google's answer for a trip remembered for a few
@@ -96,6 +97,8 @@ export class CachedRoutePlanner extends GoogleMapsRoutePlanner {
     const key = mapsKey('route', traffic ? TRAFFIC_ROUTE_CACHE_VERSION : ROUTE_CACHE_VERSION, point(params.origin), (params.stops ?? []).map(point).join(';'), point(params.destination));
     const route = await cachedMaps<CachedRoute>(key, traffic ? TRAFFIC_ROUTE_TTL_SECONDS : ROUTE_TTL_SECONDS, async () => {
       const fresh = await super.planRoute(params);
+      // ROUTING_PROVIDER=shadow: our own router asked for the same trip and both kept; never holds this quote up.
+      void compareWithOwnRouter(params, fresh);
       return { distanceKm: fresh.distanceKm, durationSeconds: fresh.durationSeconds, geometry: fresh.geometry, trafficRatio: fresh.trafficRatio };
     }, { keep: isCachedRoute, valid: isCachedRoute });
 

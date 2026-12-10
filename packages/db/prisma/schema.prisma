@@ -2674,3 +2674,27 @@ model PlacePick {
   @@index([placeId])
   @@index([createdAt])
 }
+
+/// Our own router beside Google (ROUTING_PROVIDER=shadow): one trip Google answered, and what ours said for it.
+/// Read with `npm run routes:compare`. Prices never use ours while it is only a shadow.
+model RouteCompare {
+  id                 String   @id @default(uuid())
+  createdAt          DateTime @default(now())
+  /// Lagos hour of the week, 0 = Monday 00:00 to 167.
+  hourOfWeek         Int
+  originLat          Float
+  originLng          Float
+  destLat            Float
+  destLng            Float
+  stops              Int      @default(0)
+  googleKm           Float
+  googleSeconds      Int
+  googleTrafficRatio Float?
+  /// Null when ours did not answer (ownError says why).
+  ownKm              Float?
+  ownSeconds         Int?
+  ownMs              Int?
+  ownError           String?
+
+  @@index([createdAt])
+}
