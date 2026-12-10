@@ -57,29 +57,39 @@ const rest = () => { restUntil = Date.now() + REST_MS; };
 /** For tests: TomTom asked again at once. */
 export function wakeTomTom(): void { restUntil = 0; kept.clear(); }
 
-/** TomTom's places for some words, within 1.5 s; an answer that comes later is kept for the next time they are typed. */
-export async function tomtomSearch(query: string, apiKey: string, limit = 8): Promise<BackupPlace[]> {
-  const key = `${limit}|${query.trim().toLowerCase()}`;
+/**
+ * TomTom's places for some words, within `waitMs` (1.5 s unless the caller is in a hurry); an answer that comes later
+ * is kept for the next time they are typed. `near` (the rider's spot) makes TomTom favour places close by.
+ */
+export async function tomtomSearch(
+  query: string,
+  apiKey: string,
+  limit = 8,
+  options: { near?: { lat: number; lng: number }; waitMs?: number } = {},
+): Promise<BackupPlace[]> {
+  const near = options.near && Number.isFinite(options.near.lat) && Number.isFinite(options.near.lng) ? options.near : undefined;
+  const key = `${limit}|${near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : ''}|${query.trim().toLowerCase()}`;
   const hit = kept.get(key);
   if (hit && Date.now() - hit.at < KEEP_MS) return hit.places;
   if (tomtomResting()) throw new Error('TomTom search: resting after a refusal or a time-out');
   let asked = asking.get(key);
   if (!asked) {
-    asked = askTomTom(query, apiKey, limit, key).finally(() => asking.delete(key));
+    asked = askTomTom(query, apiKey, limit, key, near).finally(() => asking.delete(key));
     asking.set(key, asked);
   }
+  const waitMs = options.waitMs ?? TIME_LIMIT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       asked,
-      new Promise<never>((_, reject) => { timer = setTimeout(() => { rest(); reject(new Error('TomTom search: no answer within 1.5 s')); }, TIME_LIMIT_MS); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`TomTom search: no answer within ${waitMs} ms`)), waitMs); }),
     ]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function askTomTom(query: string, apiKey: string, limit: number, key: string): Promise<BackupPlace[]> {
+async function askTomTom(query: string, apiKey: string, limit: number, key: string, near?: { lat: number; lng: number }): Promise<BackupPlace[]> {
 
   const url = new URL(`https://api.tomtom.com/search/2/search/${encodeURIComponent(query.trim())}.json`);
   url.searchParams.set('key', apiKey);
@@ -89,7 +99,14 @@ async function askTomTom(query: string, apiKey: string, limit: number, key: stri
   url.searchParams.set('language', 'en-GB');
   url.searchParams.set('topLeft', `${LAGOS.north},${LAGOS.west}`);
   url.searchParams.set('btmRight', `${LAGOS.south},${LAGOS.east}`);
-  const response = await fetch(url, { signal: AbortSignal.timeout(LATE_LIMIT_MS) });
+  if (near) { url.searchParams.set('lat', near.lat.toFixed(5)); url.searchParams.set('lon', near.lng.toFixed(5)); }
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(LATE_LIMIT_MS) });
+  } catch (error) {
+    rest(); // no answer at all within 6 s, or no connection: leave it alone a minute
+    throw error;
+  }
   if (!response.ok) {
     if (response.status === 429 || response.status === 403) rest();
     throw new Error(`TomTom search answered ${response.status}`);

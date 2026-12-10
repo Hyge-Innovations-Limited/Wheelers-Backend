@@ -12,8 +12,9 @@ import { readJsonBody, sendJson } from './utils';
  * Our own place search for the app (Timi, 10 Dec 2026: Google refused us; ours main, TomTom the backup). The finding
  * is places/lookup.ts, shared with the WhatsApp bot and the ride page; this is the app's door to it. App sign-in only.
  *
- *   GET  /places/search?q=     { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }: ours, else
- *                              TomTom's (ids "b…", the pin inside), else none. Never Google.
+ *   GET  /places/search?q=&lat=&lng=  { provider: 'own', places: [{ id, name, area, address, kind, lat, lng }] }: ours,
+ *                              with TomTom's (ids "b…", the pin inside) beside it when ours may be missing the place,
+ *                              nearer first when lat/lng say where the rider is. Never Google.
  *   GET  /places/reverse?lat=&lng=  { provider: 'own', label }: the spot as words ("Herbert Macaulay Way, Yaba"), or null.
  *   Either answers { provider: 'google' } only with SEARCH_PROVIDER=google (the way back); then the app asks Google.
  *   POST /places/pick          { typed, placeId?, position?, lat?, lng? } → 202. What the rider typed and picked, so the
@@ -57,8 +58,12 @@ async function handleSearch(req: IncomingMessage, res: ServerResponse, deps: Pla
   }
   const q = (url.searchParams.get('q') ?? '').trim().slice(0, MAX_QUERY);
   if (q.length < 2) { sendJson(res, 200, { provider: 'own', places: [] }); return; }
-  // Ours, else TomTom's, else none: never Google (places/lookup.ts).
-  const { places } = await searchPlaces(q, 8);
+  // Ours, with TomTom beside it when ours may be missing it; nearer first when the app says where the rider is
+  // (lat, lng: rounded by the app). Never Google (places/lookup.ts).
+  const lat = Number(url.searchParams.get('lat'));
+  const lng = Number(url.searchParams.get('lng'));
+  const near = url.searchParams.has('lat') && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : undefined;
+  const { places } = await searchPlaces(q, 8, near);
   sendJson(res, 200, { provider: 'own', places: places.map(shown) });
 }
 

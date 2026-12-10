@@ -45,40 +45,98 @@ export function worthAskingBackup(q: string): boolean {
   return last.length >= 3;
 }
 
+/** How long a search waits for TomTom when it is asked beside ours (from the server it answers in about 0.1 to 0.3 s). */
+const BESIDE_OURS_WAIT_MS = 800;
+
+const kmBetween = (a: { lat: number; lng: number }, b: { lat: number; lng: number }): number => {
+  const r = Math.PI / 180, dLa = (b.lat - a.lat) * r, dLo = (b.lng - a.lng) * r;
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLo / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+};
+/** Words that name a kind of place, not which one: sharing them ("Church Street" for "Aiyetoro Street") is no match. */
+const GENERIC_WORDS = new Set(['street', 'road', 'avenue', 'close', 'crescent', 'lane', 'drive', 'estate', 'junction', 'market', 'plaza', 'stop', 'station', 'lagos', 'nigeria']);
+const plainName = (name: string) => name.toLowerCase().replace(/^\d+[a-z]?\s+/, '').replace(/^ay/, 'aiy').replace(/[^a-z0-9]+/g, ' ').trim();
+
 /**
- * Places for some words: ours first, always; TomTom only when ours has nothing; else none. `from` says who answered.
- * (Timi, 10 Dec 2026: "15 Aiyetoro street" in the app said "check your connection". Asking TomTom first for a house
- * number made every keystroke wait up to 1.5 s on it, past the app's 2.5 s; ours had the street each time.)
- * A house number is left out for ours (it knows streets, not houses). A last word still too short to match ("15
- * Aiyetoro s") is left out too when the whole finds nothing, so the list does not blink empty mid-word.
+ * Places for some words (Timi, 10 Dec 2026, beside inDrive: "15 Aiyetoro st" gave him the nearest Aiyetoro Street
+ * first, with the house number; ours gave Fadeyi's, without it, and had no Akoka one at all):
+ *   ours first (the house number left out for ours: it knows streets, not houses; a last word still being typed left
+ *   out when the whole finds nothing, so the list does not blink empty);
+ *   TomTom beside it, waited for 0.8 s at most, when ours has nothing or the search has a house number; its answers
+ *   that carry the words searched join ours (TomTom knows many streets ours does not name);
+ *   in the order of how well the words match, then the area the words name, then nearness to the rider;
+ *   a street keeps the house number typed ("15 Aiyetoro Street"), so the driver reads it.
  */
-export async function searchPlaces(query: string, limit = 8): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'none' }> {
+export async function searchPlaces(
+  query: string,
+  limit = 8,
+  near?: { lat: number; lng: number },
+): Promise<{ places: FoundPlace[]; from: 'own' | 'tomtom' | 'both' | 'none' }> {
   const q = query.replace(/\s+/g, ' ').trim().slice(0, 100);
   if (q.length < 2) return { places: [], from: 'none' };
   const n = Math.min(8, Math.max(1, limit));
-  // "31 Emily Akinola, Akoka" is searched as "Emily Akinola, Akoka".
-  const forOurs = HOUSE_NUMBER.test(q) ? q.replace(HOUSE_NUMBER, '').replace(/^[\s,.-]+/, '') : q;
+  const house = HOUSE_NUMBER.exec(q)?.[0].trim().replace(/^no\.?\s*/i, '') ?? null;
+  const forOurs = house ? q.replace(HOUSE_NUMBER, '').replace(/^[\s,.-]+/, '') : q;
   const words = forOurs.split(' ');
   const typing = words.length > 1 && words[words.length - 1].length < 3 ? words.slice(0, -1).join(' ') : null;
+  const rider = near && Number.isFinite(near.lat) && Number.isFinite(near.lng) ? near : undefined;
+
+  let ours: Array<FoundPlace & { score?: number }> = [];
   try {
-    for (const words of [forOurs, typing]) {
-      if (!words || words.length < 2) continue;
-      const { places } = await askService<{ places?: FoundPlace[] }>(`/search?q=${encodeURIComponent(words)}&limit=${n}`);
-      if (places?.length) return { places: places.slice(0, limit), from: 'own' };
+    for (const w of [forOurs, typing]) {
+      if (!w || w.length < 2) continue;
+      const { places } = await askService<{ places?: Array<FoundPlace & { score?: number }> }>(`/search?q=${encodeURIComponent(w)}&limit=8`);
+      if (places?.length) { ours = places; break; }
     }
   } catch (error) {
     warn('places-service did not answer; trying the backup', error);
   }
+
   const key = tomtomKey();
-  if (key && worthAskingBackup(query)) {
+  // TomTom beside ours: when ours has nothing, or for a house number (TomTom knows streets ours does not name, like
+  // Ayetoro Street in Akoka). Never for a named place ours found, wherever the rider is.
+  const askBackup = key && worthAskingBackup(query) && (ours.length === 0 || house !== null);
+  let backup: FoundPlace[] = [];
+  if (askBackup) {
     try {
-      const places = await tomtomSearch(q, key, n);
-      if (places.length) return { places: places.slice(0, limit), from: 'tomtom' };
+      const found = await tomtomSearch(q, key, n, { near: rider, waitMs: ours.length ? BESIDE_OURS_WAIT_MS : undefined });
+      // Only TomTom's answers that carry the words searched ("Allen Avenue" is not an answer to "Ikeja City Mall").
+      const wanted = forOurs.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)).map((w) => plainName(w));
+      // A crossing ("Ayetoro Street & Wulemotu Ajoke Street") is not a destination.
+      const destinations = found.filter((p) => !p.name.includes(' & '));
+      backup = wanted.length ? destinations.filter((p) => wanted.some((w) => ` ${plainName(p.name)} `.includes(w))) : destinations;
     } catch (error) {
-      warn('the backup did not answer either', error);
+      if (!ours.length) warn('the backup did not answer either', error);
     }
   }
-  return { places: [], from: 'none' };
+  if (!ours.length && !backup.length) return { places: [], from: 'none' };
+
+  // One list: how well the words match (ours' score; TomTom's in its own order, level with ours' best), the area the
+  // words name, then nearness to the rider (a match 20 km away gives way to an equal one nearby).
+  const said = ` ${q.toLowerCase()} `;
+  const top = ours[0]?.score ?? 2;
+  const scored = [
+    ...ours.map((p, i) => ({ p, s: p.score ?? top - 0.05 * i, backup: false })),
+    ...backup.map((p, i) => ({ p, s: top - 0.08 * i, backup: true })),
+  ].map(({ p, s, backup: fromBackup }) => {
+    let total = s;
+    // The area the words name: ours already weighs it (places/engine.ts); TomTom's answers get it here.
+    if (fromBackup && p.area && said.includes(` ${p.area.toLowerCase()} `)) total += 0.3;
+    // Nearness settles equal matches; it never outweighs a better one (0.1 for 10 km, at most 0.3).
+    if (rider) total -= Math.min(0.3, 0.01 * kmBetween(rider, p));
+    return { p, total };
+  }).sort((a, b) => b.total - a.total);
+
+  const out: FoundPlace[] = [];
+  for (const { p } of scored) {
+    // The same place twice (ours and TomTom's; one long street found twice) is one answer.
+    if (out.some((o) => plainName(o.name) === plainName(p.name) && kmBetween(o, p) < (p.kind === 'street' || o.kind === 'street' ? 1.2 : 0.3))) continue;
+    const named = house && p.kind === 'street' && !/^\d/.test(p.name) ? `${house} ${p.name}` : p.name;
+    out.push({ id: p.id, name: named, kind: p.kind, sub: p.sub, area: p.area, lat: p.lat, lng: p.lng });
+    if (out.length >= limit) break;
+  }
+  const from = ours.length && backup.length ? 'both' : ours.length ? 'own' : 'tomtom';
+  return { places: out, from };
 }
 
 /** A picked place by its id: ours ("p…") from places-service, TomTom's ("b…") from the pin in its id. */

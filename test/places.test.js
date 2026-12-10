@@ -314,26 +314,69 @@ test('reverse: a spot as words, ours first (the road there, else a landmark; wit
   }
 });
 
-test('a house number: ours answers first, without the number, and TomTom is not asked (Timi, 10 Dec 2026: "15 Aiyetoro street" said "check your connection")', async () => {
-  const asked = [];
+test('a house number: ours (without the number) and TomTom beside it, merged; the number kept on streets; TomTom slow never holds it up', async () => {
   const service = await listen((req, res) => {
-    asked.push(decodeURIComponent(req.url));
     res.writeHead(200, { 'content-type': 'application/json' });
     const q = new URL(req.url, 'http://x').searchParams.get('q');
-    res.end(JSON.stringify({ places: q === 'Aiyetoro street' ? [{ id: 'p1', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Fadeyi', lat: 6.53, lng: 3.37 }] : [] }));
+    res.end(JSON.stringify({ places: q === 'Aiyetoro Street Akoka' ? [
+      { id: 'p1', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Fadeyi', lat: 6.5282, lng: 3.3648, score: 1.9 },
+    ] : [] }));
   });
   process.env.PLACES_SERVICE_URL = service.url;
   process.env.TOMTOM_API_KEY = 'tt-test-key';
-  standInTomTom();
-  const before = tomtom.calls;
+  let delayMs = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (!url.startsWith('https://api.tomtom.com/')) return realFetch(input, init);
+    assert.match(url, /lat=6\.49610&lon=3\.36100/, 'TomTom told where the rider is');
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
+    return Response.json({ results: [
+      { id: 'T1', type: 'Street', address: { streetName: 'Ayetoro Street', municipalitySubdivision: 'Akoka', municipality: 'Lagos' }, position: { lat: 6.52634, lon: 3.38698 } },
+      { id: 'T2', type: 'Cross Street', address: { streetName: 'Ayetoro Street & Wulemotu Ajoke Street', municipalitySubdivision: 'Akoka' }, position: { lat: 6.5278, lon: 3.38745 } },
+      { id: 'T3', type: 'Street', address: { streetName: 'Church Street', municipalitySubdivision: 'Akoka' }, position: { lat: 6.5294, lon: 3.3905 } },
+    ] });
+  };
+  const surulere = { lat: 6.4961, lng: 3.361 };
   try {
+    const found = await searchPlaces('15 Aiyetoro Street Akoka', 8, surulere);
+    assert.equal(found.from, 'both');
+    assert.deepEqual(found.places.map((p) => [p.name, p.area]), [['15 Ayetoro Street', 'Akoka'], ['15 Aiyetoro Street', 'Fadeyi']],
+      'the one in the area named first, the number kept; a crossing and a street without the words left out');
+    wakeTomTom();
+    delayMs = 2000;
     const started = Date.now();
-    const found = await searchPlaces('15 Aiyetoro street');
-    assert.equal(found.from, 'own');
-    assert.equal(found.places[0].name, 'Aiyetoro Street');
-    assert.ok(Date.now() - started < 300, 'no wait on TomTom');
-    assert.equal(tomtom.calls, before, 'TomTom not asked');
-    assert.match(asked[0], /q=Aiyetoro street&/);
+    const slow = await searchPlaces('15 Aiyetoro Street Akoka', 8, { lat: 6.4961, lng: 3.361 });
+    assert.ok(Date.now() - started < 1200, 'TomTom waited for 0.8 s at most beside ours');
+    assert.deepEqual(slow.places.map((p) => p.name), ['15 Aiyetoro Street']);
+  } finally { service.server.close(); globalThis.fetch = realFetch; delete process.env.TOMTOM_API_KEY; }
+});
+
+test('nearness settles equal matches, never a better one; a named place ours found does not send for TomTom', async () => {
+  const service = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const q = new URL(req.url, 'http://x').searchParams.get('q');
+    res.end(JSON.stringify({ places: q === 'Aiyetoro Street' ? [
+      { id: 'p1', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Dopemu', lat: 6.6039, lng: 3.3202, score: 1.9 },
+      { id: 'p2', name: 'Aiyetoro Street', kind: 'street', sub: 'street', area: 'Ijesha Tedo', lat: 6.4917, lng: 3.3442, score: 1.9 },
+    ] : q === 'Ikeja City Mall' ? [
+      { id: 'p3', name: 'Ikeja City Mall', kind: 'place', sub: 'mall', area: 'Agidingbi', lat: 6.6154, lng: 3.3573, score: 2.07 },
+      { id: 'p4', name: 'Ikeja Shopping Centre', kind: 'place', sub: 'mall', area: 'Isolo', lat: 6.5452, lng: 3.3268, score: 1.6 },
+    ] : [] }));
+  });
+  process.env.PLACES_SERVICE_URL = service.url;
+  process.env.TOMTOM_API_KEY = 'tt-test-key';
+  let tomtomCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : input);
+    if (url.startsWith('https://api.tomtom.com/')) { tomtomCalls += 1; return Response.json({ results: [] }); }
+    return realFetch(input, init);
+  };
+  const surulere = { lat: 6.4961, lng: 3.361 };
+  try {
+    assert.deepEqual((await searchPlaces('Aiyetoro Street', 8, surulere)).places.map((p) => p.area), ['Ijesha Tedo', 'Dopemu'], 'the nearer of two equal matches first');
+    assert.deepEqual((await searchPlaces('Aiyetoro Street', 8)).places.map((p) => p.area), ['Dopemu', 'Ijesha Tedo'], 'no position (an older app): ours in its own order');
+    assert.equal((await searchPlaces('Ikeja City Mall', 8, surulere)).places[0].name, 'Ikeja City Mall', 'the better match, though 13 km away, beats a nearer weaker one');
+    assert.equal(tomtomCalls, 0, 'ours found them: TomTom not asked');
   } finally { service.server.close(); globalThis.fetch = realFetch; delete process.env.TOMTOM_API_KEY; }
 });
 
@@ -346,7 +389,7 @@ test('a last word still being typed ("15 Aiyetoro s"): the words before it answe
   process.env.PLACES_SERVICE_URL = service.url;
   delete process.env.TOMTOM_API_KEY;
   try {
-    assert.equal((await searchPlaces('15 Aiyetoro s')).places[0].name, 'Aiyetoro Street');
+    assert.equal((await searchPlaces('15 Aiyetoro s')).places[0].name, '15 Aiyetoro Street', 'the house number kept on the street');
     assert.equal((await searchPlaces('Aiyetoro str')).from, 'none', 'a last word of three letters is a word: nothing is dropped');
   } finally { service.server.close(); }
 });
