@@ -36,6 +36,8 @@ const PATHS = new Set(['/admin/login/code', '/admin/me/authenticator/start', '/a
 function passwordProblem(next: string | undefined, username: string): string | null {
   if (!next || next.length < ADMIN_PASSWORD_MIN) return `Use at least ${ADMIN_PASSWORD_MIN} characters.`;
   if (next.length > 200) return 'That password is too long.';
+  // The sign-in page trims what is typed: a space at either end would never match.
+  if (next !== next.trim()) return 'No space at the start or end.';
   if (next.toLowerCase().includes(username.toLowerCase())) return 'Do not put your username in it.';
   return null;
 }
