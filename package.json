@@ -66,6 +66,7 @@
     "test:rider-memory": "npm -w @wheleers/api-gateway run build && node --test test/rider-memory.test.js",
     "test:wallet-intent": "npm -w @wheleers/api-gateway run build && node --test test/wallet-intent.test.js",
     "places:check": "node scripts/check-places.mjs",
+    "places:load": "node scripts/run-with-env.cjs node scripts/places-load.mjs",
     "test:llm": "npm -w @wheleers/api-gateway run build && node --test test/llm-provider.test.js",
     "cash:reset": "node scripts/run-with-env.cjs node scripts/cash-reset.mjs",
     "escrow": "node scripts/run-with-env.cjs node scripts/stellar-escrow.mjs",

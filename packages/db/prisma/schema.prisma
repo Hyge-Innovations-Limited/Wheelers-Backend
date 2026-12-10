@@ -2629,3 +2629,48 @@ model EscrowWithdrawal {
   @@index([status])
   @@index([userId, createdAt])
 }
+
+/// A place a rider can search for (Timi, 10 Dec 2026: our own search, not Google's). Loaded from free map data by
+/// `npm run places:load` (src osm | overture | grid3 | mined), later also learned from riders' picks (src pick).
+/// places-service reads every active row into memory and answers the search box from it.
+model Place {
+  /// "p" + 16 hex, stable across loads of the same data; says nothing about where the place came from.
+  id        String   @id
+  name      String
+  /// area | street | place
+  kind      String
+  /// The map's own type: suburb, bus_stop, hospital…
+  sub       String?
+  area      String?
+  addr      String?
+  lat       Float
+  lng       Float
+  src       String
+  /// Overture's confidence, 0 to 1.
+  conf      Float?
+  /// A street's weight: how many pieces of road carry the name.
+  w         Int?
+  /// How many riders picked it.
+  picks     Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([src])
+}
+
+/// One pick in the search box: what was typed, what was picked, where in the list. Teaches the search later.
+model PlacePick {
+  id        String   @id @default(uuid())
+  userId    String?
+  typed     String
+  placeId   String?
+  /// 0 for the first answer.
+  position  Int?
+  lat       Float?
+  lng       Float?
+  createdAt DateTime @default(now())
+
+  @@index([placeId])
+  @@index([createdAt])
+}

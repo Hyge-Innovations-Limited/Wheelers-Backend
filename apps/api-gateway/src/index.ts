@@ -88,6 +88,7 @@ import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
 import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
+import { handlePlacesRoute } from "./http/places.route";
 import { createBlogImageStore } from "./blog/blog-images";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
@@ -1765,6 +1766,11 @@ async function bootstrap(): Promise<void> {
 
     // Events: the list, the team's yes or no to a new find, and a rider's tap on an event.
     if (await handleEventsRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
+      return;
+    }
+
+    // Our own place search for the app's search box (behind SEARCH_PROVIDER; off, the app keeps Google).
+    if (await handlePlacesRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
       return;
     }
 
