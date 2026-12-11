@@ -625,7 +625,7 @@
 
   /* ── sheets ───────────────────────────────────────────────────────────── */
 
-  var SHEETS = ['sheet-nin', 'sheet-offer', 'sheet-pay', 'sheet-confirm', 'sheet-cancel', 'sheet-time', 'sheet-scheduled', 'sheet-sos', 'sheet-auto', 'sheet-route-price', 'sheet-tips', 'sheet-alltips', 'sheet-checks', 'sheet-wait', 'sheet-group', 'sheet-gcounter'];
+  var SHEETS = ['sheet-nin', 'sheet-offer', 'sheet-pay', 'sheet-confirm', 'sheet-cancel', 'sheet-time', 'sheet-scheduled', 'sheet-sos', 'sheet-auto', 'sheet-route-price', 'sheet-tips', 'sheet-alltips', 'sheet-checks', 'sheet-group', 'sheet-gcounter'];
   var sheetBackPending = false;   // closeSheets() went back one entry; that popstate is ours
   function openSheetId() {
     // (A page cached from before a sheet has no such element: skipped.)
@@ -4470,30 +4470,31 @@
     });
   }
 
-  /* waiting time: 5 free minutes after the driver arrives. Then (Timi, 16 Nov 2026) the rider keeps the driver
-   * waiting at a price a minute the driver accepts or counters, or cancels; nothing is charged until they agree,
-   * then each full minute from that moment (the server's rule, rides/waiting.ts and waiting-deal.ts). The meter
-   * runs here between answers, on the server's clock. An older server has no `deal`: its fixed price shows. */
-  var waitTimer = null, waitInfo = null, waitSkewMs = 0, waitShownFee = null, waitRideId = null;
+  /* waiting time: 5 free minutes after the driver arrives, then the time waited (Timi, 11 Dec 2026: waiting is
+   * free, nothing is asked or charged; the server's WAITING_PRICE switch is off). The card shows whenever the
+   * driver has arrived. It reads the server's clock. An older server with an agreed rate or a deal still sends
+   * those fields: the page ignores them and shows time only, never a fee. */
+  var waitTimer = null, waitInfo = null, waitSkewMs = 0, waitRideId = null;
 
   function drawWaiting(s) {
     var t = (s && s.trip) || {};
     var w = t.waiting;
-    var on = Boolean(w && w.arrivedAt && (w.ngnPerMinute > 0 || w.deal));
-    // After the start: what it came to, once (paid from the wallet, or theirs to pay the driver).
-    var fee = on && t.status === 'IN_PROGRESS' && w.feeNgn > 0;
+    var on = Boolean(w && w.arrivedAt);
+    // After the start: what it came to, once. Only a fee recorded before the switch (old rides) shows a line.
+    var fee = Boolean(w && w.arrivedAt && t.status === 'IN_PROGRESS' && w.feeNgn > 0);
     var done = W.$('d-wait-done');
     W.show(done, fee);
-    if (fee) {
+    if (fee && done) {
       done.textContent = 'Waiting time: ' + w.minutes + ' min · ' + W.naira(w.feeNgn) +
         (w.paid ? ', paid from your wallet.' : s.paidInCash ? '. Pay it to your driver in cash with the fare.' : ". Your wallet couldn't cover it, so pay your driver.");
     }
-    var waiting = on && t.status === 'ARRIVED';
+    var waiting = on && t.status === 'ARRIVED' && Boolean(W.$('d-wait'));
     W.show(W.$('d-wait'), waiting);
     waitInfo = waiting ? w : null;
     waitRideId = waiting ? (s.rideId || null) : null;
     if (!waiting) {
       if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
+      // WAITING_PRICE off (Timi, 11 Dec 2026): a sheet-wait left in a cached old page is put away.
       if (W.$('sheet-wait') && !W.$('sheet-wait').hidden) closeSheets();
       return;
     }
@@ -4501,79 +4502,49 @@
     if (isFinite(serverNow)) waitSkewMs = serverNow - Date.now();
     tickWaiting();
     if (!waitTimer) waitTimer = setInterval(tickWaiting, 1000);
-    // The sheet open while the driver answered: it shows the answer (or goes once agreed).
-    if (W.$('sheet-wait') && !W.$('sheet-wait').hidden) {
-      if (!w.deal || w.deal.rateNgn || w.stoppedAt) closeSheets();
-      else fillWaitSheet(false);
-    }
+    // A cached old page may still have the price sheet: it never stays open.
+    if (W.$('sheet-wait') && !W.$('sheet-wait').hidden) closeSheets();
   }
 
-  /** Not agreed yet, the free minutes over, the meter not stopped: the rider has something to answer. */
-  function waitOpen(w, waited) {
-    var d = w && w.deal;
-    return Boolean(d && !d.rateNgn && !w.stoppedAt && waited >= d.baseFreeSeconds);
-  }
+  function waitSet(id, text) { var node = W.$(id); if (node) node.textContent = text; }
+  function waitClock(seconds) { return Math.floor(seconds / 60) + ':' + ('0' + (seconds % 60)).slice(-2); }
 
   function tickWaiting() {
     var w = waitInfo;
     if (!w || shownView !== 'confirmed') { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } return; }
-    var d = w.deal || null;
     var end = w.stoppedAt ? Date.parse(w.stoppedAt) : Date.now() + waitSkewMs;
     var waited = Math.max(0, Math.floor((end - Date.parse(w.arrivedAt)) / 1000));
-    var baseFree = Math.max(0, d ? d.baseFreeSeconds || 0 : w.freeSeconds || 0);
+    // The free minutes are the base ones: an old server's agreed rate moves freeSeconds, never this.
+    var baseFree = Math.max(0, w.deal && w.deal.baseFreeSeconds ? w.deal.baseFreeSeconds : w.freeSeconds || 0);
     var figure = W.$('d-wait-figure');
-    var act = W.$('d-wait-act');
+    var card = W.$('d-wait');
+    W.show(W.$('d-wait-act'), false);
+    W.show(W.$('d-wait-dot'), false);
+    // WAITING_PRICE off (Timi, 11 Dec 2026): no note under the countdown or the time.
+    waitSet('d-wait-note', '');
+    W.show(W.$('d-wait-note'), false);
     if (waited < baseFree) {
       var left = baseFree - waited;
-      var clock = Math.floor(left / 60) + ':' + ('0' + (left % 60)).slice(-2);
-      W.$('d-wait-label').textContent = 'Free waiting';
-      figure.textContent = clock;
-      figure.className = 'wait-figure';
-      W.show(W.$('d-wait-dot'), false);
+      var clock = waitClock(left);
+      waitSet('d-wait-label', 'Free waiting');
+      if (figure) { figure.textContent = clock; figure.className = 'wait-figure'; }
       W.show(W.$('d-wait-bar'), true);
-      W.show(act, false);
-      W.$('d-wait-fill').style.width = (baseFree ? Math.round((left / baseFree) * 1000) / 10 : 0) + '%';
-      W.$('d-wait-note').textContent = d ? 'Then agree a price, or cancel' : 'Then ' + W.naira(w.ngnPerMinute) + '/min';
-      W.$('d-wait').setAttribute('aria-label', 'Free waiting, ' + clock + ' left');
-      waitShownFee = null;
+      var fill = W.$('d-wait-fill');
+      if (fill) fill.style.width = (baseFree ? Math.round((left / baseFree) * 1000) / 10 : 0) + '%';
+      if (card) card.setAttribute('aria-label', 'Free waiting, ' + clock + ' left');
       return;
     }
-    if (waitOpen(w, waited)) {
-      var offer = d.offer;
-      W.$('d-wait-label').textContent = 'Waiting price';
-      figure.textContent = offer ? W.naira(offer.ngn) + '/min' : '';
-      figure.className = 'wait-figure';
-      W.show(W.$('d-wait-dot'), false);
-      W.show(W.$('d-wait-bar'), false);
-      var note = !offer ? 'Free waiting is over.' : offer.by === 'rider' ? 'Waiting for your driver.' : 'Your driver asks ' + W.naira(offer.ngn) + '/min.';
-      W.$('d-wait-note').textContent = note;
-      if (act) {
-        act.textContent = !offer ? 'Keep driver waiting' : offer.by === 'rider' ? 'Change price' : 'Answer';
-        W.show(act, true);
-      }
-      W.$('d-wait').setAttribute('aria-label', 'Waiting price. ' + note);
-      waitShownFee = null;
-      maybeWaitSheet(w);
-      return;
-    }
-    W.show(act, false);
-    var free = Math.max(0, w.freeSeconds || 0);
-    var minutesPaid = Math.max(0, Math.floor((waited - free) / 60));
-    var feeNow = minutesPaid * w.ngnPerMinute;
-    W.$('d-wait-label').textContent = 'Waiting time';
-    figure.textContent = W.naira(feeNow);
-    // The figure drops in each time it goes up; the dot stops once the meter has stopped.
-    figure.className = 'wait-figure on' + (waitShownFee !== null && feeNow !== waitShownFee ? ' tick' : '');
-    waitShownFee = feeNow;
-    W.show(W.$('d-wait-dot'), !w.stoppedAt && w.ngnPerMinute > 0);
+    var spent = waitClock(waited);
+    waitSet('d-wait-label', 'Waiting time');
+    if (figure) { figure.textContent = spent; figure.className = 'wait-figure on'; }
     W.show(W.$('d-wait-bar'), false);
-    W.$('d-wait-note').textContent = d
-      ? minutesPaid + ' min · ' + W.naira(w.ngnPerMinute) + '/min'
-      : minutesPaid + ' min · ' + W.naira(w.ngnPerMinute) + '/min after ' + Math.round(free / 60) + ' free';
-    W.$('d-wait').setAttribute('aria-label', 'Waiting time ' + minutesPaid + ' minutes, ' + W.naira(feeNow));
+    if (card) card.setAttribute('aria-label', 'Waiting time ' + spent);
   }
 
-  /** The sheet opens by itself once when the free minutes end, and once for each price the driver asks. */
+  /* WAITING_PRICE off (Timi, 11 Dec 2026): the waiting price is commented out (the sheet-wait sheet in
+   * ride.html, the Keep driver waiting button, the offer and accept calls to /ride-page/waiting, the money
+   * meter and its fee note). Switch the server back on and uncomment these to bring it back.
+  /** The sheet opens by itself once when the free minutes end, and once for each price the driver asks. * /
   function maybeWaitSheet(w) {
     if (!W.$('sheet-wait') || !waitRideId || busy || paying || openSheetId()) return;
     var offer = w.deal.offer;
@@ -4658,6 +4629,7 @@
   });
   // The cancel sheet takes this one's place (one history entry), with its reasons; cancelling is free.
   if (W.$('wait-cancel')) W.$('wait-cancel').addEventListener('click', function () { openCancel('ride'); });
+   */
 
   /* the trip's lower part, as the app's: how much is done, Add or change stop, then Cancel ride · Support · Emergency */
 

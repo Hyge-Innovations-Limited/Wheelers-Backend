@@ -416,12 +416,14 @@
     </div>
     <button class="tip-all" type="button" id="d-tip-all" hidden>See all safety tips</button>
 
-    <!-- Waiting time: 5 free minutes after the driver arrives, then a fee a minute until the trip starts -->
+    <!-- Waiting time: 5 free minutes after the driver arrives, then the time waited (free) -->
     <div class="wait-card" id="d-wait" role="timer" hidden>
       <div class="wait-top"><span class="wait-label"><i class="live-dot" id="d-wait-dot" aria-hidden="true" hidden></i><span id="d-wait-label">Free waiting</span></span><strong class="wait-figure" id="d-wait-figure"></strong></div>
       <div class="wait-bar" id="d-wait-bar"><span class="wait-fill" id="d-wait-fill"></span></div>
       <p class="wait-note" id="d-wait-note"></p>
+      <!-- WAITING_PRICE off (Timi, 11 Dec 2026): Keep driver waiting button
       <button class="btn small dark" type="button" id="d-wait-act" hidden></button>
+      -->
     </div>
     <p class="notice" id="d-wait-done" hidden></p>
 
@@ -619,6 +621,7 @@
 </div>
 
 <!-- The waiting price: keep the driver waiting at a price a minute, or cancel (rides/waiting-deal.ts) -->
+<!-- WAITING_PRICE off (Timi, 11 Dec 2026)
 <div class="sheet" id="sheet-wait" hidden role="dialog" aria-modal="true" aria-labelledby="wait-title">
   <h2 id="wait-title"></h2>
   <p class="sub" id="wait-sub"></p>
@@ -629,6 +632,7 @@
   <button class="btn dark" type="button" id="wait-send" disabled>Pick a price</button>
   <button class="btn quiet danger-link" type="button" id="wait-cancel">Cancel ride</button>
 </div>
+-->
 
 <!-- The NIN popup (Timi, 18 Nov 2026): no Skip button; a tap outside closes it -->
 <div class="sheet" id="sheet-nin" hidden role="dialog" aria-modal="true" aria-labelledby="nin-title">

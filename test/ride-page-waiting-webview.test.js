@@ -1,5 +1,5 @@
 // Waiting time on the ride page (Timi, 12 Nov 2026): while the driver waits, the free minutes count down,
-// then the fee ticks up (₦70 a minute after 5 free); after the start, one line says what it came to.
+// then the time waited (free, 11 Dec 2026); after the start, one line says what it came to.
 // The meter runs on the server's clock (state.trip.waiting.now), never the phone's.
 //   node scripts/run-with-env.cjs node --test --test-force-exit test/ride-page-waiting-webview.test.js
 
@@ -156,12 +156,13 @@ const arrived = (waitedS, extra = {}) => ({
   },
 });
 
-test('free waiting: the minutes left count down, a bar drains, "Then ₦70/min"', async () => {
+test('free waiting: the minutes left count down, a bar drains, no note under it', async () => {
   const page = await loadPage(makeServer(arrived(48)));
   assert.equal(page.el('d-wait').hidden, false);
   assert.equal(page.el('d-wait-label').textContent, 'Free waiting');
   assert.equal(page.el('d-wait-figure').textContent, '4:12');
-  assert.equal(page.el('d-wait-note').textContent, 'Then ₦70/min');
+  assert.equal(page.el('d-wait-note').textContent, '');
+  assert.equal(page.el('d-wait-note').hidden, true);
   assert.equal(page.el('d-wait-bar').hidden, false);
   assert.equal(page.el('d-wait-fill').style.width, '84%');
   assert.equal(page.el('d-wait-dot').hidden, true);
@@ -179,21 +180,20 @@ test('the phone\'s clock does not matter: the server\'s "now" sets the meter', a
   assert.equal(page.el('d-wait-figure').textContent, '4:10');
 });
 
-test('after the free minutes: the fee ticks up, with the minutes and the rate', async () => {
-  const page = await loadPage(makeServer(arrived(300 + 3 * 60 + 20)));
+test('after the free minutes: "Waiting time m:ss", the time since arrival, no money', async () => {
+  const page = await loadPage(makeServer(arrived(500)));
   assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
-  assert.equal(page.el('d-wait-figure').textContent, '₦210');
-  assert.equal(page.el('d-wait-figure').className, 'wait-figure on');
-  assert.equal(page.el('d-wait-note').textContent, '3 min · ₦70/min after 5 free');
+  assert.equal(page.el('d-wait-figure').textContent, '8:20');
   assert.equal(page.el('d-wait-bar').hidden, true);
-  assert.equal(page.el('d-wait-dot').hidden, false, 'a live dot while it runs');
-  assert.equal(page.el('d-wait').attrs['aria-label'], 'Waiting time 3 minutes, ₦210');
+  assert.equal(page.el('d-wait-dot').hidden, true, 'no live money dot');
+  assert.equal(page.el('d-wait-act').hidden, true);
+  assert.equal(page.el('d-wait').attrs['aria-label'], 'Waiting time 8:20');
+  assert.doesNotMatch(page.el('d-wait-figure').textContent + page.el('d-wait-note').textContent, /₦/);
 });
 
-test('stopped (the driver was told it could not be collected): the figure stays, the dot goes', async () => {
+test('stopped: the time stays where it stopped', async () => {
   const page = await loadPage(makeServer(arrived(900, { stoppedAt: iso(AT + (300 + 4 * 60) * 1000) })));
-  assert.equal(page.el('d-wait-figure').textContent, '₦280', 'frozen at the stop, not at now');
-  assert.equal(page.el('d-wait-dot').hidden, true);
+  assert.equal(page.el('d-wait-figure').textContent, '9:00', 'frozen at the stop, not at now');
 });
 
 test('after the start: one line, paid from the wallet or to pay the driver; the card goes', async () => {
@@ -210,15 +210,13 @@ test('after the start: one line, paid from the wallet or to pay the driver; the 
   assert.equal(second.el('d-wait-done').textContent, "Waiting time: 4 min · ₦280. Your wallet couldn't cover it, so pay your driver.");
 });
 
-test('no waiting data (an older server, not arrived yet, or the fee switched off): nothing shows', async () => {
+test('no waiting data (an older server, or not arrived yet): nothing shows', async () => {
   const none = arrived(0);
   delete none.trip.waiting;
   const page = await loadPage(makeServer(none));
   assert.equal(page.el('d-wait').hidden, true);
   assert.equal(page.el('d-wait-done').hidden, true);
-  const off = await loadPage(makeServer(arrived(400, { ngnPerMinute: 0 })));
-  assert.equal(off.el('d-wait').hidden, true);
-  // Started inside the free minutes: no fee was written, so no line, and the meter is gone.
+  // Started inside the free minutes: no fee was written, so no line, and the card is gone.
   const quick = arrived(200);
   quick.trip.status = 'IN_PROGRESS';
   const third = await loadPage(makeServer(quick));
@@ -227,102 +225,78 @@ test('no waiting data (an older server, not arrived yet, or the fee switched off
   assert.equal(third.el('d-wait-done').hidden, true);
 });
 
-/* The waiting price (Timi, 16 Nov 2026): after the free minutes, keep the driver waiting at a price or cancel. */
+/* Waiting is free (Timi, 11 Dec 2026): the new server sends ngnPerMinute 0 and a deal with nothing agreed. */
 const RATES = [40, 50, 60, 70, 80, 90, 100];
-const deal = (extra = {}) => ({ rates: RATES, baseFreeSeconds: 300, rateNgn: null, agreedAt: null, offer: null, offersLeft: 10, ...extra });
-/** A server that answers /ride-page/waiting with the next state, and remembers what was sent. */
-function dealServer(state, next) {
+const deal = (extra = {}) => ({ rates: RATES, baseFreeSeconds: 300, rateNgn: null, agreedAt: null, offer: null, offersLeft: 0, ...extra });
+/** A server that records every call to /ride-page/waiting. */
+function dealServer(state) {
   const server = makeServer(state);
   server.sent = [];
   const plain = server.answer;
   server.answer = async (method, url, body) => {
-    if (url === '/ride-page/waiting') { server.sent.push(body); return { status: 200, json: next(body) }; }
+    if (url === '/ride-page/waiting') { server.sent.push(body); return { status: 409, json: { error: 'Waiting is free now.', code: 'WAITING_FREE' } }; }
     return plain(method, url, body);
   };
   return server;
 }
-const rateButtons = (page) => page.el('wait-rates').children;
 
-test('waiting price: inside the free minutes the note says a price comes next, not a fixed one', async () => {
-  const page = await loadPage(makeServer(arrived(48, { ngnPerMinute: 0, deal: deal() })));
-  assert.equal(page.el('d-wait').hidden, false, 'shown even though nothing is charged a minute yet');
+test('free server: ngnPerMinute 0 with a deal: the card shows, the countdown runs, no note', async () => {
+  const server = dealServer(arrived(48, { ngnPerMinute: 0, deal: deal() }));
+  const page = await loadPage(server);
+  assert.equal(page.el('d-wait').hidden, false);
   assert.equal(page.el('d-wait-figure').textContent, '4:12');
-  assert.equal(page.el('d-wait-note').textContent, 'Then agree a price, or cancel');
+  assert.equal(page.el('d-wait-note').textContent, '');
   assert.equal(page.el('d-wait-act').hidden, true);
   assert.equal(page.el('sheet-wait').hidden, true);
+  assert.equal(server.sent.length, 0);
 });
 
-test('waiting price: when the free minutes end the sheet asks once; a price is picked and sent', async () => {
-  const offered = arrived(400, { ngnPerMinute: 0, deal: deal({ offer: { by: 'rider', ngn: 60, at: iso(AT + 400000) }, offersLeft: 9 }) });
-  const server = dealServer(arrived(380, { ngnPerMinute: 0, deal: deal() }), () => offered);
+test('free server: after 5 minutes "Waiting time 8:20", no sheet opens, no offer call', async () => {
+  const server = dealServer(arrived(500, { ngnPerMinute: 0, deal: deal() }));
   const page = await loadPage(server);
-  assert.equal(page.el('d-wait-label').textContent, 'Waiting price');
-  assert.equal(page.el('d-wait-note').textContent, 'Free waiting is over.');
-  assert.equal(page.el('d-wait-act').textContent, 'Keep driver waiting');
-  assert.equal(page.el('sheet-wait').hidden, false, 'it opened by itself');
-  assert.equal(page.el('wait-title').textContent, 'Your driver has waited 5 min');
-  assert.equal(page.el('wait-accept').hidden, true);
-  assert.deepEqual(rateButtons(page).map((b) => b.textContent), RATES.map((n) => `₦${n}`));
-  assert.equal(page.el('wait-send').disabled, true);
-  assert.equal(page.el('wait-send').textContent, 'Pick a price');
-
-  await page.tap(rateButtons(page)[2]);
-  assert.equal(rateButtons(page)[2].attrs['aria-checked'], 'true');
-  assert.equal(page.el('wait-send').textContent, 'Send ₦60/min');
-  await page.tap(page.el('wait-send'));
-  assert.deepEqual(server.sent, [{ action: 'offer', ngn: 60 }]);
+  assert.equal(page.el('d-wait').hidden, false);
+  assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
+  assert.equal(page.el('d-wait-figure').textContent, '8:20');
+  assert.equal(page.el('d-wait-act').hidden, true);
   assert.equal(page.el('sheet-wait').hidden, true);
-  assert.equal(page.el('d-wait-note').textContent, 'Waiting for your driver.');
-  assert.equal(page.el('d-wait-figure').textContent, '₦60/min');
-  assert.equal(page.el('d-wait-act').textContent, 'Change price');
-
-  // Put away and polled again: it does not ask again for the same arrival.
-  server.state = arrived(420, { ngnPerMinute: 0, deal: deal() });
   await page.poll();
   assert.equal(page.el('sheet-wait').hidden, true);
+  assert.equal(server.sent.length, 0);
+  assert.equal(page.calls.filter((c) => c.url === '/ride-page/waiting').length, 0);
 });
 
-test('waiting price: the driver asks more; Accept takes exactly that price', async () => {
-  const counter = arrived(500, { ngnPerMinute: 0, deal: deal({ offer: { by: 'driver', ngn: 80, at: iso(AT + 480000) }, offersLeft: 8 }) });
-  const agreed = arrived(510, { freeSeconds: 510, ngnPerMinute: 80, deal: deal({ rateNgn: 80, agreedAt: iso(AT + 510000), offersLeft: 8 }) });
-  const server = dealServer(counter, () => agreed);
-  const page = await loadPage(server);
-  assert.equal(page.el('sheet-wait').hidden, false);
-  assert.equal(page.el('wait-title').textContent, 'Your driver asks ₦80/min');
-  assert.equal(page.el('wait-accept').hidden, false);
-  assert.equal(page.el('wait-accept').textContent, 'Accept ₦80/min');
-  assert.equal(page.el('d-wait-note').textContent, 'Your driver asks ₦80/min.');
-  await page.tap(page.el('wait-accept'));
-  assert.deepEqual(server.sent, [{ action: 'accept', ngn: 80 }]);
-  assert.equal(page.el('sheet-wait').hidden, true);
-  assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
-  assert.equal(page.el('d-wait-figure').textContent, '₦0', 'nothing yet: it counts from the agreement');
+test('free server: no deal at all and ngnPerMinute 0 still shows the card', async () => {
+  const page = await loadPage(makeServer(arrived(400, { ngnPerMinute: 0 })));
+  assert.equal(page.el('d-wait').hidden, false);
+  assert.equal(page.el('d-wait-figure').textContent, '6:40');
 });
 
-test('waiting price: agreed, the meter counts full minutes from the agreement at that price', async () => {
-  // Agreed at 7 min (420 s); 2 min 30 s later.
+test('old server with an agreed rate: time only, never a fee', async () => {
   const page = await loadPage(makeServer(arrived(570, { freeSeconds: 420, ngnPerMinute: 80, deal: deal({ rateNgn: 80, agreedAt: iso(AT + 420000) }) })));
-  assert.equal(page.el('d-wait-figure').textContent, '₦160');
-  assert.equal(page.el('d-wait-note').textContent, '2 min · ₦80/min');
-  assert.equal(page.el('d-wait-dot').hidden, false);
+  assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
+  assert.equal(page.el('d-wait-figure').textContent, '9:30');
+  assert.equal(page.el('d-wait-dot').hidden, true);
   assert.equal(page.el('d-wait-act').hidden, true);
   assert.equal(page.el('sheet-wait').hidden, true);
+  assert.doesNotMatch(page.el('d-wait-figure').textContent + page.el('d-wait-note').textContent, /₦/);
 });
 
-test('waiting price: Cancel ride in the sheet opens the usual cancel, with its reasons', async () => {
-  const state = arrived(400, { ngnPerMinute: 0, deal: deal() });
-  state.cancelReasons = ['Driver asked me to cancel', 'Other reason'];
-  state.rideCancelReasons = state.cancelReasons;
-  const page = await loadPage(makeServer(state));
-  assert.equal(page.el('sheet-wait').hidden, false);
-  await page.tap(page.el('wait-cancel'));
-  assert.equal(page.el('sheet-cancel').hidden, false);
-  assert.equal(page.el('sheet-wait').hidden, true);
-  assert.equal(page.el('cx-title').textContent, 'Cancel this ride?');
+test('old server with a fixed fee and no deal: countdown then time, no fee', async () => {
+  const page = await loadPage(makeServer(arrived(380)));
+  assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
+  assert.equal(page.el('d-wait-figure').textContent, '6:20');
 });
 
-test('markup: the card sits under the driver, before the trip code', () => {
+test('the page has no waiting offer or accept call left', () => {
+  const live = RIDE.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(live, /ride-page\/waiting/);
+});
+
+test('markup: the card sits under the driver, before the trip code; the price sheet and button are commented out', () => {
   const html = fs.readFileSync(path.join(WIDGET, 'ride/ride.html'), 'utf8');
+  const live = html.replace(/<!--[\s\S]*?-->/g, '');
+  assert.doesNotMatch(live, /id="sheet-wait"/);
+  assert.doesNotMatch(live, /id="d-wait-act"/);
   const confirmed = html.slice(html.indexOf('<section data-view="confirmed"'));
   assert.ok(confirmed.indexOf('id="d-wait"') > confirmed.indexOf('class="driver-row"'));
   assert.ok(confirmed.indexOf('id="d-wait"') < confirmed.indexOf('id="d-code-box"'));
