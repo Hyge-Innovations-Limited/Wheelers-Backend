@@ -20,6 +20,16 @@ function envNumber(name: string, fallback: number, min: number, max: number): nu
 export const WAITING_FREE_MINUTES = envNumber('WAITING_FREE_MINUTES', 5, 0, 60);
 export const WAITING_NGN_PER_MINUTE = envNumber('WAITING_NGN_PER_MINUTE', 70, 0, 5_000);
 
+/**
+ * The waiting price switch (Timi, 11 Dec 2026): WAITING_PRICE=on brings back the deal and the fee.
+ * Anything else (the default) means waiting is free after the free minutes: no price asked, nothing charged or held.
+ * Read on each call, so tests can flip it.
+ */
+export function waitingPriceOn(): boolean {
+  const raw = typeof process !== 'undefined' ? process.env?.WAITING_PRICE : undefined;
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'on';
+}
+
 /** What the screens need to run the meter themselves between updates. */
 export interface WaitingTerms {
   freeSeconds: number;

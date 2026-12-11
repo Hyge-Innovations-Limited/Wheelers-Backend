@@ -6,6 +6,7 @@
 //
 //   node scripts/run-with-env.cjs node --test --test-force-exit test/waiting-deal.test.js
 
+process.env.WAITING_PRICE = 'on'; // the old waiting price, proven to still work when switched on (Timi, 11 Dec 2026)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');

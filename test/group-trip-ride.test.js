@@ -5,6 +5,7 @@
 //
 //   node scripts/run-with-env.cjs node --test --test-force-exit test/group-trip-ride.test.js
 
+process.env.WAITING_PRICE = 'on'; // the old waiting price, proven to still work when switched on (Timi, 11 Dec 2026)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');

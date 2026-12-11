@@ -1,4 +1,4 @@
-import { isWaitingRate, waitingTerms, WAITING_MAX_OFFERS } from '@wheleers/config';
+import { waitingPriceOn, isWaitingRate, waitingTerms, WAITING_MAX_OFFERS } from '@wheleers/config';
 import { prisma, waitingClient } from '@wheleers/db';
 import { waitingView, type WaitingView } from './waiting';
 
@@ -74,6 +74,8 @@ function refusal(ride: NonNullable<Awaited<ReturnType<typeof rideFor>>>, side: W
  * Returns the ride's waiting block after it; throws WaitingDealError when it cannot be done.
  */
 export async function actOnWaiting(rideId: string, userId: string, act: WaitingAction, now: Date = new Date()): Promise<WaitingView | null> {
+  // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, no price can be offered or accepted from any way in.
+  if (!waitingPriceOn()) throw new WaitingDealError('Waiting is free now.', 409, 'WAITING_FREE');
   // Every way in (the routes, a chat button, the form) gets the same check: only the listed prices.
   if ((act.action !== 'offer' && act.action !== 'accept') || !isWaitingRate(act.ngn)) {
     throw new WaitingDealError('Pick a price from ₦40 to ₦100 a minute.', 400, 'BAD_RATE');

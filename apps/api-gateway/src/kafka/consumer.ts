@@ -26,7 +26,7 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
-import { lateBidsEnabled, BOOKING_FEE_NGN, CURRENT_PRICING_VERSION, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
+import { lateBidsEnabled, BOOKING_FEE_NGN, CURRENT_PRICING_VERSION, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildRideEstimatePricing } from '../pricing/ride-estimate';
 import { SocketRegistry } from '../websocket/registry';
@@ -2820,7 +2820,8 @@ const FREE_WAITING_SWEEP_MS = 20_000;
  * cancel or keep the driver waiting at a price. WhatsApp riders not on the ride page in the chat; app riders by
  * push (the app and the page ask on screen themselves).
  */
-async function sayFreeWaitingOver(deps: StartGatewayConsumerDeps, from: Date, to: Date): Promise<void> {
+export async function sayFreeWaitingOver(deps: StartGatewayConsumerDeps, from: Date, to: Date): Promise<void> {
+  if (!waitingPriceOn()) return; // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, nobody is asked
   const terms = waitingTerms();
   for (const ride of await waitingClient.freeTimeEnded(from, to, terms.freeSeconds)) {
     const said = await deps.redisClient.setIfNotExists(`ride:${ride.id}:free-wait-over:${ride.arrivedAt?.getTime() ?? 0}`, '1', 6 * 60 * 60).catch(() => false);

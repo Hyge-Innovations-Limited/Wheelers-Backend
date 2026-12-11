@@ -1,4 +1,4 @@
-import { waitingCharge, waitingDealTerms, waitingTerms, WAITING_MAX_OFFERS, WAITING_RATES_NGN, type WaitingTerms } from '@wheleers/config';
+import { waitingPriceOn, waitingCharge, waitingDealTerms, waitingTerms, WAITING_MAX_OFFERS, WAITING_RATES_NGN, type WaitingTerms } from '@wheleers/config';
 import { waitingClient } from '@wheleers/db';
 
 const naira = (n: number): string => `₦${Math.round(n).toLocaleString('en-NG')}`;
@@ -30,6 +30,8 @@ export interface WaitingAtStart {
  * A failure here never blocks the trip.
  */
 export async function settleWaitingAtStart(rideId: string, payload: Record<string, unknown>, now: Date = new Date()): Promise<WaitingAtStart | null> {
+  // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free. Nothing is charged or held, the meter never stops, Start never blocks.
+  if (!waitingPriceOn()) return null;
   try {
     const ride = await waitingClient.state(rideId);
     if (!ride?.arrivedAt) return null;
@@ -105,6 +107,7 @@ type WaitingRow = {
 };
 
 export function waitingDeal(ride: WaitingRow): WaitingDeal {
+  if (!waitingPriceOn()) return { rates: WAITING_RATES_NGN, baseFreeSeconds: waitingTerms().freeSeconds, rateNgn: null, agreedAt: null, offer: null, offersLeft: 0 };
   const offerBy = ride.waitingOfferBy === 'RIDER' ? 'rider' : ride.waitingOfferBy === 'DRIVER' ? 'driver' : null;
   return {
     rates: WAITING_RATES_NGN,
@@ -121,7 +124,7 @@ export function waitingDeal(ride: WaitingRow): WaitingDeal {
 export function waitingView(ride: WaitingRow | null | undefined): WaitingView | null {
   if (!ride?.arrivedAt) return null;
   return {
-    ...waitingDealTerms(ride),
+    ...(waitingPriceOn() ? waitingDealTerms(ride) : { freeSeconds: waitingTerms().freeSeconds, ngnPerMinute: 0 }),
     now: new Date().toISOString(),
     arrivedAt: ride.arrivedAt.toISOString(),
     stoppedAt: ride.waitingStoppedAt ? ride.waitingStoppedAt.toISOString() : null,

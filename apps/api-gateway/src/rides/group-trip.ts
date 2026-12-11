@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { calculateSuggestedFare, GROUP_RIDE_LIVE, groupSeatFloorNgn } from '@wheleers/config';
+import { waitingPriceOn, calculateSuggestedFare, GROUP_RIDE_LIVE, groupSeatFloorNgn } from '@wheleers/config';
 import { driverBidClient, driverClient, groupTripClient, prisma } from '@wheleers/db';
 import { RideArrivedEvent, RideBidsDeclinedEvent, RideCancelledEvent, RideDriverAssignedEvent, RideOfferAcceptedEvent, RideRequestedEvent, RideRiderCounterOfferEvent, RideStartedEvent, GroupTripEndedEvent, GroupTripFormedEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
@@ -794,7 +794,7 @@ export async function skipSeat(deps: GroupTripDeps, driverId: string, seatRideId
   if (!seat || seat.driverId !== driverId) throw new GroupTripError('This rider is not on your group trip.', 'NOT_SEAT');
   if (String(seat.status) !== 'ARRIVED' || !seat.arrivedAt) throw new GroupTripError('Tap Arrived at their pickup first.', 'NOT_ARRIVED');
   if (now.getTime() - seat.arrivedAt.getTime() < GROUP_RIDE_LIVE_FREE_WAIT_MS) throw new GroupTripError('Their free waiting is not over yet.', 'STILL_FREE');
-  if (seat.waitingRateNgn != null) {
+  if (waitingPriceOn() && seat.waitingRateNgn != null) {
     const agreedAt = seat.waitingAgreedAt?.getTime() ?? now.getTime();
     if (now.getTime() - agreedAt < GROUP_SKIP_AFTER_AGREED_MS) throw new GroupTripError('They agreed to pay for waiting: wait up to 10 minutes.', 'AGREED');
   }
