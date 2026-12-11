@@ -88,7 +88,7 @@ export function judgeTap(
     ? ageMs <= GEO_FIX_OLD_MS
     : fixTime === null || (sentFixAt !== null && sentFixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - sentFixAt.getTime() <= GEO_FIX_OLD_MS);
   // When the fix's age is known, its time is server now minus that age (the phone's clock is not trusted for the time).
-  const fixAt = ageMs !== null ? new Date(now - ageMs) : sentFixAt;
+  const fixAt = ageMs !== null ? (ageMs <= GEO_FIX_OLD_MS ? new Date(now - ageMs) : null) : sentFixAt;
   const base = { accuracyM, mocked, appFar, lat, lng, fixAt, radiusM };
   const usable = lat !== null && lng !== null && timeSane;
   const distanceM = usable ? metres(lat, lng, pickup.lat, pickup.lng) : null;

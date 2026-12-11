@@ -70,7 +70,8 @@ export async function handleAdminPushRoute(req: IncomingMessage, res: ServerResp
     const deviceName = (getString(body, 'deviceName') ?? '').trim().slice(0, 80) || null;
     // No silent takeover: a token another admin used in the last 30 days, and that is still on, is not moved.
     const held = await prisma.adminPushDevice.findUnique({ where: { expoPushToken: token }, select: { adminId: true, enabled: true, lastSeenAt: true } });
-    if (held && held.adminId !== admin.id && held.enabled && Date.now() - held.lastSeenAt.getTime() < TAKEOVER_PROTECTED_MS) {
+    const holder = held && held.adminId !== admin.id ? await adminClient.findById(held.adminId) : null;
+    if (held && held.adminId !== admin.id && holder?.active !== false && held.enabled && Date.now() - held.lastSeenAt.getTime() < TAKEOVER_PROTECTED_MS) {
       sendJson(res, 409, { error: 'That phone is signed in to another admin. They must sign out of it first.', code: 'TOKEN_IN_USE' });
       return true;
     }

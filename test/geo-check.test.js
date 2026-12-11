@@ -335,6 +335,13 @@ test('fixAgeMs, the phone\'s own word, judges the age: over 10 minutes is nofix;
   assert.ok(Math.abs(got[0].distanceM - 40) <= 2); assert.equal(got[2].distanceM, null);
 });
 
+test('a fixAgeMs far too big to be a date (1e16) still records exactly one nofix row', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, fix(north(40), { fixAgeMs: 1e16 }));
+  const got = await rows(r);
+  assert.equal(got.length, 1); assert.equal(got[0].result, 'nofix'); assert.equal(got[0].fixAt, null);
+});
+
 test('mismatch grows with the point\'s age: 300 m + 25 m/s of its age', async () => {
   // A point 50 s old may be 300 + 1250 = 1550 m from the fix; 1200 m is fine, 2000 m is not.
   const ok = await driver({ ...north(1_200), at: new Date(Date.now() - 50_000) }); const r1 = await booked(ok);
@@ -354,7 +361,7 @@ test('arrived and start on a cancelled or completed ride are refused, nothing pu
   for (const status of ['CANCELLED', 'COMPLETED', 'DISPUTED']) {
     const r = await booked(d, { status });
     const pub = publisher();
-    await assert.rejects(handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, pub, {}, redis), (e) => /already ended/.test(e.message) && e.code === 'RIDE_ENDED' && e.details.rideId === r.id);
+    await assert.rejects(handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, pub, {}, redis), (e) => /already ended/.test(e.message) && e.code === 'RIDE_ENDED' && e.details.rideId === r.id && !('rideId' in e));
     await assert.rejects(handleRideMessage('ride:start', { rideId: r.id, riderId: r.riderId, lockedFareNgn: 5000, ...fix(north(10)) }, d.auth, pub, {}, redis), /already ended/);
     await geoChecksIdle();
     assert.equal(pub.events.length, 0, `${status}: the rider is not told`);

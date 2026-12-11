@@ -578,6 +578,30 @@ test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: no experience id set, nothing is turned
   assert.equal(unset.n, 3);
   assert.deepEqual(unset.sends.map((x) => x.length).sort(), [1, 2], 'one request per project');
   assert.ok(unset.sends.every((g) => g.every((t) => unset.big.includes(t)) || (g.length === 1 && !unset.big.includes(g[0]))), 'projects are never mixed');
+  // Env unset and one group's resend fails (400, then a throw): the other group is still sent, nothing throws.
+  for (const failWith of ['400', 'throw']) {
+    const o = await admin('OWNER');
+    const big = [await setup(o, ['sos']), tok()];
+    const small = tok();
+    await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: small, platform: 'android', enabled: true } });
+    const details = { '@b/other': [small], '@a/admin': big };
+    const before = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+      if (!url.endsWith('/push/send')) return before(input, init);
+      const body = JSON.parse(init.body);
+      calls += 1;
+      if (calls === 1) return new Response(JSON.stringify({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', message: 'x', details }] }), { status: 400 });
+      if (body.some((m) => m.to === small)) { if (failWith === 'throw') throw new Error('network'); return new Response('{}', { status: 400 }); }
+      return new Response(JSON.stringify({ data: body.map(() => ({ status: 'ok', id: randomUUID() })) }), { status: 200 });
+    };
+    try {
+      const n = await push.sendToAdminTokens([...big, small], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater);
+      assert.equal(n, 2, `${failWith}: the good group is counted`);
+      assert.ok(calls >= 3, `${failWith}: first, then a request per group (a throw is retried)`);
+    } finally { globalThis.fetch = before; }
+  }
   // Env set to the big group, the newest device in the smaller (foreign) one: the foreign one goes off, the rest sent once.
   const named = await run({ envId: '@a/admin', newestInSmaller: true });
   assert.equal(named.smallOn, false); assert.equal(named.big0On, true);
@@ -591,6 +615,21 @@ test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: no experience id set, nothing is turned
   const nomatch = await run({ envId: '@c/none', newestInSmaller: true });
   assert.equal(nomatch.smallOn, true); assert.equal(nomatch.big0On, true);
   assert.deepEqual(push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { x: ['ExponentPushToken[cccccccc]'], y: ['ExponentPushToken[dddddddd]'] } }] }), []);
+});
+
+test('a token held by an inactive admin moves to the new admin; an active holder still gets 409', async () => {
+  const holder = await admin('OWNER');
+  const b = await admin('STAFF');
+  const t = await setup(holder, ['sos']);
+  assert.equal((await call('POST', '/admin/me/push-device', b.token, { expoPushToken: t, platform: 'android' })).body.code, 'TOKEN_IN_USE');
+  await prisma.adminUser.update({ where: { id: holder.id }, data: { active: false } });
+  assert.equal((await call('POST', '/admin/me/push-device', b.token, { expoPushToken: t, platform: 'android' })).status, 200);
+  assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } })).adminId, b.id);
+});
+
+test('every admin:reset mode turns the admin\'s push phones off', () => {
+  const s = src('scripts/admin-reset.mjs');
+  assert.match(s, /\n  await prisma\.adminPushDevice\.updateMany\(\{ where: \{ adminId: admin\.id \}, data: \{ enabled: false \} \}\);/);
 });
 
 test('a deactivated admin\'s phones are turned off', async () => {

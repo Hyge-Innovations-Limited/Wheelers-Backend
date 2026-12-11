@@ -41,8 +41,8 @@ async function main() {
     Object.assign(data, { passwordHash: await hashPassword(password), mustChangePassword: true });
   }
   await prisma.adminUser.update({ where: { id: admin.id }, data });
-  // A new password turns the admin's push phones off (a lost phone stops getting alerts).
-  if (data.passwordHash) await prisma.adminPushDevice.updateMany({ where: { adminId: admin.id }, data: { enabled: false } });
+  // Every reset turns the admin's push phones off (a lost phone stops getting alerts).
+  await prisma.adminPushDevice.updateMany({ where: { adminId: admin.id }, data: { enabled: false } });
   await prisma.adminActivity.create({
     data: { adminId: admin.id, adminName: admin.name, kind: 'reset', flagged: true, detail: { what, by: 'server' } },
   });

@@ -203,13 +203,18 @@ export async function sendToAdminTokens(tokens: string[], note: { title: string;
     // Expo refuses a request mixing tokens of different projects (PUSH_TOO_MANY_EXPERIENCE_IDS). With the admin app's
     // project named (ADMIN_EXPO_EXPERIENCE_ID) the other projects' tokens go off and the rest are sent again, once.
     // Without it nothing is turned off: each project's tokens are sent in a request of their own.
-    const groups = res.status === 400 ? experienceGroups(await res.clone().json().catch(() => null)) : null;
+    const errBody = res.status === 400 ? await res.clone().json().catch(() => null) : null;
+    const groups = errBody ? experienceGroups(errBody) : null;
     if (!groups) { await settle(part, res); continue; }
-    const odd = oddTokens(await res.clone().json().catch(() => null));
+    const odd = oddTokens(errBody);
     if (odd.length > 0) {
       for (const token of odd) await turnOff(token);
       const rest = part.filter((token) => !odd.includes(token));
-      if (rest.length > 0) await settle(rest, await send(rest));
+      if (rest.length > 0) {
+        try { await settle(rest, await send(rest)); } catch (error) {
+          console.warn('[admin-push] resend after turning devices off failed', { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       continue;
     }
     const seen = new Set(groups.flatMap((g) => g.tokens));
