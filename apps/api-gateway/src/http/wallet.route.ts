@@ -739,8 +739,10 @@ export async function handleListWithdrawalBankNetworksRoute(
     const country = parseCountryCode(url.searchParams.get("country"), "NG");
     const currency = url.searchParams.get("currency")?.toUpperCase() ?? "NGN";
     const query = url.searchParams.get("query")?.trim().toLowerCase() ?? "";
-    // The app asks for the whole list (a few hundred banks) to show it A–Z; older apps ask for 40.
-    const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "", 10) || 20, 1), 1000);
+    // The whole list unless a limit is asked for (older apps ask for 40, the rider screen 1000). No limit was 20:
+    // the driver Withdraw screen asks with none, so drivers saw only 20 of some 275 banks (Timi, 11 Dec 2026).
+    const asked = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
+    const limit = Math.min(Math.max(Number.isFinite(asked) && asked > 0 ? asked : 1000, 1), 1000);
 
     const banks = await getBanksFromCacheOrProvider(deps, country, currency);
     const needles = getBankSearchNeedles(query);

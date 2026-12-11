@@ -126,3 +126,38 @@ test('logos: a file for every code it names; initials for the rest', () => {
   const files = fs.readdirSync(path.join(widget, 'shared', 'banks')).filter((f) => f.endsWith('.png'));
   for (const f of files) assert.ok(B.logoUrl(f.replace(/\.png$/, '')), `${f} is listed`);
 });
+
+// Timi, 11 Dec 2026: drivers saw few banks on Withdraw. The driver screen asks with no limit, and no limit was 20.
+test('the app API: no limit is every bank (the driver screen asks with none); 40 and 1000 as asked', async () => {
+  const { PrismaClient } = require('@prisma/client');
+  const { randomUUID } = require('node:crypto');
+  const local = require('../apps/api-gateway/dist/auth/local.js');
+  const { handleListWithdrawalBankNetworksRoute } = require('../apps/api-gateway/dist/http/wallet.route.js');
+  const { BANKS_CACHE_KEY } = require('../apps/api-gateway/dist/payments/banks.js');
+  const prisma = new PrismaClient();
+  const SECRET = 'bank-list-test-secret-at-least-32-characters';
+  const id = randomUUID();
+  await prisma.user.create({ data: { id, privyDid: `whatsapp:+234${Math.floor(1e9 + Math.random() * 9e9)}`, role: 'DRIVER', name: 'Bank Test Driver', phone: '+2348030000001' } });
+  const banks = Array.from({ length: 275 }, (_, i) => ({ uuid: String(10000 + i), code: String(10000 + i), name: `Test Bank ${String(i).padStart(3, '0')}`, country: 'NG', currency: 'NGN', provider: 'paystack' }));
+  const redisClient = { get: async (k) => (k === BANKS_CACHE_KEY ? JSON.stringify({ banks, at: Date.now() }) : null), set: async () => {} };
+  const deps = { jwtSecret: SECRET, redisClient, paymentsClient: { listBanks: async () => { throw new Error('not asked'); } } };
+  const token = local.createLocalAccessToken(id, SECRET);
+  const realLog = console.log;
+  console.log = () => {};
+  const ask = async (query) => {
+    const req = { method: 'GET', headers: { authorization: `Bearer ${token}` } };
+    const res = { statusCode: 0, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; }, writeHead(s) { this.statusCode = s; }, end(t) { this.body = JSON.parse(t); } };
+    await handleListWithdrawalBankNetworksRoute(req, res, deps, new URL(`http://x/wallet/withdrawals/bank-networks${query}`));
+    return res.body.items.length;
+  };
+  try {
+    assert.equal(await ask(''), 275, 'no limit: every bank');
+    assert.equal(await ask('?limit=40'), 40, 'older apps: 40');
+    assert.equal(await ask('?limit=1000&country=NG'), 275, 'the rider screen');
+    assert.equal(await ask('?limit=0'), 275, 'nonsense: every bank');
+  } finally {
+    console.log = realLog;
+    await prisma.user.delete({ where: { id } }).catch(() => {});
+    await prisma.$disconnect();
+  }
+});
