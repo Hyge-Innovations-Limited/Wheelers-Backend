@@ -9,6 +9,8 @@ import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 /** The name typed with the NIN is kept to NIN_NAME_MAX characters, read from the first NIN_NAME_RAW of what was sent. */
 const NIN_NAME_MAX = 80;
 const NIN_NAME_RAW = NIN_NAME_MAX * 4;
+/** The NIN box sends a NIN and a name: nothing near the global body limit. */
+const NIN_BODY_MAX_BYTES = 16 * 1024;
 
 /**
  * POST /auth/nin { nin, fullName?, prompt? } — the NIN typed at the app's Create account (Timi, 16 Nov 2026), checked
@@ -24,7 +26,16 @@ export async function handleRiderNinRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
-    const body = await readJsonBody(req).catch(() => null);
+    let body: unknown = null;
+    try {
+      body = await readJsonBody(req, NIN_BODY_MAX_BYTES);
+    } catch (error) {
+      // Over the cap the read stops early and the connection is closed; in-process this is the answer.
+      if (error instanceof Error && /too large/i.test(error.message)) {
+        sendJson(res, 413, { error: 'That is too long.' });
+        return;
+      }
+    }
     const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
     // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
     const typedName = typeof b.fullName === 'string' ? Array.from(cleanFreeText(b.fullName.slice(0, NIN_NAME_RAW)).replace(/\s+/g, ' ').trim()).slice(0, NIN_NAME_MAX).join('').trim() : '';

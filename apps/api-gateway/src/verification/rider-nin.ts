@@ -37,7 +37,10 @@ const dayKeyFor = (userId: string) => `rider-nin:${userId}:${new Date().toISOStr
 /** 11 digits (spaces and dashes taken out), or null. */
 export function cleanNin(raw: unknown): string | null {
   if (typeof raw !== 'string' && typeof raw !== 'number') return null;
-  const digits = String(raw).replace(/[\s-]/g, '');
+  const text = String(raw);
+  // An 11-digit NIN with its spaces or dashes is nowhere near this long: not a NIN, and not scanned.
+  if (text.length > 40) return null;
+  const digits = text.replace(/[\s-]/g, '');
   return /^\d{11}$/.test(digits) ? digits : null;
 }
 

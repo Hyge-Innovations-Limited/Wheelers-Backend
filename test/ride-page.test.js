@@ -569,6 +569,18 @@ test('a driver\'s position is shown to THEIR rider only', async () => {
 
 /* ── cancel ───────────────────────────────────────────────────────────── */
 
+test('POST /ride-page/nin: a huge body is refused fast; a short NIN gets the usual 422 words', async () => {
+  const { deps } = world();
+  const rider = await makeRider(0);
+  const t0 = process.hrtime.bigint();
+  const big = await call(deps, rider, 'POST', '/ride-page/nin', { nin: ' '.repeat(5_000_000) + '12345678901' });
+  assert.equal(big.status, 413);
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge body was read');
+  const short = await call(deps, rider, 'POST', '/ride-page/nin', { nin: '1234 5678' });
+  assert.equal(short.status, 422);
+  assert.equal(short.body.error, 'NIN is 11 digits.');
+});
+
 test('cancel: control characters in the own words never reach the event (a NUL stops a database write)', async () => {
   const { deps, redis, events } = world();
   const rider = await makeRider(10_000);

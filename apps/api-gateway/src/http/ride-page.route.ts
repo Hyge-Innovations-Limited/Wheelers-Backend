@@ -74,14 +74,18 @@ function ownWords(text: unknown, max: number): string {
   return Array.from(cleanFreeText(text.slice(0, max * 4)).replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
 }
 /** Over the cap the read stops early: the connection is closed (a real client sees a reset); the 413 below is what an in-process caller sees. */
-async function readCancelBody(req: IncomingMessage): Promise<unknown> {
+async function readCappedBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
   try {
-    return await readJsonBody(req, CANCEL_BODY_MAX_BYTES);
+    return await readJsonBody(req, maxBytes);
   } catch (error) {
     if (error instanceof Error && /too large/i.test(error.message)) throw new PageError('That is too long.', 413, 'TOO_LARGE');
     return null;
   }
 }
+const readCancelBody = (req: IncomingMessage) => readCappedBody(req, CANCEL_BODY_MAX_BYTES);
+/** A NIN box sends 11 digits; a batch of page steps is at most 50 steps (about 55 KB at its very largest by the page's own shapes; the cap leaves room over that). */
+const NIN_BODY_MAX_BYTES = 16 * 1024;
+const EVENTS_BODY_MAX_BYTES = 128 * 1024;
 
 /**
  * The page a WhatsApp rider opens from the chat ("See driver offers"): name a
@@ -1929,7 +1933,11 @@ const EVENT_PROP_RAW = EVENT_PROP_MAX * 4;
 function cleanProps(value: unknown): Record<string, string | number | boolean> | null {
   if (!isRecord(value)) return null;
   const out: Record<string, string | number | boolean> = {};
-  for (const [key, raw] of Object.entries(value).slice(0, 20)) {
+  let seen = 0;
+  for (const key in value) {
+    // At most 20 keys are used. The work on the keys sent is bounded by the events body cap (EVENTS_BODY_MAX_BYTES), not by this break.
+    if (++seen > 20) break;
+    const raw = value[key];
     if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) continue;
     if (typeof raw === 'string') out[key] = Array.from(cleanFreeText(raw.slice(0, EVENT_PROP_RAW)).replace(/\s+/g, ' ').trim()).slice(0, EVENT_PROP_MAX).join('').trim();
     else if (typeof raw === 'number' && Number.isFinite(raw)) out[key] = raw;
@@ -1945,7 +1953,7 @@ function cleanProps(value: unknown): Record<string, string | number | boolean> |
  */
 async function handleEvents(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCappedBody(req, EVENTS_BODY_MAX_BYTES);
   // The page sends a batch every few seconds; far more than that is not a person. Dropped, never refused.
   if (await overLimit(deps.redisClient, `ride-page:events:${userId}`, 60, 60)) return sendJson(res, 202, { ok: true, kept: 0 });
   const sessionId = isRecord(body) && typeof body.sessionId === 'string' ? body.sessionId : '';
@@ -1955,9 +1963,10 @@ async function handleEvents(req: IncomingMessage, res: ServerResponse, deps: Rid
   const now = Date.now();
   const rows = body.events.slice(0, MAX_EVENTS).flatMap((raw) => {
     if (!isRecord(raw) || typeof raw.event !== 'string' || !EVENT_NAMES.has(raw.event)) return [];
-    const seq = Number(raw.seq);
+    // The page sends the step number as a number, and the time as a short text.
+    const seq = typeof raw.seq === 'number' ? raw.seq : NaN;
     if (!Number.isInteger(seq) || seq < 1 || seq > 100_000) return [];
-    const at = Date.parse(String(raw.at ?? ''));
+    const at = typeof raw.at === 'string' && raw.at.length <= 40 ? Date.parse(raw.at) : NaN;
     // The phone's clock, within the visit; a clock a day out is replaced by ours.
     const clientAt = new Date(Number.isFinite(at) && Math.abs(at - now) < DAY_MS ? at : now);
     const phase = typeof raw.phase === 'string' && PHASES.has(raw.phase) ? raw.phase : null;
@@ -2011,7 +2020,7 @@ async function ninPromptField(deps: RidePageRouteDeps, userId: string): Promise<
 /** POST /ride-page/nin { nin }: checked as at sign-up (Prembly, while they wait); 422 with the words to show under the box. */
 async function handleNin(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCappedBody(req, NIN_BODY_MAX_BYTES);
   const fullName = (await userClient.findById(userId).catch(() => null))?.name ?? '';
   // The page's NIN popup: only "verified" when it truly is, with the name on the record (checkRiderNinLive mustCheck).
   const answer = await checkRiderNinLive(userId, isRecord(body) ? body.nin : null, fullName, { redis: deps.redisClient, mustCheck: true });

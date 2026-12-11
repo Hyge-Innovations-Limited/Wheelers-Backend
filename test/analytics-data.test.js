@@ -75,24 +75,44 @@ test('CSV cells: commas, quotes, new lines, dates and numbers come out as Excel 
   assert.equal(toCsv([{ a: 1, b: 'x,y' }, { a: 2, b: null }]), 'a,b\r\n1,"x,y"\r\n2,\r\n');
 });
 
-test('the page reports its steps: a huge text detail is cut fast to 200, a real one is unchanged, a NUL is dropped', async () => {
+test('the page reports its steps: a huge body is refused fast, a mid-size text detail is cut to 200, a NUL is dropped, a real batch is unchanged', async () => {
   const user = await rider();
   const token = local.createWalletPageToken(user, 'ride', SECRET, local.RIDE_PAGE_TOKEN_TTL_SECONDS);
   const sessionId = `s${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  // Over the body cap: refused, connection closed (a client sees a reset or the 413), quickly, and nothing is kept.
+  const t0 = process.hrtime.bigint();
+  const refused = await call(token, 'POST', '/ride-page/events', { sessionId, events: [{ seq: 1, event: 'cancel_confirmed', props: { reason: 'x '.repeat(20_000_000) } }] }).then((r) => r.status, () => 'reset');
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 3000, 'a huge body was read');
+  assert.ok(refused === 413 || refused === 'reset', String(refused));
+  // A props object with thousands of keys (still under the cap): only the first 20 are looked at.
+  const manyKeys = Object.fromEntries(Array.from({ length: 4000 }, (_, k) => [`k${k}`, 1]));
   const steps = [
-    { seq: 1, event: 'cancel_confirmed', props: { reason: 'The prices ' + ' x'.repeat(20_000_000) } },
+    { seq: 1, event: 'cancel_confirmed', props: { reason: 'The prices ' + ' x'.repeat(40_000) } },
     { seq: 2, event: 'cancel_confirmed', props: { reason: '  Changed   my mind ' } },
     { seq: 3, event: 'cancel_confirmed', props: { reason: 'a\u0000b' } },
+    { seq: 4, event: 'cancel_confirmed', props: manyKeys },
+    { seq: '5', event: 'cancel_confirmed' },
   ];
-  const t0 = process.hrtime.bigint();
   const sent = await call(token, 'POST', '/ride-page/events', { sessionId, events: steps });
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.equal(sent.status, 202);
-  assert.ok(ms < 1000, `took ${ms} ms`);
+  assert.equal(sent.body.kept, 4, 'a text step number is dropped');
   const rows = await prisma.ridePageEvent.findMany({ where: { sessionId }, orderBy: { seq: 'asc' } });
   assert.ok(rows[0].props.reason.length <= 200 && rows[0].props.reason.startsWith('The prices x x'));
   assert.equal(rows[1].props.reason, 'Changed my mind');
   assert.equal(rows[2].props.reason, 'ab');
+  assert.equal(Object.keys(rows[3].props ?? {}).length, 20);
+});
+
+test('the page reports its steps: a clock text over 40 characters is replaced by ours', async () => {
+  const user = await rider();
+  const token = local.createWalletPageToken(user, 'ride', SECRET, local.RIDE_PAGE_TOKEN_TTL_SECONDS);
+  const sessionId = `s${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  const early = new Date(Date.now() - 60_000).toISOString();
+  const sent = await call(token, 'POST', '/ride-page/events', { sessionId, events: [{ seq: 1, event: 'page_opened', at: early }, { seq: 2, event: 'page_opened', at: early + ' '.repeat(50_000) }] });
+  assert.equal(sent.body.kept, 2);
+  const rows = await prisma.ridePageEvent.findMany({ where: { sessionId }, orderBy: { seq: 'asc' } });
+  assert.equal(rows[0].clientAt.toISOString(), early, 'a real time is kept');
+  assert.ok(Math.abs(rows[1].clientAt.getTime() - Date.now()) < 10_000, 'a long clock text is replaced by the server time');
 });
 
 test('the page reports its steps: known ones are kept once, junk is dropped, and they become one visit with where it ended', async () => {

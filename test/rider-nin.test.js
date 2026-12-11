@@ -228,22 +228,25 @@ test('the app: POST /auth/nin checks while the rider waits; a wrong NIN answers 
   }
 });
 
-test('POST /auth/nin: a huge whitespace-heavy fullName is cut fast to 80; a real name and a NUL case reach the check as before', async () => {
+test('POST /auth/nin: a huge body is refused fast; a mid-size spaced fullName is cut to 80; a real name and a NUL case reach the check as before', async () => {
   const id = await user('Ada Obi');
   const checked = [];
   const server = http.createServer((req, res) => void handleRiderNinRoute(req, res, { jwtSecret: JWT_SECRET, redisClient: memoryRedis(), check: async (...a) => { checked.push(a.slice(0, 3)); return 'VERIFIED'; } }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const post = (token, body) => fetch(`http://127.0.0.1:${server.address().port}/auth/nin`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const url = `http://127.0.0.1:${server.address().port}/auth/nin`;
+  const post = (token, body) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   const token = local.createLocalAccessToken(id, JWT_SECRET);
   try {
-    const body = JSON.stringify({ nin: '12345678901', fullName: 'Ada ' + ' x'.repeat(20_000_000) });
+    const before = checked.length;
     const t0 = process.hrtime.bigint();
-    const huge = await fetch(`http://127.0.0.1:${server.address().port}/auth/nin`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body });
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.equal(huge.status, 200);
-    assert.ok(ms < 3000, `took ${ms} ms`);
-    const sent = checked.at(-1)[2];
-    assert.ok(sent.length <= 80 && sent.startsWith('Ada x x'), sent);
+    const huge = await post(token, { nin: '12345678901', fullName: 'Ada ' + ' x'.repeat(20_000_000) }).then((r) => r.status, () => 'reset');
+    assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 3000, 'a huge body was read');
+    assert.ok(huge === 413 || huge === 'reset', String(huge));
+    assert.equal(checked.length, before, 'a refused body checked nothing');
+    const hugeNin = await post(token, { nin: ' '.repeat(20_000_000) + '12345678901' }).then((r) => r.status, () => 'reset');
+    assert.ok(hugeNin === 413 || hugeNin === 'reset', String(hugeNin));
+    await post(token, { nin: '12345678901', fullName: 'Ada ' + ' x'.repeat(5_000) });
+    assert.ok(checked.at(-1)[2].length <= 80 && checked.at(-1)[2].startsWith('Ada x x'));
     await post(token, { nin: '12345678901', fullName: '  Chidi   Okafor-Eze ' });
     assert.equal(checked.at(-1)[2], 'Chidi Okafor-Eze');
     await post(token, { nin: '12345678901', fullName: 'Ada\u0000 Obi' });
@@ -251,6 +254,16 @@ test('POST /auth/nin: a huge whitespace-heavy fullName is cut fast to 80; a real
   } finally {
     await new Promise((r) => server.close(r));
   }
+});
+
+test('cleanNin: a real NIN with spaces or dashes still passes; a long text is not a NIN and is not scanned', () => {
+  for (const real of ['12345678901', '1234 5678 901', '123-4567-8901', ' 12345678901 ', 12345678901, '1234 - 5678 - 901']) assert.equal(nin.cleanNin(real), '12345678901', String(real));
+  const t0 = process.hrtime.bigint();
+  assert.equal(nin.cleanNin(' '.repeat(40_000_000) + '12345678901'), null);
+  assert.equal(nin.cleanNin('1'.repeat(41)), null);
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a long text was scanned');
+  assert.equal(nin.cleanNin('1234567890'), null);
+  assert.equal(nin.cleanNin(null), null);
 });
 
 test.after(async () => {
