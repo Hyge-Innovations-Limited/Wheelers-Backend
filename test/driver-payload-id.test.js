@@ -56,15 +56,37 @@ test('driver:offline with a payload driverId and no auth.driverId must not take 
   const { victim, attackerAuth } = await setup();
   const events = [];
   const pub = { publishDriverEvent: async (e) => { events.push(e); }, publishGpsEvent: async () => {} };
-  await handleDriverMessage('driver:offline', { driverId: victim.id, reason: 'manual' }, attackerAuth, pub).catch(() => {});
+  let threw = false;
+  await handleDriverMessage('driver:offline', { driverId: victim.id, reason: 'manual' }, attackerAuth, pub).catch(() => { threw = true; });
   assert.deepEqual(events.filter((e) => e.driverId === victim.id), [], 'DRIVER_OFFLINE published for the victim');
+  assert.ok(threw, 'the message should be refused');
 });
 
 test('role BOTH behaves the same (no Driver row)', async () => {
   const { victim } = await setup();
   const both = { userId: await user('BOTH'), role: 'BOTH' };
   const pub = { publishDriverEvent: async () => {}, publishGpsEvent: async () => {} };
-  await handleDriverMessage('driver:gps', { driverId: victim.id, lat: FAR.lat, lng: FAR.lng }, both, pub).catch(() => {});
+  let threw = false;
+  await handleDriverMessage('driver:gps', { driverId: victim.id, lat: FAR.lat, lng: FAR.lng }, both, pub).catch(() => { threw = true; });
   const after = await prisma.driver.findUnique({ where: { id: victim.id } });
   assert.equal(after.lat, HOME.lat);
+  assert.ok(threw, 'the message should be refused');
+});
+
+test('a real driver sending someone else\'s driverId still acts only as themselves', async () => {
+  const { victim } = await setup();
+  const meUser = await user('DRIVER');
+  const me = await prisma.driver.create({ data: { userId: meUser, kycStatus: 'APPROVED', status: 'ONLINE', lat: HOME.lat, lng: HOME.lng, vehicleModel: 'Corolla', vehiclePlate: 'KJA8' } });
+  made.drivers.push(me.id);
+  const auth = { userId: meUser, role: 'DRIVER', driverId: me.id };
+  const events = [];
+  const pub = { publishDriverEvent: async (e) => { events.push(e); }, publishGpsEvent: async () => {} };
+  await handleDriverMessage('driver:gps', { driverId: victim.id, lat: FAR.lat, lng: FAR.lng }, auth, pub);
+  await handleDriverMessage('driver:offline', { driverId: victim.id, reason: 'manual' }, auth, pub);
+  const v = await prisma.driver.findUnique({ where: { id: victim.id } });
+  const m = await prisma.driver.findUnique({ where: { id: me.id } });
+  assert.equal(v.lat, HOME.lat, 'victim moved');
+  assert.equal(m.lat, FAR.lat, 'own row should move');
+  assert.deepEqual(events.filter((e) => e.driverId === victim.id), [], 'event published for the victim');
+  assert.ok(events.some((e) => e.driverId === me.id && e.eventType === 'DRIVER_OFFLINE'), 'own offline event missing');
 });
