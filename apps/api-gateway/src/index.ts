@@ -153,6 +153,7 @@ import { ADMIN_LOCKED_BODY, adminAreaLocked, handleAdminAreaLockRoute, isLockedA
 import { createTripChatService } from "./trip-chat/service";
 import { handleTripChatPageRoute } from "./trip-chat/page.route";
 import { handleAdminTripRoute } from "./http/admin-trip.route";
+import { handleAdminGeoChecksRoute } from "./http/admin-geo-checks.route";
 import { stellarConfigFromEnv } from "./stellar/config";
 import { onPrismaExecution, onPrismaQuery } from "@wheleers/db";
 import { addDbTime, countsForApiHealth, currentTiming, routeKey, runWithTiming } from "./health/request-timing";
@@ -1827,6 +1828,11 @@ async function bootstrap(): Promise<void> {
       kycStorage: driverKycStorage,
       publisher,
     }, url)) {
+      return;
+    }
+
+    // Where a driver was at "I've arrived" and "Start trip": /admin/rides/:id/geo-checks, /admin/drivers/:id/geo-checks.
+    if (await handleAdminGeoChecksRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET }, url)) {
       return;
     }
 

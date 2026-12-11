@@ -34,6 +34,7 @@ import { getBoolean, getNumber, getRecord, getString } from '../../utils/object'
 import { estimateEtaSeconds, haversineKm } from '../../utils/geo';
 import { lateOpenRide } from '../../rides/late-bids';
 import { noteCashNoShow } from '../../rides/cash-no-show';
+import { noteGeoCheck } from '../../rides/geo-check';
 import { findGroupRideSuggestion } from '../../group-ride/suggestion';
 import type { GatewayPublisher } from '../publisher';
 import type { HandlerResponse } from './types';
@@ -1020,7 +1021,8 @@ export async function handleRideMessage(
   }
 
   if (type === 'ride:start') {
-    refuseGroupTrip(await assertDriverOwnsRide(requireString(payload, 'rideId'), auth));
+    const startingRide = await assertDriverOwnsRide(requireString(payload, 'rideId'), auth);
+    refuseGroupTrip(startingRide);
     const driverId = auth.driverId;
     if (!driverId) throw new Error('Missing required field: driverId');
     // FACE_CHECK on: the driver's face scan passed first (face/face-check.ts).
@@ -1042,6 +1044,8 @@ export async function handleRideMessage(
       timestamp,
     });
 
+    // Where the driver's phone put them (rides/geo-check.ts): recorded on the side, never in the way of the start.
+    noteGeoCheck('start', startingRide, driverId, payload);
     await publisher.publishRideEvent(event);
     // Started: from now this trip may be ended (the ride row follows a moment later).
     if (redis) await redis.set(`ride:started:${event.rideId}`, '1', 24 * 60 * 60).catch(() => undefined);
@@ -1107,6 +1111,9 @@ export async function handleRideMessage(
     const riderId = ride.riderId;
     const driverId = auth.driverId ?? ride.driverId;
     await assertFaceCheckPassed(rideId, ride.driverId);
+
+    // Where the driver's phone put them (rides/geo-check.ts): recorded on the side, never in the way of the arrival.
+    noteGeoCheck('arrive', ride, driverId, payload);
 
     if (riderId && driverId) {
       const event = RideArrivedEvent.parse({

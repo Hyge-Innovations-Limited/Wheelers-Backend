@@ -2716,3 +2716,33 @@ model RouteCompare {
 
   @@index([createdAt])
 }
+
+/// Where the driver's phone said it was when they tapped "I've arrived" or "Start trip" (Timi, 11 Dec 2026: warn, never
+/// stop). One row per tap, checked by the server against the ride's pickup. No foreign keys: a log, never in the way.
+model GeoCheck {
+  id              String    @id @default(uuid())
+  rideId          String
+  driverId        String
+  /// 'arrive' | 'start'
+  kind            String
+  /// near | far | fake | mismatch | nofix | oldapp
+  result          String
+  /// Metres from the fix to this ride's pickup (a group seat's own); null with no fix.
+  distanceM       Int?
+  accuracyM       Float?
+  mocked          Boolean   @default(false)
+  /// The app's own word that it warned the driver (never trusted: the server works the distance out itself).
+  appFar          Boolean?
+  lat             Float?
+  lng             Float?
+  fixAt           DateTime?
+  pickupLat       Float
+  pickupLng       Float
+  /// Metres from the driver's last trip position (under 60 s old), when there was one.
+  streamDistanceM Int?
+  radiusM         Int
+  createdAt       DateTime  @default(now())
+
+  @@index([rideId])
+  @@index([driverId, createdAt])
+}

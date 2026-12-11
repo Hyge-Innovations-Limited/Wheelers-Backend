@@ -1,0 +1,227 @@
+// Where the driver was at "I've arrived" and "Start trip" (Timi, 11 Dec 2026: warn, never stop). The ride handler is the
+// real entry point; the server works the distance out itself, records one GeoCheck per tap, and never delays or breaks
+// the tap. Against the local Postgres and Redis.
+//
+//   node scripts/run-with-env.cjs node --test --test-force-exit test/geo-check.test.js
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { randomUUID } = require('node:crypto');
+const { PrismaClient } = require('@prisma/client');
+const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
+const { handleRideMessage } = require('../apps/api-gateway/dist/websocket/handlers/ride.handler.js');
+const { geoChecksIdle, judgeTap, geoRadiusM } = require('../apps/api-gateway/dist/rides/geo-check.js');
+const { handleAdminGeoChecksRoute } = require('../apps/api-gateway/dist/http/admin-geo-checks.route.js');
+
+const prisma = new PrismaClient();
+let redis;
+const made = { users: [], drivers: [], rides: [] };
+const realConsole = { ...console };
+const PICKUP = { lat: 6.6, lng: 3.35 };
+// A point this many metres north of the pickup (1 degree of latitude is about 111,195 m).
+const north = (m) => ({ lat: PICKUP.lat + m / 111_195, lng: PICKUP.lng });
+
+test.before(async () => { redis = new RedisClient(process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15'); await redis.connect(); });
+test.beforeEach(() => { console.log = console.info = console.warn = console.error = () => {}; process.env.FACE_CHECK = 'off'; delete process.env.GEO_CHECK; });
+test.afterEach(() => { Object.assign(console, realConsole); delete process.env.GEO_CHECK; });
+test.after(async () => {
+  await prisma.geoCheck.deleteMany({ where: { rideId: { in: made.rides } } });
+  await prisma.ride.deleteMany({ where: { id: { in: made.rides } } });
+  await prisma.driver.deleteMany({ where: { id: { in: made.drivers } } });
+  await prisma.user.deleteMany({ where: { id: { in: made.users } } });
+  await prisma.$disconnect();
+  await redis.disconnect().catch(() => {});
+});
+
+async function user(role) {
+  const id = randomUUID();
+  await prisma.user.create({ data: { id, privyDid: `test:geo:${id}`, role, name: `Geo ${role}` } });
+  made.users.push(id);
+  return id;
+}
+async function driver(position) {
+  const userId = await user('DRIVER');
+  const d = await prisma.driver.create({ data: { userId, kycStatus: 'APPROVED', status: 'ON_RIDE', vehicleModel: 'Corolla', vehiclePlate: 'GEO1', ...(position ? { lat: position.lat, lng: position.lng, lastSeenAt: position.at ?? new Date() } : {}) } });
+  made.drivers.push(d.id);
+  return { id: d.id, userId, auth: { userId, driverId: d.id, role: 'DRIVER' } };
+}
+async function booked(d, extra = {}) {
+  const riderId = await user('RIDER');
+  const r = await prisma.ride.create({
+    data: { riderId, driverId: d.id, status: 'DRIVER_ASSIGNED', pickupLat: PICKUP.lat, pickupLng: PICKUP.lng, pickupAddress: 'Opebi', destLat: 6.5, destLng: 3.36, destAddress: 'Surulere', fareEstimateNgn: 5000, riderOfferNgn: 5000, agreedFareNgn: 5000, matchedAt: new Date(), ...extra },
+  });
+  made.rides.push(r.id);
+  return r;
+}
+const publisher = () => { const p = { events: [], publishRideEvent: async (e) => { p.events.push(e); } }; return p; };
+const arrive = async (d, r, fields, pub = publisher()) => {
+  const out = await handleRideMessage('ride:arrived', { rideId: r.id, ...fields }, d.auth, pub, {}, redis);
+  await geoChecksIdle();
+  return { out, pub };
+};
+const rows = (r) => prisma.geoCheck.findMany({ where: { rideId: r.id }, orderBy: { createdAt: 'asc' } });
+const fix = (at, extra = {}) => ({ lat: at.lat, lng: at.lng, accuracyM: 8, fixAt: new Date().toISOString(), mocked: false, ...extra });
+
+test('near: a fix at the pickup is recorded near, with the distance and the radius', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { out, pub } = await arrive(d, r, fix(north(40)));
+  assert.equal(out.type, 'ride:arrived:ack');
+  assert.equal(pub.events[0].eventType, 'RIDE_ARRIVED');
+  const [row] = await rows(r);
+  assert.equal(row.result, 'near'); assert.equal(row.kind, 'arrive');
+  assert.ok(Math.abs(row.distanceM - 40) <= 2, `distance ${row.distanceM}`);
+  assert.equal(row.radiusM, 108); assert.equal(row.driverId, d.id);
+});
+
+test('far: past 100 m plus the accuracy (at most 30), still arrives, rider told; the app\'s own far flag is not trusted', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { pub } = await arrive(d, r, fix(north(300), { far: true }));
+  assert.equal(pub.events.length, 1, 'arrival goes on');
+  // 125 m with accuracy 8: past 108. With accuracy 80 the radius is 100 + 30 = 130, so 125 m is near.
+  await arrive(d, r, fix(north(125), { accuracyM: 8, far: false }));
+  await arrive(d, r, fix(north(125), { accuracyM: 80 }));
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.result), ['far', 'far', 'near']);
+  assert.equal(got[2].radiusM, 130, 'accuracy adds at most 30 m');
+  assert.equal(got[0].appFar, true); assert.equal(got[1].appFar, false, 'what the app said is kept, the verdict is ours');
+});
+
+test('the app saying it warned the driver changes nothing: near stays near, the verdict is the server\'s own', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, fix(north(20), { far: true }));
+  assert.equal((await rows(r))[0].result, 'near');
+});
+
+test('fake: the phone says mocked; recorded fake, nothing refused', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { pub } = await arrive(d, r, fix(north(10), { mocked: true }));
+  assert.equal(pub.events.length, 1);
+  const [row] = await rows(r);
+  assert.equal(row.result, 'fake'); assert.equal(row.mocked, true);
+});
+
+test('mismatch: a fix over 1 km from the trip stream position (under 60 s old) is recorded mismatch; an old stream position is ignored', async () => {
+  const fresh = await driver({ ...north(2_500) }); const r1 = await booked(fresh);
+  const { pub } = await arrive(fresh, r1, fix(north(20)));
+  assert.equal(pub.events.length, 1);
+  const [m] = await rows(r1);
+  assert.equal(m.result, 'mismatch'); assert.ok(m.streamDistanceM > 2_000);
+
+  const stale = await driver({ ...north(2_500), at: new Date(Date.now() - 5 * 60_000) }); const r2 = await booked(stale);
+  await arrive(stale, r2, fix(north(20)));
+  assert.equal((await rows(r2))[0].result, 'near', 'a stream position five minutes old says nothing');
+
+  const agree = await driver({ ...north(300) }); const r3 = await booked(agree);
+  await arrive(agree, r3, fix(north(20)));
+  assert.equal((await rows(r3))[0].result, 'near', 'under 1 km apart is fine');
+});
+
+test('nofix: the app sent fields but no usable position; oldapp: it sent none at all', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, { mocked: false, far: false });
+  await arrive(d, r, { lat: 'x', lng: null, accuracyM: 5 });
+  await arrive(d, r, { lat: 123, lng: 3.3 });
+  await arrive(d, r, {});
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.result), ['nofix', 'nofix', 'nofix', 'oldapp']);
+  assert.equal(got[3].distanceM, null);
+});
+
+test('start trip: the same record, kind start; a far start still starts', async () => {
+  const d = await driver(); const r = await booked(d, { status: 'ARRIVED' });
+  const pub = publisher();
+  const out = await handleRideMessage('ride:start', { rideId: r.id, riderId: r.riderId, lockedFareNgn: 5000, ...fix(north(900), { far: true }) }, d.auth, pub, {}, redis);
+  await geoChecksIdle();
+  assert.equal(out.type, 'ride:start:accepted');
+  assert.equal(pub.events[0].eventType, 'RIDE_STARTED');
+  const [row] = await rows(r);
+  assert.equal(row.kind, 'start'); assert.equal(row.result, 'far');
+  // An old app starting a trip is still allowed and recorded.
+  const r2 = await booked(d, { status: 'ARRIVED' });
+  await handleRideMessage('ride:start', { rideId: r2.id, riderId: r2.riderId, lockedFareNgn: 5000 }, d.auth, publisher(), {}, redis);
+  await geoChecksIdle();
+  assert.equal((await rows(r2))[0].result, 'oldapp');
+});
+
+test('a group seat is judged against that seat\'s own pickup', async () => {
+  const d = await driver();
+  const seat = await booked(d, { groupRole: 'SEAT', pickupLat: 6.61, pickupLng: 3.36 });
+  await arrive(d, seat, { lat: 6.61, lng: 3.36, accuracyM: 5 });
+  const [row] = await rows(seat);
+  assert.equal(row.result, 'near'); assert.equal(row.pickupLat, 6.61);
+  // The trip's own pickup (6.6, 3.35) is over a kilometre away: against it this would be far.
+  assert.ok(judgeTap({ lat: 6.61, lng: 3.36 }, PICKUP, null).distanceM > 1_000);
+});
+
+test('GEO_CHECK=off records nothing and the arrival is as before', async () => {
+  process.env.GEO_CHECK = 'off';
+  const d = await driver(); const r = await booked(d);
+  const { pub } = await arrive(d, r, fix(north(500)));
+  assert.equal(pub.events.length, 1);
+  assert.equal((await rows(r)).length, 0);
+});
+
+test('the arrival is published, and the tap acked, when the database write fails', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { prisma: gatewayPrisma } = require('../packages/db/dist/index.js');
+  const real = gatewayPrisma.geoCheck.create;
+  let warned = 0;
+  gatewayPrisma.geoCheck.create = async () => { throw new Error('db down'); };
+  console.warn = () => { warned += 1; };
+  try {
+    const { out, pub } = await arrive(d, r, fix(north(10)));
+    assert.equal(out.type, 'ride:arrived:ack');
+    assert.equal(pub.events[0].eventType, 'RIDE_ARRIVED');
+    assert.equal(warned, 1, 'one warning');
+  } finally { gatewayPrisma.geoCheck.create = real; }
+  assert.equal((await rows(r)).length, 0);
+});
+
+test('the recording does not hold the tap up', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { prisma: gatewayPrisma } = require('../packages/db/dist/index.js');
+  const real = gatewayPrisma.geoCheck.create;
+  gatewayPrisma.geoCheck.create = () => new Promise((resolve) => setTimeout(() => resolve({}), 1_500));
+  try {
+    const started = Date.now();
+    await handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, publisher(), {}, redis);
+    assert.ok(Date.now() - started < 1_000, 'did not wait for the write');
+    await geoChecksIdle();
+  } finally { gatewayPrisma.geoCheck.create = real; }
+});
+
+test('radius rule: 100 m plus the accuracy, the accuracy counted to 30 at most', () => {
+  assert.equal(geoRadiusM(null), 100); assert.equal(geoRadiusM(12), 112); assert.equal(geoRadiusM(500), 130); assert.equal(geoRadiusM(-5), 100);
+});
+
+async function serve(deps) {
+  const server = http.createServer(async (req, res) => { const url = new URL(req.url, 'http://x'); if (!(await handleAdminGeoChecksRoute(req, res, deps, url))) { res.statusCode = 404; res.end('{}'); } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const get = (path, headers = {}) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers }).then(async (x) => ({ status: x.status, body: await x.json().catch(() => null) }));
+  return { get, close: () => new Promise((r) => server.close(r)) };
+}
+
+test('admin reads: the ride\'s checks and the driver\'s counts, behind the admin door', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, fix(north(10)));
+  await arrive(d, r, fix(north(400)));
+  await arrive(d, r, fix(north(10), { mocked: true }));
+  await prisma.geoCheck.create({ data: { rideId: r.id, driverId: d.id, kind: 'arrive', result: 'far', radiusM: 100, pickupLat: 6.6, pickupLng: 3.35, createdAt: new Date(Date.now() - 60 * 86_400_000) } });
+  const s = await serve({ jwtSecret: 'x'.repeat(40), adminApiKey: 'geo-test-admin-key' });
+  try {
+    assert.equal((await s.get(`/admin/rides/${r.id}/geo-checks`)).status, 401);
+    assert.equal((await s.get(`/admin/drivers/${d.id}/geo-checks`)).status, 401);
+    const key = { 'x-admin-key': 'geo-test-admin-key' };
+    const ride = await s.get(`/admin/rides/${r.id}/geo-checks`, key);
+    assert.equal(ride.status, 200);
+    assert.equal(ride.body.checks.length, 4);
+    assert.deepEqual(Object.keys(ride.body.checks[0]).sort(), ['accuracyM', 'at', 'distanceM', 'kind', 'lat', 'lng', 'mocked', 'result'].sort());
+    assert.deepEqual(ride.body.checks.map((c) => c.result).sort(), ['fake', 'far', 'far', 'near']);
+    assert.ok(ride.body.checks[0].at <= ride.body.checks[3].at, 'oldest first');
+    const drv = await s.get(`/admin/drivers/${d.id}/geo-checks`, key);
+    assert.equal(drv.body.total, 4); assert.equal(drv.body.far, 2); assert.equal(drv.body.fake, 1); assert.equal(drv.body.mismatch, 0);
+    assert.equal(drv.body.last30Days.total, 3); assert.equal(drv.body.last30Days.far, 1); assert.equal(drv.body.last30Days.near, 1);
+    assert.equal((await s.get(`/admin/rides/${randomUUID()}/geo-checks`, key)).body.checks.length, 0);
+  } finally { await s.close(); }
+});
