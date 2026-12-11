@@ -1936,7 +1936,7 @@ export async function handleRideEvent(
       await registry.sendToUser(event.riderId, 'ride:driver_arrived', {
         rideId: event.rideId,
         driverId: event.driverId,
-      });
+      }).catch(() => undefined); // the claim is taken: a socket failure must not skip the push below
       // A rider waiting indoors has the phone in a pocket, not the app open:
       // the driver at the kerb is said by push as well.
       await tellAppRider(deps, event.riderId, {

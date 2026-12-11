@@ -2725,7 +2725,7 @@ model GeoCheck {
   driverId        String
   /// 'arrive' | 'start'
   kind            String
-  /// near | far | fake | mismatch | nofix | oldapp
+  /// near | far | fake | mismatch | nofix | oldapp | stale (fix over 60 s old) | coarse (accuracy over 150 m)
   result          String
   /// Metres from the fix to this ride's pickup (a group seat's own); null with no fix.
   distanceM       Int?
@@ -2738,7 +2738,7 @@ model GeoCheck {
   fixAt           DateTime?
   pickupLat       Float
   pickupLng       Float
-  /// Metres from the driver's last trip position (under 60 s old), when there was one.
+  /// Metres from the driver's last known position (Redis presence or the stream, whichever is newer, under 5 min old), when there was one.
   streamDistanceM Int?
   radiusM         Int
   createdAt       DateTime  @default(now())

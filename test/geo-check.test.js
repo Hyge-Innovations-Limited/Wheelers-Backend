@@ -285,20 +285,24 @@ test('admin reads: the ride\'s checks and the driver\'s counts, behind the admin
   await arrive(d, r, fix(north(400)));
   await arrive(d, r, fix(north(10), { mocked: true }));
   await prisma.geoCheck.create({ data: { rideId: r.id, driverId: d.id, kind: 'arrive', result: 'far', radiusM: 100, pickupLat: 6.6, pickupLng: 3.35, createdAt: new Date(Date.now() - 60 * 86_400_000) } });
+  await arrive(d, r, fix(north(10), { fixAgeMs: 90_000 })); await arrive(d, r, fix(north(10), { accuracyM: 300 }));
   const s = await serve({ jwtSecret: 'x'.repeat(40), adminApiKey: 'geo-test-admin-key' });
   try {
+    const counted = (await s.get(`/admin/drivers/${d.id}/geo-checks`, { 'x-admin-key': 'geo-test-admin-key' })).body.last30Days;
+    assert.equal(counted.stale, 1); assert.equal(counted.coarse, 1);
+    assert.equal(counted.near + counted.far + counted.fake + counted.mismatch + counted.nofix + counted.oldapp + counted.stale + counted.coarse, counted.total, 'the buckets add up');
     assert.equal((await s.get(`/admin/rides/${r.id}/geo-checks`)).status, 401);
     assert.equal((await s.get(`/admin/drivers/${d.id}/geo-checks`)).status, 401);
     const key = { 'x-admin-key': 'geo-test-admin-key' };
     const ride = await s.get(`/admin/rides/${r.id}/geo-checks`, key);
     assert.equal(ride.status, 200);
-    assert.equal(ride.body.checks.length, 4);
+    assert.equal(ride.body.checks.length, 6);
     assert.deepEqual(Object.keys(ride.body.checks[0]).sort(), ['accuracyM', 'appFar', 'at', 'distanceM', 'fixAt', 'kind', 'lat', 'lng', 'mocked', 'radiusM', 'result', 'streamDistanceM'].sort());
-    assert.deepEqual(ride.body.checks.map((c) => c.result).sort(), ['fake', 'far', 'far', 'near']);
+    assert.deepEqual(ride.body.checks.map((c) => c.result).sort(), ['coarse', 'fake', 'far', 'far', 'near', 'stale']);
     assert.ok(ride.body.checks[0].at <= ride.body.checks[3].at, 'oldest first');
     const drv = await s.get(`/admin/drivers/${d.id}/geo-checks`, key);
-    assert.equal(drv.body.total, 4); assert.equal(drv.body.far, 2); assert.equal(drv.body.fake, 1); assert.equal(drv.body.mismatch, 0);
-    assert.equal(drv.body.last30Days.total, 3); assert.equal(drv.body.last30Days.far, 1); assert.equal(drv.body.last30Days.near, 1);
+    assert.equal(drv.body.total, 6); assert.equal(drv.body.far, 2); assert.equal(drv.body.fake, 1); assert.equal(drv.body.mismatch, 0);
+    assert.equal(drv.body.last30Days.total, 5); assert.equal(drv.body.last30Days.far, 1); assert.equal(drv.body.last30Days.near, 1);
     assert.equal((await s.get(`/admin/rides/${randomUUID()}/geo-checks`, key)).body.checks.length, 0);
     assert.equal((await s.get('/admin/rides/%E0%A4%A/geo-checks', key)).status, 400, 'a malformed id is a 400');
   } finally { await s.close(); }
@@ -453,8 +457,9 @@ test('a fix with accuracy over 150 m is never near: coarse, accuracy kept', asyn
   const d = await driver(); const r = await booked(d);
   await arrive(d, r, fix(north(10), { accuracyM: 200 }));
   await arrive(d, r, fix(north(10), { accuracyM: 150 }));
+  await arrive(d, r, fix(PICKUP, { accuracyM: 200 }));
   const got = await rows(r);
-  assert.deepEqual(got.map((x) => x.result), ['coarse', 'near']);
+  assert.deepEqual(got.map((x) => x.result), ['coarse', 'near', 'fake']); // the pin's own coordinates are fake even when coarse
   assert.equal(got[0].accuracyM, 200);
 });
 

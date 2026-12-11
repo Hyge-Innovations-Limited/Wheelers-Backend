@@ -158,7 +158,7 @@ test('a phone registers, and the token moves to the admin who registered it last
   assert.equal(await prisma.adminPushDevice.count({ where: { expoPushToken: t } }), 0);
 });
 
-test('register with a login from before a password reset, or while a password change is due, is refused (401); a login after it is fine; delete is not blocked', async () => {
+test('register with a login from before a password reset, or while a password change is due, is refused (401 signed out, 403 password change); a login in the same second as the change is fine; delete is not blocked', async () => {
   const a = await admin('OWNER');
   const t = tok();
   await prisma.adminUser.update({ where: { id: a.id }, data: { passwordChangedAt: new Date(Date.now() + 5_000) } });
@@ -168,10 +168,14 @@ test('register with a login from before a password reset, or while a password ch
   // A login made after the change (token issued later than passwordChangedAt) goes through.
   await prisma.adminUser.update({ where: { id: a.id }, data: { passwordChangedAt: new Date(Date.now() - 60_000) } });
   assert.equal((await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t, platform: 'ios' })).status, 200);
+  // iat equal to passwordChangedAt in the same second: the new login, allowed.
+  const iat = JSON.parse(Buffer.from(a.token.split('.')[1], 'base64url').toString()).iat;
+  await prisma.adminUser.update({ where: { id: a.id }, data: { passwordChangedAt: new Date(iat * 1000 + 400) } });
+  assert.equal((await call('POST', '/admin/me/push-device', a.token, { expoPushToken: tok(), platform: 'ios' })).status, 200);
   await prisma.adminUser.update({ where: { id: a.id }, data: { mustChangePassword: true } });
   const t2 = tok();
   const must = await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t2, platform: 'ios' });
-  assert.equal(must.status, 401); assert.equal(must.body.code, 'PASSWORD_CHANGE_REQUIRED');
+  assert.equal(must.status, 403); assert.equal(must.body.code, 'PASSWORD_CHANGE_REQUIRED');
   assert.equal(await prisma.adminPushDevice.count({ where: { expoPushToken: t2 } }), 0);
 });
 

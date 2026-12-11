@@ -30,7 +30,7 @@ export const GEO_FIX_USABLE_MS = 60_000;
 export const GEO_COARSE_M = 150;
 /** fixAt is kept only when it is within a day of now. */
 export const GEO_FIX_KEEP_MS = 24 * 3_600_000;
-/** A fix's own time must be no more than this ahead of now, nor older than the second. */
+/** A fix's own time must be no more than this ahead of now. */
 export const GEO_FIX_FUTURE_MS = 30_000;
 export const GEO_ACCURACY_MAX_M = 5_000;
 /** The same ride, driver and tap once in this many seconds. */
@@ -103,9 +103,10 @@ export function judgeTap(
 
   if (!sent) return { ...base, result: 'oldapp', distanceM: null, streamDistanceM: null };
   if (mocked) return { ...base, result: 'fake', distanceM, streamDistanceM };
-  if (stale && lat !== null && lng !== null && !futureFixAt && !badFixAt) return { ...base, result: 'stale', distanceM: null, streamDistanceM: null };
+  if (stale && lat !== null && lng !== null) return { ...base, result: 'stale', distanceM: null, streamDistanceM: null };
   if (distanceM === null) return { ...base, result: 'nofix', distanceM, streamDistanceM };
-  // A fix this unsure is never near, whatever its distance.
+  // The pin's own coordinates are a fake whatever the accuracy says; then a fix this unsure is never near.
+  if (lat === pickup.lat && lng === pickup.lng) return { ...base, result: 'fake', distanceM, streamDistanceM };
   if (accuracyM !== null && accuracyM > GEO_COARSE_M) return { ...base, result: 'coarse', distanceM, streamDistanceM };
   // The car can go 25 m/s between the point and the fix: the allowance grows with the gap between their two times.
   // When the point is newer than the fix, the gap is the larger of (fix to point) and (point to now).
@@ -116,7 +117,6 @@ export function judgeTap(
     gapS = (pointMs > fixMs ? Math.max(pointMs - fixMs, now - pointMs) : fixMs - pointMs) / 1000;
   }
   if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M + GEO_MISMATCH_MPS * gapS) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
-  if (lat === pickup.lat && lng === pickup.lng) return { ...base, result: 'fake', distanceM, streamDistanceM };
   return { ...base, result: distanceM > radiusM ? 'far' : 'near', distanceM, streamDistanceM };
 }
 

@@ -68,7 +68,7 @@ export async function handleAdminPushRoute(req: IncomingMessage, res: ServerResp
         return true;
       }
       if (admin.mustChangePassword === true) {
-        sendJson(res, 401, { error: 'Set a new password first.', code: 'PASSWORD_CHANGE_REQUIRED' });
+        sendJson(res, 403, { error: 'Set a new password first.', code: 'PASSWORD_CHANGE_REQUIRED' });
         return true;
       }
     }

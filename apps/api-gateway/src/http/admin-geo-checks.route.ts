@@ -7,13 +7,13 @@ import { sendJson } from './utils';
  * Where drivers were when they tapped "I've arrived" and "Start trip" (rides/geo-check.ts), for the admin:
  *
  *   GET /admin/rides/:id/geo-checks    { checks: [{ kind, result, distanceM, accuracyM, mocked, lat, lng, at, streamDistanceM, fixAt, appFar, radiusM }] }, oldest first (the newest 200)
- *   GET /admin/drivers/:id/geo-checks  { total, far, fake, mismatch, last30Days: { total, near, far, fake, mismatch, nofix, oldapp } }
+ *   GET /admin/drivers/:id/geo-checks  { total, far, fake, mismatch, last30Days: { total, near, far, fake, mismatch, nofix, oldapp, stale, coarse } }
  *
  * Behind the admin sign-in like every /admin route (the support-desk and switch doors in index.ts run before it).
  */
 export interface AdminGeoChecksDeps { jwtSecret: string; adminApiKey: string }
 
-const RESULTS = ['near', 'far', 'fake', 'mismatch', 'nofix', 'oldapp'] as const;
+const RESULTS = ['near', 'far', 'fake', 'mismatch', 'nofix', 'oldapp', 'stale', 'coarse'] as const;
 const MAX_CHECKS = 200;
 const DAY_MS = 86_400_000;
 
@@ -23,7 +23,7 @@ async function countsBy(driverId: string, since?: Date): Promise<Record<(typeof 
     where: { driverId, ...(since ? { createdAt: { gte: since } } : {}) },
     _count: { _all: true },
   });
-  const out = { total: 0, near: 0, far: 0, fake: 0, mismatch: 0, nofix: 0, oldapp: 0 };
+  const out = { total: 0, near: 0, far: 0, fake: 0, mismatch: 0, nofix: 0, oldapp: 0, stale: 0, coarse: 0 };
   for (const r of rows) {
     if ((RESULTS as readonly string[]).includes(r.result)) out[r.result as (typeof RESULTS)[number]] = r._count._all;
     out.total += r._count._all;

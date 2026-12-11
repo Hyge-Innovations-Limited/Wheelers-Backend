@@ -342,7 +342,7 @@ async function askReverse(lat: number, lng: number, key: string): Promise<SpotNa
 /* ── naming a spot, Google first (Timi, 11 Dec 2026) ───────────────────── */
 
 /**
- * SPOT_NAMES=google (default, when the server has a Google key) | own. Google's Geocoding is asked FIRST for a spot's
+ * SPOT_NAMES=google (opt-in, needs a Google key) | own (default, also when unset). Google's Geocoding is asked FIRST for a spot's
  * name; own is today's order only (ours + road, TomTom). Not tied to GOOGLE_PLACES_FALLBACK.
  *
  * What keeps the cost down:
