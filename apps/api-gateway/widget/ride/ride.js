@@ -4494,16 +4494,16 @@
     waitRideId = waiting ? (s.rideId || null) : null;
     if (!waiting) {
       if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
-      // WAITING_PRICE off (Timi, 11 Dec 2026): a sheet-wait left in a cached old page is put away.
-      if (W.$('sheet-wait') && !W.$('sheet-wait').hidden) closeSheets();
+      // WAITING_PRICE off (Timi, 11 Dec 2026): a sheet-wait left in a cached old page is only hidden (closeSheets would close the real sheets).
+      W.show(W.$('sheet-wait'), false);
       return;
     }
     var serverNow = Date.parse(w.now);
     if (isFinite(serverNow)) waitSkewMs = serverNow - Date.now();
     tickWaiting();
     if (!waitTimer) waitTimer = setInterval(tickWaiting, 1000);
-    // A cached old page may still have the price sheet: it never stays open.
-    if (W.$('sheet-wait') && !W.$('sheet-wait').hidden) closeSheets();
+    // A cached old page may still have the price sheet: it is hidden, never opened.
+    W.show(W.$('sheet-wait'), false);
   }
 
   function waitSet(id, text) { var node = W.$(id); if (node) node.textContent = text; }

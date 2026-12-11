@@ -40,7 +40,7 @@ function makeElement(id) {
 
 
 /** The page, loaded. `server.state` is what /ride-page/state answers; `server.accept` answers /ride-page/accept. */
-async function loadPage(server) {
+async function loadPage(server, opts = {}) {
   const elements = {};
   const timers = [];
   const clock = { skew: 0 };
@@ -68,7 +68,7 @@ async function loadPage(server) {
   history.onMove = () => (winListeners.popstate || []).forEach((fn) => fn({ state: history.state }));
   const document = {
     hidden: false, activeElement: null, body: makeElement('body'), head: makeElement('head'),
-    getElementById(id) { return (elements[id] = elements[id] || makeElement(id)); },
+    getElementById(id) { if ((opts.missing || []).includes(id)) return null; return (elements[id] = elements[id] || makeElement(id)); },
     createElement() { return makeElement(''); },
     createElementNS() { return makeElement(''); },
     createTextNode(t) { return { textContent: t }; },
@@ -263,6 +263,16 @@ test('free server: after 5 minutes "Waiting time 8:20", no sheet opens, no offer
   assert.equal(page.el('sheet-wait').hidden, true);
   assert.equal(server.sent.length, 0);
   assert.equal(page.calls.filter((c) => c.url === '/ride-page/waiting').length, 0);
+});
+
+test('a new page (no sheet-wait, no d-wait-act in the markup): nothing throws, the card still runs', async () => {
+  const state = arrived(500, { ngnPerMinute: 0, deal: deal() });
+  const page = await loadPage(makeServer(state), { missing: ['sheet-wait', 'd-wait-act'] });
+  assert.equal(page.el('d-wait').hidden, false);
+  assert.equal(page.el('d-wait-figure').textContent, '8:20');
+  state.trip.status = 'IN_PROGRESS';
+  await page.poll();
+  assert.equal(page.el('d-wait').hidden, true);
 });
 
 test('free server: no deal at all and ngnPerMinute 0 still shows the card', async () => {
