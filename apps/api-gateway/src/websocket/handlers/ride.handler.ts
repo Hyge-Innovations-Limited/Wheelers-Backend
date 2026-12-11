@@ -1316,7 +1316,8 @@ export async function handleRideMessage(
     } else {
       throw new Error('This ride cannot be rated.');
     }
-    if (!revieweeId) throw new Error('This ride cannot be rated.');
+    // A user who is both rider and driver can accept their own request: never let them rate themselves.
+    if (!revieweeId || revieweeId === auth.userId) throw new Error('This ride cannot be rated.');
 
     const event = FeedbackLoggedEvent.parse({
       eventType: 'FEEDBACK_LOGGED',

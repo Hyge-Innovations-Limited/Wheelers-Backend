@@ -85,6 +85,9 @@ export const complianceClient = {
     rating: number;
     comment?: string;
   }): Promise<{ applied: boolean; average: number; count: number } | null> => {
+    // Nobody rates themselves (a user who is both rider and driver on their own ride): store nothing, move nothing.
+    // The consumer treats null as "not applied", so the escrow rating is skipped too.
+    if (data.reviewerId === data.revieweeId) return null;
     try {
       await prisma.feedback.create({ data });
     } catch (error) {
