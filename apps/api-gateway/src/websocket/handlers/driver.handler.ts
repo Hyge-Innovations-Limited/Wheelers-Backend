@@ -30,17 +30,11 @@ function requireNumber(payload: Record<string, unknown>, key: string): number {
 function resolveDriverId(payload: Record<string, unknown>, auth: GatewayAuthContext): string {
   // The signed-in driver, always: a driverId in the message never makes this socket another driver.
   if (auth.driverId) return auth.driverId;
-  const fromPayload = getString(payload, 'driverId');
-  if (fromPayload && auth.role !== 'RIDER') return fromPayload;
 
   // Never fall back to auth.userId here: Driver.id is its own uuid and never
   // equals User.id, so doing so publishes an id that matches no Driver row and
   // every downstream persist silently no-ops.
-  if (auth.role === 'DRIVER' || auth.role === 'BOTH') {
-    throw new Error('No driver profile found for this account.');
-  }
-
-  throw new Error('driverId is required for driver events');
+  throw new Error('No driver profile found for this account.');
 }
 
 /** Is this ride this driver's, live right now? Remembered a minute (GPS comes every few seconds). */
