@@ -366,6 +366,13 @@ function normalizeOpenedByRole(value: unknown): 'rider' | 'driver' {
   return 'rider';
 }
 
+/** At most 200 code points (never half an emoji), with no lone surrogate left for the database to refuse. */
+function capReason(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const whole = text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+  return Array.from(whole).slice(0, 200).join('');
+}
+
 export async function handleRideMessage(
   type: string,
   payload: Record<string, unknown>,
@@ -954,6 +961,9 @@ export async function handleRideMessage(
         ? Boolean(auth.driverId) && ride.driverId === auth.driverId
         : ride.riderId === auth.userId;
       if (!isParty) throw new Error('This ride is not yours to cancel.');
+      // The row is already CANCELLED but still carries its driver: that driver cancelling again would send the rider
+      // "your driver had to cancel" again and re-open the dead ride in the chat. Answered, nothing published.
+      if (ride.status === 'CANCELLED' && cancelledBy === 'driver') return { type: 'ride:cancel:accepted', payload: { rideId } };
       // A group trip the driver leaves: every seat they had goes back to its own search (rides/group-trip.ts).
       if (ride.groupRole === 'TRIP' && cancelledBy === 'driver' && auth.driverId && redis) {
         try {
@@ -976,19 +986,30 @@ export async function handleRideMessage(
 
     // The driver is the ride's own. Only with no driver on the row yet, a driver the rider was booking (one with a
     // price on this ride) may be named, so they hear it; never just any driver.
-    let driverId: string | undefined = ride?.driverId ?? (cancelledBy === 'driver' ? auth.driverId ?? undefined : undefined);
+    // A ride already CANCELLED had its driver told on the first cancel: a repeat names nobody from the row, so it
+    // cannot alert them again or put them back ONLINE (the cleanup still runs, it never needed the driver).
+    const alreadyCancelled = ride?.status === 'CANCELLED';
+    let driverId: string | undefined = alreadyCancelled ? undefined : ride?.driverId ?? (cancelledBy === 'driver' ? auth.driverId ?? undefined : undefined);
     const namedDriver = getString(payload, 'driverId');
-    // With no ride row nobody vouches for a named driver, so none is named.
+    // With no ride row nobody vouches for a named driver, so none is named. Only a bidder whose bid is still open.
     if (ride && !driverId && namedDriver) {
-      if ((await driverBidClient.findByRide(rideId).catch(() => [])).some((bid) => bid.driverId === namedDriver)) driverId = namedDriver;
+      if ((await driverBidClient.findByRide(rideId).catch(() => [])).some((bid) => bid.driverId === namedDriver && (bid.status === 'PENDING' || bid.status === 'DECLINED'))) driverId = namedDriver;
+      // A bidder who has since been booked on another ride is not named (naming sets them ONLINE mid-trip and alerts
+      // them). The lookup failing: not named. Naming is a courtesy; the consumer still tells every open bidder.
+      if (driverId) {
+        const busyWith = await rideClient.findActiveByDriver(namedDriver).then((active) => active, () => 'unknown' as const);
+        if (busyWith === 'unknown' || (busyWith && busyWith.id !== rideId)) driverId = undefined;
+      }
     }
+    // Free text goes to a driver's alert and into cancelReason: kept short, never refused.
+    const cancelReasonText = capReason(getString(payload, 'reason'));
 
     // A rider in a group with no driver yet: their seat is written cancelled now, so a booking at this same moment
     // never takes it (the group goes on without them). Booked meanwhile: it is a booked seat's cancel, with its driver.
     if (ride?.groupRole === 'SEAT' && cancelledBy === 'rider' && !ride.driverId) {
       const wrote = await prisma.ride.updateMany({
         where: { id: rideId, driverId: null, status: { in: ['REQUESTED', 'MATCHING'] } },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledBy: 'rider', cancelStage: 'BEFORE_MATCH', cancelReason: getString(payload, 'reason') ?? 'Rider cancelled' },
+        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledBy: 'rider', cancelStage: 'BEFORE_MATCH', cancelReason: cancelReasonText ?? 'Rider cancelled' },
       }).catch(() => ({ count: 0 }));
       if (wrote.count === 0) driverId = (await rideClient.findById(rideId).catch(() => null))?.driverId ?? driverId;
     }
@@ -998,7 +1019,7 @@ export async function handleRideMessage(
       rideId,
       riderId,
       driverId,
-      reason: getString(payload, 'reason'),
+      reason: cancelReasonText,
       cancelledBy,
       driverUserId: cancelledBy === 'driver' ? auth.userId : undefined,
       timestamp,
@@ -1010,9 +1031,19 @@ export async function handleRideMessage(
       : false;
     if (noShow) console.info('[ride] cash no-show', { rideId, riderId });
 
+    // The same cancel sent again within 30 s on a ride that is already CANCELLED (a resend) is answered and not published
+    // again. A live row always publishes: a driver re-matched to the same ride can cancel twice inside 30 s. No row: no
+    // dedupe. Redis down: publish anyway.
+    const cancelSentKey = `ride:${rideId}:cancel-sent:${cancelledBy}${cancelledBy === 'driver' ? `:${auth.driverId ?? auth.userId}` : ''}`;
+    if (redis && alreadyCancelled) {
+      const first = await redis.setIfNotExists(cancelSentKey, '1', 30).catch(() => true);
+      if (!first) return { type: 'ride:cancel:accepted', payload: { rideId } };
+    }
+
     try {
       await publisher.publishRideEvent(event);
     } catch (error) {
+      if (redis && alreadyCancelled) await redis.del(cancelSentKey).catch(() => undefined);
       // Not cancelled after all: the search is not over.
       if (cancelledBy === 'rider' && redis) await clearSearchEnded(redis, rideId);
       throw error;
