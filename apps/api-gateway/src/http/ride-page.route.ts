@@ -1239,7 +1239,8 @@ function readPlace(value: unknown, label: string): RouteStop {
   const place = isRecord(value) ? value : null;
   const lat = Number(place?.lat);
   const lng = Number(place?.lng);
-  const address = typeof place?.address === 'string' ? place.address.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
+  const address = typeof place?.address === 'string' ? Array.from(cleanFreeText(place.address.slice(0, 800)).replace(/\s+/g, ' ').trim()).slice(0, 200).join('').trim() : '';
   // Nigeria, roughly: a place from anywhere else is a mistake (or a made-up request).
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 3 || lat > 14.5 || lng < 2 || lng > 15 || !address) {
     throw new PageError(`Pick the ${label} from the list.`, 400, 'PLACE_INVALID');

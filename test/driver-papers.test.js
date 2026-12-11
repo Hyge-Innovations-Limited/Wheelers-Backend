@@ -425,3 +425,43 @@ test('a driver with no name on their account takes the name on their licence; on
     await prisma.user.deleteMany({ where: { id: { in: [nameless.user.id, named.user.id] } } });
   }
 });
+
+test('a huge spaced legal name or licence number is refused as before, fast; real ones are unchanged', () => {
+  const { readLegalName, readDriverDetails } = require('../apps/api-gateway/dist/http/driver-papers.route.js');
+  const t0 = process.hrtime.bigint();
+  const hugeName = readLegalName({ legalName: 'Adebayo ' + ' y'.repeat(1_000_000) });
+  const hugeLicence = readDriverDetails({ legalName: 'Adebayo Tunde', licenceNumber: 'AB ' + ' 1'.repeat(1_000_000), licenceExpiresOn: inDays(400) }, new Date());
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge text was scanned');
+  assert.equal(hugeName.ok, false); assert.equal(hugeName.code, 'BAD_NAME');
+  assert.equal(hugeLicence.ok, false); assert.equal(hugeLicence.code, 'BAD_LICENCE_NUMBER');
+  assert.deepEqual(readLegalName({ legalName: '  Adebayo   Tunde Okafor ' }), { ok: true, legalName: 'Adebayo Tunde Okafor' });
+  assert.equal(readLegalName({ legalName: 'A '.repeat(60) }).code, 'BAD_NAME', 'too long as before');
+  assert.equal(readDriverDetails({ legalName: 'Adebayo Tunde', licenceNumber: 'abc 12345 de67', licenceExpiresOn: inDays(400) }, new Date()).details.licenceNumber, 'ABC12345DE67');
+});
+
+test('only the raw-length checks refuse these: a name or number padded with spaces past four times its maximum', () => {
+  const { readLegalName, readDriverDetails } = require('../apps/api-gateway/dist/http/driver-papers.route.js');
+  const licence = (licenceNumber) => readDriverDetails({ legalName: 'Adebayo Tunde', licenceNumber, licenceExpiresOn: inDays(400) }, new Date());
+  // Over the raw limit (327 and 88 characters): refused, though they clean to a valid "Ada Obi" and "AB123456".
+  assert.equal(readLegalName({ legalName: 'Ada Obi' + ' '.repeat(320) }).code, 'BAD_NAME');
+  assert.equal(licence('AB123456' + ' '.repeat(80)).code, 'BAD_LICENCE_NUMBER');
+  // Right at the raw limit (320 and 80 characters): accepted, as before.
+  assert.deepEqual(readLegalName({ legalName: 'Ada Obi' + ' '.repeat(313) }), { ok: true, legalName: 'Ada Obi' });
+  assert.equal(licence('AB123456' + ' '.repeat(72)).details.licenceNumber, 'AB123456');
+});
+
+test('a paper number: a huge whitespace-heavy one is cut fast to 60; a real one and a NUL case', async () => {
+  const d = await driver();
+  const send = (body) => call(d.token, 'POST', '/drivers/papers', body);
+  const t0 = process.hrtime.bigint();
+  const huge = await send({ type: 'insurance', file: pdf(), expiresOn: inDays(200), number: 'POL ' + ' x'.repeat(18_000_000) });
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.equal(huge.status, 200, JSON.stringify(huge.body));
+  assert.ok(ms < 1000, `took ${ms} ms`);
+  const hugeNumber = paper(huge.body, 'insurance').document.number;
+  assert.ok(hugeNumber.length <= 60 && hugeNumber.startsWith('POL x x'));
+  const real = await send({ type: 'insurance', file: pdf(), expiresOn: inDays(200), number: '  POL/2026   /00123  ' });
+  assert.equal(paper(real.body, 'insurance').document.number, 'POL/2026 /00123');
+  const nul = await send({ type: 'insurance', file: pdf(), expiresOn: inDays(200), number: 'POL\u0000-9' });
+  assert.equal(paper(nul.body, 'insurance').document.number, 'POL-9');
+});

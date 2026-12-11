@@ -469,3 +469,17 @@ test('a ride for later keeps its trip details (box switched on) and its search g
     await prisma.ride.deleteMany({ where: { id: { in: rideIds } } }).catch(() => {});
   }
 });
+
+test('a place with a huge, whitespace-heavy address is cut fast to 200 characters; a real address is unchanged', async () => {
+  const { deps } = world();
+  deps.routePlanner = plannerFor([]);
+  const rider = await makeRider();
+  const t0 = process.hrtime.bigint();
+  const priced = await call(deps, rider, 'POST', '/ride-page/route', { pickup: { ...YABA, address: 'Yaba market ' + ' x'.repeat(20_000_000) }, destination: VI });
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 1500, `took ${ms} ms`);
+  assert.equal(priced.status, 200, JSON.stringify(priced.body));
+  assert.ok(priced.body.places.pickup.address.length <= 200 && priced.body.places.pickup.address.startsWith('Yaba market x x'));
+  const plain = await call(deps, rider, 'POST', '/ride-page/route', { pickup: { ...YABA, address: '  12  Herbert Macaulay Way,\tYaba ' }, destination: VI });
+  assert.equal(plain.body.places.pickup.address, '12 Herbert Macaulay Way, Yaba');
+});

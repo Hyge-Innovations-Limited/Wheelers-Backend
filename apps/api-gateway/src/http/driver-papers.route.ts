@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { DRIVER_PAPERS, DRIVER_PAPER_NEEDS, DRIVER_PAPER_SOON_DAYS, driverPaper, type DriverPaper } from '@wheleers/config';
-import { driverClient, driverPaperClient } from '@wheleers/db';
+import { cleanFreeText, driverClient, driverPaperClient } from '@wheleers/db';
 import { verifyLocalAccessToken } from '../auth/local';
 import { notifyAdminsLater } from '../admin/push';
 import { logActivity } from '../analytics/log-activity';
@@ -60,10 +60,21 @@ export function papersRequiredFrom(): Date | null {
 
 export type DriverDetails = { legalName: string; licenceNumber: string; licenceExpiresOn: Date };
 
+/** A paper's number (a permit, a policy): kept to this many characters, read from the first PAPER_NUMBER_RAW of what was sent. */
+const PAPER_NUMBER_MAX = 60;
+const PAPER_NUMBER_RAW = PAPER_NUMBER_MAX * 4;
+const NAME_MAX = 80;
+/** Four times the longest name: room for the spaces a real person types, nothing like a huge body. */
+const NAME_RAW_MAX = NAME_MAX * 4;
+const LICENCE_MAX = 20;
+const LICENCE_RAW_MAX = LICENCE_MAX * 4;
+
 /** The full name as on the licence, cleaned and checked. */
 export function readLegalName(body: Record<string, unknown>): { ok: true; legalName: string } | { ok: false; error: string; code: string } {
-  const legalName = (getString(body, 'legalName') ?? '').replace(/\s+/g, ' ').trim();
-  if (legalName.length < 5 || legalName.length > 80 || !legalName.includes(' ') || !/^[\p{L}][\p{L} .'’-]*$/u.test(legalName)) {
+  const rawName = getString(body, 'legalName') ?? '';
+  // Text over NAME_RAW_MAX is refused without being scanned (cleaning all of a huge body would freeze the server).
+  const legalName = rawName.length > NAME_RAW_MAX ? '' : rawName.replace(/\s+/g, ' ').trim();
+  if (legalName.length < 5 || legalName.length > NAME_MAX || !legalName.includes(' ') || !/^[\p{L}][\p{L} .'’-]*$/u.test(legalName)) {
     return { ok: false, error: 'Enter your full name as it is on your licence: first name and surname.', code: 'BAD_NAME' };
   }
   return { ok: true, legalName };
@@ -74,7 +85,9 @@ export function readDriverDetails(body: Record<string, unknown>, today: Date): {
   const name = readLegalName(body);
   if (!name.ok) return name;
   const { legalName } = name;
-  const licenceNumber = (getString(body, 'licenceNumber') ?? '').replace(/\s+/g, '').toUpperCase();
+  const rawLicence = getString(body, 'licenceNumber') ?? '';
+  // Over LICENCE_RAW_MAX: refused as it would be at its cleaned length (no scan of a huge text).
+  const licenceNumber = rawLicence.length > LICENCE_RAW_MAX ? '' : rawLicence.replace(/\s+/g, '').toUpperCase();
   const licenceExpiresOn = parseDay(body.licenceExpiresOn);
   if (!/^[A-Z0-9]{6,20}$/.test(licenceNumber)) {
     return { ok: false, error: 'Enter the licence number as it is on your licence: letters and numbers only.', code: 'BAD_LICENCE_NUMBER' };
@@ -254,7 +267,10 @@ export async function handleDriverPapersRoute(req: IncomingMessage, res: ServerR
         return true;
       }
     }
-    const number = paper.numbered ? ((getString(body, 'number') ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || null) : null;
+    // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
+    const number = paper.numbered
+      ? (Array.from(cleanFreeText((getString(body, 'number') ?? '').slice(0, PAPER_NUMBER_RAW)).replace(/\s+/g, ' ').trim()).slice(0, PAPER_NUMBER_MAX).join('').trim() || null)
+      : null;
 
     try {
       const fileKey = await deps.kycStorage.upload({ driverId: driver.id, type: `paper-${paper.type}`, imageBuffer: bytes, mimeType: fileType });
