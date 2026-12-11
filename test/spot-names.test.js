@@ -61,7 +61,9 @@ test.beforeEach(() => {
   console.warn = () => {};
   redis = fakeRedis(); useGoogleCounter(redis.send); wakeGoogle(); wakeTomTom();
   process.env.GOOGLE_MAPS_API_KEY = 'test-google-key'; process.env.TOMTOM_API_KEY = 'test-tomtom-key';
+  // Google first is opt-in (SPOT_NAMES=google); the tests below that want it run with it on.
   for (const k of ['SPOT_NAMES', 'GOOGLE_NAMES_DAILY_MAX', 'GOOGLE_NAMES_USER_DAILY_MAX', 'GOOGLE_REVERSE_WAIT_MS', 'SEARCH_PROVIDER', 'GOOGLE_PLACES_FALLBACK']) delete process.env[k];
+  process.env.SPOT_NAMES = 'google';
   install();
 });
 test.afterEach(() => {
@@ -185,6 +187,32 @@ test('SPOT_NAMES=own is exactly today: Google not asked; ours + road first, then
   assert.equal(await nameForSpot(6.52, 3.38), 'Bode Thomas Street, Aguda');
   assert.equal(calls.google, 0);
   assert.equal(redis.store.size, 0);
+});
+
+test('SPOT_NAMES unset behaves as own: Google is not asked and nothing is counted', async () => {
+  delete process.env.SPOT_NAMES;
+  assert.equal(await nameForSpot(SPOT.lat, SPOT.lng, 'u1'), 'Bode Thomas Street, Aguda');
+  assert.equal(calls.google, 0); assert.equal(redis.store.size, 0);
+  process.env.SPOT_NAMES = 'garbage';
+  await nameForSpot(6.52, 3.38, 'u1');
+  assert.equal(calls.google, 0);
+});
+
+test('a rider over the names cap makes no further Google calls through /places/reverse (the old reverse call is not made either)', async () => {
+  process.env.GOOGLE_PLACES_FALLBACK = 'on';
+  process.env.GOOGLE_NAMES_USER_DAILY_MAX = '1';
+  fakes.google = () => ok({ status: 'ZERO_RESULTS', results: [] });
+  fakes.tomtom = () => ok({ addresses: [] });
+  const s = await serve({ jwtSecret: SECRET });
+  const token = createLocalAccessToken('rider-capped', SECRET);
+  passthrough = `http://127.0.0.1:${s.port}`;
+  const call = (lat, lng) => fetch(`${passthrough}/places/reverse?lat=${lat}&lng=${lng}`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.json());
+  try {
+    await call(6.5100, 3.3600); // the rider's one name
+    const before = calls.google;
+    await call(6.5200, 3.3700); await call(6.5300, 3.3800); // over the cap
+    assert.equal(calls.google, before, 'no Google call once the rider is over the cap');
+  } finally { passthrough = ''; await s.close(); }
 });
 
 test('no Google key: today\'s order, whatever SPOT_NAMES says', async () => {

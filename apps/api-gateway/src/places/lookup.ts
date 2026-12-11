@@ -214,7 +214,7 @@ export async function nameForSpot(lat: number, lng: number, who?: string): Promi
     askService<{ place?: FoundPlace | null; area?: FoundPlace | null }>(`/near?lat=${lat}&lng=${lng}`).catch((error) => { warn('places-service did not name the spot', error); return null; }),
     roadAt(lat, lng).catch(() => null),
   ]);
-  // Google first (SPOT_NAMES=google, the default): its street, else the named place, then the area. Any trouble (slow,
+  // Google first (SPOT_NAMES=google; unset or own keeps our order): its street, else the named place, then the area. Any trouble (slow,
   // refusing, over a cap, no Redis, no street) goes on with ours and TomTom as before.
   let g: GoogleSpot | null = null;
   let googleTried = false; // Google was really asked for this spot (an answer, or a failure after the call)
@@ -225,7 +225,8 @@ export async function nameForSpot(lat: number, lng: number, who?: string): Promi
       const head = g.street ?? g.place;
       if (head && g.area && head.toLowerCase() !== g.area.toLowerCase()) return `${head}, ${g.area}`;
     } catch (error) {
-      if (error instanceof GoogleAsked) googleTried = true;
+      // Asked, or skipped by a cap (rider, day, Redis down): either way the old reverse call must not ask Google again.
+      if (error instanceof GoogleAsked || error instanceof GoogleSkipped) googleTried = true;
       if (!(error instanceof GoogleSkipped)) warn('Google did not name the spot', error); // a cap is not a failure
     }
   }

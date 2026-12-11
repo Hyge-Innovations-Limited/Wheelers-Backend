@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { adminClient, prisma } from '@wheleers/db';
 import { extractAdminId } from './admin-auth.route';
+import { verifyLocalAccessToken } from '../auth/local';
 import { readJsonBody, sendJson } from './utils';
 import { getString, isRecord } from '../utils/object';
 import type { RedisClient } from '../redis/client';
@@ -57,6 +58,20 @@ export async function handleAdminPushRoute(req: IncomingMessage, res: ServerResp
   }
 
   if (path === '/admin/me/push-device') {
+    // A login from before the password was changed or reset, or an admin who must change their password, may not
+    // register a phone (the same test as the door's adminSessionRefuses: iat against passwordChangedAt, in whole seconds).
+    if (method === 'POST') {
+      let iat = 0;
+      try { iat = verifyLocalAccessToken((req.headers.authorization ?? '').slice(7), deps.jwtSecret).iat; } catch { /* extractAdminId passed it already */ }
+      if (admin.passwordChangedAt && iat < Math.floor(admin.passwordChangedAt.getTime() / 1000)) {
+        sendJson(res, 401, { error: 'You were signed out. Sign in again.', code: 'SIGNED_OUT' });
+        return true;
+      }
+      if (admin.mustChangePassword === true) {
+        sendJson(res, 401, { error: 'Set a new password first.', code: 'PASSWORD_CHANGE_REQUIRED' });
+        return true;
+      }
+    }
     if (!(await allowed(deps.redis, `admin:push-device:${admin.id}`, 30, 900))) { sendJson(res, 429, TOO_MANY); return true; }
     const token = (getString(body, 'expoPushToken') ?? '').trim();
     if (!EXPO_TOKEN_PATTERN.test(token)) { sendJson(res, 400, { error: 'expoPushToken must be a valid Expo push token.', code: 'BAD_TOKEN' }); return true; }

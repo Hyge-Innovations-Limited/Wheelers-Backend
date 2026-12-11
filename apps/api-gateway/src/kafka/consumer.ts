@@ -1919,9 +1919,11 @@ export async function handleRideEvent(
     const phone = await whatsappRiderPhone(deps, event.riderId, event.rideId);
     if (phone && deps.whatsappNotifier) {
       await setActiveRide(deps.redisClient, event.riderId, event.rideId, IN_TRIP_ACTIVE_RIDE_TTL);
-      // Once per driver on the ride: a redelivered RIDE_ARRIVED says nothing more, but a second
-      // driver (the first pulled out) arriving is news.
-      if (!(await deps.redisClient.setIfNotExists(`ride:${event.rideId}:arrived:${event.driverId}`, '1', 6 * 60 * 60).catch(() => true))) return;
+    }
+    // Once per driver on the ride, for chat and app riders alike: a redelivered RIDE_ARRIVED says nothing more
+    // (no second socket event or push), but a second driver (the first pulled out) arriving is news. Redis down: send.
+    if (!(await deps.redisClient.setIfNotExists(`ride:${event.rideId}:arrived:${event.driverId}`, '1', 6 * 60 * 60).catch(() => true))) return;
+    if (phone && deps.whatsappNotifier) {
       // On the ride page, the page shows the car and the code: the chat gets it when they leave.
       if (await isRidePageOpen(deps.redisClient, event.riderId)) {
         await deferUntilPageLeft(deps.redisClient, event.riderId, { kind: 'arrived', rideId: event.rideId, driverId: event.driverId }).catch(() => undefined);
@@ -2000,7 +2002,10 @@ export async function handleRideEvent(
     const startedSeatOf = await tripOfSeat(deps.redisClient, event.rideId).catch(() => null);
     if (driverUserId && startedSeatOf) {
       await registry.sendToUser(driverUserId, 'ride:group_update', { tripId: startedSeatOf, rideId: event.rideId, seat: 'started' });
-      await tellTripRiders(deps, startedSeatOf, { rideId: event.rideId, kind: 'started' });
+      // Once per seat: a redelivered RIDE_STARTED does not tell the group's riders again. Redis down: tell.
+      if (await deps.redisClient.setIfNotExists(`ride:${event.rideId}:started-told`, '1', 24 * 60 * 60).catch(() => true)) {
+        await tellTripRiders(deps, startedSeatOf, { rideId: event.rideId, kind: 'started' });
+      }
     } else if (driverUserId) {
       await registry.sendToUser(driverUserId, 'ride:started', {
         rideId: event.rideId,

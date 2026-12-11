@@ -12,6 +12,7 @@ const { PrismaClient } = require('@prisma/client');
 const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
 const { handleRideMessage } = require('../apps/api-gateway/dist/websocket/handlers/ride.handler.js');
 const { geoChecksIdle, judgeTap, geoRadiusM, noteGeoCheck } = require('../apps/api-gateway/dist/rides/geo-check.js');
+const { driverPresence } = require('../packages/db/dist/index.js');
 const { handleAdminGeoChecksRoute } = require('../apps/api-gateway/dist/http/admin-geo-checks.route.js');
 
 const prisma = new PrismaClient();
@@ -139,7 +140,7 @@ test('a fix whose coordinates equal the pickup pin exactly is fake; 1 m away (no
   assert.deepEqual((await rows(r)).map((x) => x.result), ['fake', 'near']);
 });
 
-test('fixAt must be believable: 5 minutes old is fine; in the future by a minute or 20 minutes old is nofix; no time given is allowed', async () => {
+test('fixAt must be believable: 5 or 20 minutes old is stale, in the future by a minute is nofix; no time given is allowed', async () => {
   const d = await driver(); const r = await booked(d);
   const at = (ms) => new Date(Date.now() + ms).toISOString();
   await arrive(d, r, fix(north(40), { fixAt: at(-5 * 60_000) }));
@@ -148,7 +149,8 @@ test('fixAt must be believable: 5 minutes old is fine; in the future by a minute
   await arrive(d, r, fix(north(40), { fixAt: at(10_000) }));
   await arrive(d, r, { lat: north(40).lat, lng: north(40).lng, accuracyM: 5 });
   const got = await rows(r);
-  assert.deepEqual(got.map((x) => x.result), ['near', 'nofix', 'nofix', 'near', 'near']);
+  // Over 60 s old is stale (5 and 20 minutes); a time in the future is not believable (nofix); no time given is allowed.
+  assert.deepEqual(got.map((x) => x.result), ['stale', 'nofix', 'stale', 'near', 'near']);
   assert.equal(got[1].distanceM, null);
 });
 
@@ -323,7 +325,7 @@ test('geo.none (denied, off, timeout, error) is nofix, not oldapp; a message wit
   assert.equal((await rows(r))[0].distanceM, null);
 });
 
-test('fixAgeMs, the phone\'s own word, judges the age: over 10 minutes is nofix; a fixAt that looks off beside it is ignored, the distance and near/far kept', async () => {
+test('fixAgeMs, the phone\'s own word, judges the age: over 60 s is stale; a fixAt that looks off beside it is ignored, the distance and near/far kept', async () => {
   const d = await driver(); const r = await booked(d);
   const off = new Date(Date.now() - 3 * 3_600_000).toISOString(); // a phone clock three hours behind
   await arrive(d, r, fix(north(40), { fixAt: off, fixAgeMs: 2_000 }));
@@ -331,15 +333,15 @@ test('fixAgeMs, the phone\'s own word, judges the age: over 10 minutes is nofix;
   await arrive(d, r, fix(north(40), { fixAgeMs: 11 * 60_000 }));
   await arrive(d, r, fix(north(40), { fixAt: off })); // no fixAgeMs: fixAt is used, as before
   const got = await rows(r);
-  assert.deepEqual(got.map((x) => x.result), ['near', 'far', 'nofix', 'nofix']);
+  assert.deepEqual(got.map((x) => x.result), ['near', 'far', 'stale', 'stale']);
   assert.ok(Math.abs(got[0].distanceM - 40) <= 2); assert.equal(got[2].distanceM, null);
 });
 
-test('a fixAgeMs far too big to be a date (1e16) still records exactly one nofix row', async () => {
+test('a fixAgeMs far too big to be a date (1e16) still records exactly one stale row, with no fixAt', async () => {
   const d = await driver(); const r = await booked(d);
   await arrive(d, r, fix(north(40), { fixAgeMs: 1e16 }));
   const got = await rows(r);
-  assert.equal(got.length, 1); assert.equal(got[0].result, 'nofix'); assert.equal(got[0].fixAt, null);
+  assert.equal(got.length, 1); assert.equal(got[0].result, 'stale'); assert.equal(got[0].fixAt, null);
 });
 
 test('mismatch grows with the point\'s age: 300 m + 25 m/s of its age', async () => {
@@ -400,4 +402,100 @@ test('fixAgeMs: fixAt is stored as now minus the age; the mismatch allowance fol
   const d2 = await driver({ ...north(1_000), at: new Date(Date.now() - 5_000) }); const r2 = await booked(d2);
   await arrive(d2, r2, fix(north(5), { fixAgeMs: 0 }));
   assert.equal((await rows(r2))[0].result, 'mismatch');
+});
+
+test('a fix over 60 s old is stale, with its age kept; 30 s old is still used', async () => {
+  const d = await driver(); const r = await booked(d);
+  const before = Date.now();
+  await arrive(d, r, fix(north(10), { fixAgeMs: 90_000 }));
+  await arrive(d, r, fix(north(10), { fixAgeMs: 30_000 }));
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.result), ['stale', 'near']);
+  assert.equal(got[0].distanceM, null);
+  assert.ok(Math.abs(got[0].fixAt.getTime() - (before - 90_000)) < 3_000, 'the age is kept in fixAt');
+  assert.ok(got[0].lat !== null);
+});
+
+test('mismatch uses the Redis presence position (its own time) when the stream has nothing', async () => {
+  const d = await driver(); const r = await booked(d);
+  driverPresence.configure((...a) => redis.send(...a));
+  try {
+    await driverPresence.noteLocation(d.id, north(2_500).lat, north(2_500).lng);
+    await arrive(d, r, fix(north(20)));
+    const [row] = await rows(r);
+    assert.equal(row.result, 'mismatch'); assert.ok(row.streamDistanceM > 2_000);
+    // A position written 4 minutes ago still counts, with a wide allowance (300 m + 25 m/s x 240 s = 6300 m).
+    await driverPresence.noteLocation(d.id, north(2_500).lat, north(2_500).lng, Date.now() - 4 * 60_000);
+    await arrive(d, r, fix(north(20)));
+    assert.equal((await rows(r))[1].result, 'near');
+  } finally { await driverPresence.remove(d.id); driverPresence.configure(null); }
+});
+
+test('presence newer than a stream point wins; Redis presence down or hung never blocks or throws the recording', async () => {
+  const d = await driver({ ...north(2_500), at: new Date(Date.now() - 60_000) }); const r = await booked(d);
+  driverPresence.configure((...a) => redis.send(...a));
+  try {
+    await driverPresence.noteLocation(d.id, north(30).lat, north(30).lng); // now, near the fix
+    await arrive(d, r, fix(north(20)));
+    assert.equal((await rows(r))[0].result, 'near', 'the fresher presence point agrees; the older stream point is not used');
+  } finally { await driverPresence.remove(d.id); }
+  driverPresence.configure(() => Promise.reject(new Error('redis down')));
+  await arrive(d, r, fix(north(20)));
+  driverPresence.configure(() => new Promise(() => {}));
+  const started = Date.now();
+  await arrive(d, r, fix(north(20)));
+  driverPresence.configure(null);
+  assert.ok(Date.now() - started < 2_500);
+  assert.equal((await rows(r)).length, 3, 'all three recorded');
+});
+
+test('a fix with accuracy over 150 m is never near: coarse, accuracy kept', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, fix(north(10), { accuracyM: 200 }));
+  await arrive(d, r, fix(north(10), { accuracyM: 150 }));
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.result), ['coarse', 'near']);
+  assert.equal(got[0].accuracyM, 200);
+});
+
+test('fixAt is stored only when within a day of now', async () => {
+  const d = await driver(); const r = await booked(d);
+  await arrive(d, r, fix(north(10), { fixAt: new Date(Date.now() + 3 * 86_400_000).toISOString() }));
+  await arrive(d, r, fix(north(10), { fixAt: new Date(Date.now() - 3 * 86_400_000).toISOString() }));
+  await arrive(d, r, fix(north(10), { fixAgeMs: 2 * 86_400_000 }));
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.fixAt), [null, null, null]);
+});
+
+test('the dedupe key is freed when the write fails, so the next tap is recorded', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { prisma: gatewayPrisma } = require('../packages/db/dist/index.js');
+  const real = gatewayPrisma.geoCheck.create;
+  gatewayPrisma.geoCheck.create = async () => { throw new Error('db down'); };
+  try { await arrive(d, r, fix(north(10))); } finally { gatewayPrisma.geoCheck.create = real; }
+  assert.equal(await redis.get(`geo:tap:${r.id}:${d.id}:arrive`), null, 'key freed');
+  await arrive(d, r, fix(north(10)), publisher(), { keepDedupe: true });
+  assert.equal((await rows(r)).length, 1, 'the retry was recorded');
+});
+
+test('rows are capped per kind: 25 arrive rows do not stop a start row, and the 26th arrive is dropped', async () => {
+  const d = await driver(); const r = await booked(d, { status: 'ARRIVED' });
+  await prisma.geoCheck.createMany({ data: Array.from({ length: 25 }, () => ({ rideId: r.id, driverId: d.id, kind: 'arrive', result: 'near', radiusM: 100, pickupLat: 6.6, pickupLng: 3.35 })) });
+  await arrive(d, r, fix(north(10)));
+  noteGeoCheck('start', r, d.id, fix(north(10)), redis); await geoChecksIdle();
+  const got = await rows(r);
+  assert.equal(got.filter((x) => x.kind === 'arrive').length, 25);
+  assert.equal(got.filter((x) => x.kind === 'start').length, 1);
+});
+
+test('the not-recorded warning carries the error code or name, never its message (it can hold lat/lng)', async () => {
+  const d = await driver(); const r = await booked(d);
+  const { prisma: gatewayPrisma } = require('../packages/db/dist/index.js');
+  const real = gatewayPrisma.geoCheck.create;
+  const logged = [];
+  console.warn = (...a) => logged.push(JSON.stringify(a));
+  gatewayPrisma.geoCheck.create = async () => { throw Object.assign(new Error('bad row lat 6.5123 lng 3.3456'), { code: 'P2002' }); };
+  try { await arrive(d, r, fix(north(10))); } finally { gatewayPrisma.geoCheck.create = real; }
+  const text = logged.join(' ');
+  assert.match(text, /P2002/); assert.doesNotMatch(text, /6\.5123|3\.3456|bad row/);
 });

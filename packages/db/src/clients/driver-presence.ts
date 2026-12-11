@@ -42,6 +42,8 @@ let send: RedisSend | null = null;
 
 export interface PresenceRecord {
   seenAt: number;
+  /** When lat/lng were written (noteLocation); seenAt is also refreshed by pongs with no position. Null on records from before this field. */
+  posAt: number | null;
   lat: number | null;
   lng: number | null;
 }
@@ -63,7 +65,8 @@ function toRecord(values: unknown): PresenceRecord | null {
   const lat = values[1] == null ? NaN : Number(values[1]);
   const lng = values[2] == null ? NaN : Number(values[2]);
   const located = Number.isFinite(lat) && Number.isFinite(lng);
-  return { seenAt, lat: located ? lat : null, lng: located ? lng : null };
+  const posAt = values[3] == null ? NaN : Number(values[3]);
+  return { seenAt, posAt: Number.isFinite(posAt) && posAt > 0 ? posAt : null, lat: located ? lat : null, lng: located ? lng : null };
 }
 
 async function read(driverIds: string[]): Promise<Array<PresenceRecord | null>> {
@@ -71,7 +74,7 @@ async function read(driverIds: string[]): Promise<Array<PresenceRecord | null>> 
   const run = send;
   return Promise.all(
     driverIds.map((id) =>
-      run('HMGET', presenceKey(id), 'seenAt', 'lat', 'lng')
+      run('HMGET', presenceKey(id), 'seenAt', 'lat', 'lng', 'posAt')
         .then(toRecord)
         .catch(() => null),
     ),
@@ -118,7 +121,7 @@ export const driverPresence = {
     try {
       const key = presenceKey(driverId);
       const [, , , claimed] = await Promise.all([
-        send('HSET', key, 'seenAt', String(now), 'lat', String(lat), 'lng', String(lng)),
+        send('HSET', key, 'seenAt', String(now), 'lat', String(lat), 'lng', String(lng), 'posAt', String(now)),
         send('EXPIRE', key, String(PRESENCE_TTL_SECONDS)),
         send('GEOADD', GEO_KEY, String(lng), String(lat), driverId),
         send('SET', flushKey(driverId), '1', 'EX', String(DB_FLUSH_SECONDS), 'NX'),

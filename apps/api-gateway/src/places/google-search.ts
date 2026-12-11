@@ -355,7 +355,7 @@ async function askReverse(lat: number, lng: number, key: string): Promise<SpotNa
  */
 export interface GoogleSpot { street: string | null; place: string | null; area: string | null }
 
-export const spotNamesGoogle = (): boolean => process.env.SPOT_NAMES?.trim().toLowerCase() !== 'own' && Boolean(googleKey());
+export const spotNamesGoogle = (): boolean => process.env.SPOT_NAMES?.trim().toLowerCase() === 'google' && Boolean(googleKey());
 const reverseWaitMs = (): number => {
   const n = Number(process.env.GOOGLE_REVERSE_WAIT_MS);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2_500;

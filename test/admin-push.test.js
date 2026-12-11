@@ -158,6 +158,23 @@ test('a phone registers, and the token moves to the admin who registered it last
   assert.equal(await prisma.adminPushDevice.count({ where: { expoPushToken: t } }), 0);
 });
 
+test('register with a login from before a password reset, or while a password change is due, is refused (401); a login after it is fine; delete is not blocked', async () => {
+  const a = await admin('OWNER');
+  const t = tok();
+  await prisma.adminUser.update({ where: { id: a.id }, data: { passwordChangedAt: new Date(Date.now() + 5_000) } });
+  const old = await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t, platform: 'ios' });
+  assert.equal(old.status, 401); assert.equal(old.body.code, 'SIGNED_OUT');
+  assert.equal(await prisma.adminPushDevice.count({ where: { expoPushToken: t } }), 0, 'nothing registered');
+  // A login made after the change (token issued later than passwordChangedAt) goes through.
+  await prisma.adminUser.update({ where: { id: a.id }, data: { passwordChangedAt: new Date(Date.now() - 60_000) } });
+  assert.equal((await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t, platform: 'ios' })).status, 200);
+  await prisma.adminUser.update({ where: { id: a.id }, data: { mustChangePassword: true } });
+  const t2 = tok();
+  const must = await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t2, platform: 'ios' });
+  assert.equal(must.status, 401); assert.equal(must.body.code, 'PASSWORD_CHANGE_REQUIRED');
+  assert.equal(await prisma.adminPushDevice.count({ where: { expoPushToken: t2 } }), 0);
+});
+
 test('a re-registered dead token comes back on', async () => {
   const a = await admin('OWNER');
   const t = tok();
