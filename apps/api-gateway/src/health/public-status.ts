@@ -44,6 +44,7 @@ const dayHashKey = (day: string) => `status:day:${day}`;
 /** A gap longer than this between two recorded minutes: the gateway was not running (a restart is shorter). */
 const GAP_MS = 5 * MINUTE;
 const RIDES_FRESH_MS = 3 * MINUTE;
+const RIDES_SEEN_KEY = 'status:rides-seen';
 
 const RANK: Record<HealthStatus, number> = { up: 0, degraded: 1, down: 2 };
 const worse = (a: HealthStatus, b: HealthStatus): HealthStatus => (RANK[b] > RANK[a] ? b : a);
@@ -53,10 +54,14 @@ const worse = (a: HealthStatus, b: HealthStatus): HealthStatus => (RANK[b] > RAN
  * kept window but not lately, null when it never has (not run here: then it is not counted).
  */
 export async function rideServiceState(redis: RedisClient, now = Date.now()): Promise<'up' | 'down' | null> {
-  const samples = await zrange<VitalsSample>(redis, VITALS_KEY, 0);
-  const rides = samples.filter((s) => s.svc === 'ride-service');
-  if (rides.length === 0) return null;
-  return rides.some((s) => now - s.at <= RIDES_FRESH_MS) ? 'up' : 'down';
+  // The last 3 minutes only (the whole kept set is tens of thousands of entries); "ever seen" is its own key.
+  const recent = await zrange<VitalsSample>(redis, VITALS_KEY, now - RIDES_FRESH_MS);
+  if (recent.some((s) => s.svc === 'ride-service')) {
+    await redis.send('SET', RIDES_SEEN_KEY, String(now), 'EX', String(DAY_KEEP_SECONDS)).catch(() => undefined);
+    return 'up';
+  }
+  const seen = await redis.send('GET', RIDES_SEEN_KEY).catch(() => null);
+  return seen ? 'down' : null;
 }
 
 /** One minute's checks → a status per public part. */
@@ -79,12 +84,16 @@ async function countMinutes(redis: RedisClient, at: number, statuses: Record<Par
 
 async function closeIncident(redis: RedisClient, part: PartKey, open: OpenIncident, to: number): Promise<void> {
   const stored: StoredIncident = { part, from: open.from, to, worst: open.worst };
-  await redis.send('ZADD', INCIDENTS_KEY, String(open.from), JSON.stringify(stored));
+  // Only what the page would show is kept (review: slow blips that flap would fill the list).
+  if (worthShowing(stored)) await redis.send('ZADD', INCIDENTS_KEY, String(open.from), JSON.stringify(stored));
   await redis.send('HDEL', OPEN_KEY, part);
 }
 
 /** The leader, once a minute, after the checks. */
 export async function recordPublicMinute(redis: RedisClient, statuses: Record<PartKey, PartStatus>, now = Date.now()): Promise<void> {
+  // Once per clock minute, whoever is leader (two leaders around a hand-over would count it twice).
+  const first = await redis.send('SET', `status:minute:${Math.floor(now / MINUTE)}`, '1', 'NX', 'EX', '180');
+  if (first !== 'OK') return;
   // The gateway was not running for a while: those minutes were down for everyone.
   const lastAt = Number(await redis.send('GET', LAST_AT_KEY).catch(() => null)) || 0;
   if (lastAt > 0 && now - lastAt > GAP_MS) {
@@ -119,8 +128,8 @@ export async function recordPublicMinute(redis: RedisClient, statuses: Record<Pa
   await redis.send('ZREMRANGEBYSCORE', INCIDENTS_KEY, '-inf', String(now - INCIDENT_KEEP_MS));
 }
 
-async function readOpen(redis: RedisClient, part: PartKey): Promise<OpenIncident | null> {
-  const raw = await redis.send('HGET', OPEN_KEY, part).catch(() => null);
+async function readOpen(redis: RedisClient, part: PartKey, strict = false): Promise<OpenIncident | null> {
+  const raw = strict ? await redis.send('HGET', OPEN_KEY, part) : await redis.send('HGET', OPEN_KEY, part).catch(() => null);
   if (typeof raw !== 'string' || !raw) return null;
   try { return JSON.parse(raw) as OpenIncident; } catch { return null; }
 }
@@ -138,7 +147,9 @@ export function dayStatus(up: number, degraded: number, down: number): DayStatus
 }
 
 /** Shown on the page: any time a part was down, or slow for 5 minutes or more (one slow minute is not news). */
-const worthShowing = (i: { worst: PartStatus; from: number; to: number }) => i.worst === 'down' || i.to - i.from >= 5 * MINUTE;
+function worthShowing(i: { worst: PartStatus; from: number; to: number }): boolean {
+  return i.worst === 'down' || i.to - i.from >= 5 * MINUTE;
+}
 
 export interface PublicStatus {
   generatedAt: number;
@@ -150,7 +161,8 @@ export interface PublicStatus {
 export async function buildPublicStatus(redis: RedisClient, now = Date.now()): Promise<PublicStatus> {
   // Right now: the latest minute, if it is recent.
   let current: Partial<Record<PartKey, PartStatus>> = {};
-  const rawNow = await redis.send('GET', NOW_KEY).catch(() => null);
+  // A read that fails throws: the route keeps its last good answer rather than publishing "no data, no incidents".
+  const rawNow = await redis.send('GET', NOW_KEY);
   if (typeof rawNow === 'string') {
     try {
       const parsed = JSON.parse(rawNow) as { at: number; parts: Record<PartKey, PartStatus> };
@@ -160,7 +172,7 @@ export async function buildPublicStatus(redis: RedisClient, now = Date.now()): P
 
   const days = Array.from({ length: STATUS_DAYS }, (_, i) => dayKey(new Date(now - (STATUS_DAYS - 1 - i) * 24 * 3600_000)));
   const hashes = await Promise.all(days.map(async (day) => {
-    const raw = await redis.send('HGETALL', dayHashKey(day)).catch(() => null);
+    const raw = await redis.send('HGETALL', dayHashKey(day));
     const map: Record<string, number> = {};
     if (Array.isArray(raw)) for (let i = 0; i + 1 < raw.length; i += 2) map[String(raw[i])] = Number(raw[i + 1]) || 0;
     return map;
@@ -189,22 +201,27 @@ export async function buildPublicStatus(redis: RedisClient, now = Date.now()): P
   });
 
   // Incidents: closed ones from the list, open ones as ongoing; the same span across parts is one.
-  const stored = await zrange<StoredIncident>(redis, INCIDENTS_KEY, now - INCIDENT_KEEP_MS);
+  const rawIncidents = await redis.send('ZRANGEBYSCORE', INCIDENTS_KEY, String(now - INCIDENT_KEEP_MS), '+inf');
+  const stored: StoredIncident[] = [];
+  if (Array.isArray(rawIncidents)) for (const item of rawIncidents) { try { stored.push(JSON.parse(String(item)) as StoredIncident); } catch { /* skipped */ } }
   const all: Array<StoredIncident & { ongoing: boolean }> = stored.map((i) => ({ ...i, ongoing: false }));
   for (const part of PARTS) {
-    const open = await readOpen(redis, part.key);
+    const open = await readOpen(redis, part.key, true);
     if (open && now - open.last <= 3 * MINUTE) all.push({ part: part.key, from: open.from, to: open.last, worst: open.worst, ongoing: true });
   }
   const name = new Map(PARTS.map((p) => [p.key, p.name]));
   const grouped = new Map<string, PublicStatus['incidents'][number]>();
-  for (const i of all.filter((x) => x.ongoing || worthShowing(x))) {
-    const id = `${Math.floor(i.from / MINUTE)}:${i.ongoing ? 'open' : Math.floor(i.to / MINUTE)}`;
+  // Ongoing too: down, or slow for 5 minutes so far (one slow minute is not news, now or later).
+  for (const i of all.filter((x) => worthShowing(x))) {
+    const id = `${Math.floor(i.from / MINUTE)}:${i.ongoing ? 'open' : Math.floor(i.to / MINUTE)}:${i.worst}`;
     const g = grouped.get(id);
     if (g) {
       g.parts.push(name.get(i.part)!);
       g.status = worse(g.status, i.worst);
     } else {
-      grouped.set(id, { parts: [name.get(i.part)!], status: i.worst, from: i.from, to: i.ongoing ? null : i.to, minutes: Math.max(1, Math.round((i.to - i.from) / MINUTE)) });
+      // Times to the minute (exact milliseconds would tell the world our restarts to the second).
+      const minute = (t: number) => Math.floor(t / MINUTE) * MINUTE;
+      grouped.set(id, { parts: [name.get(i.part)!], status: i.worst, from: minute(i.from), to: i.ongoing ? null : minute(i.to), minutes: Math.max(1, Math.round((i.to - i.from) / MINUTE)) });
     }
   }
   const order = new Map(PARTS.map((p, idx) => [p.name, idx]));

@@ -24,7 +24,7 @@ function fakeRedis() {
     async send(cmd, ...a) {
       switch (cmd) {
         case 'GET': return kv.get(a[0]) ?? null;
-        case 'SET': kv.set(a[0], String(a[1])); return 'OK';
+        case 'SET': if (a.includes('NX') && kv.has(a[0])) return null; kv.set(a[0], String(a[1])); return 'OK';
         case 'EXPIRE': return 1;
         case 'HINCRBY': { const m = h(a[0]); m.set(a[1], String(Number(m.get(a[1]) ?? 0) + Number(a[2]))); return Number(m.get(a[1])); }
         case 'HSET': h(a[0]).set(a[1], String(a[2])); return 1;
@@ -62,12 +62,11 @@ test('the parts: the core checks for all; the ride service for booking and both 
 
 test('the ride service: never seen is not counted, seen lately is up, gone quiet is down', async () => {
   const redis = fakeRedis();
-  assert.equal(await ps.rideServiceState(redis, NOON), null);
-  await redis.send('ZADD', 'health:vitals', String(NOON - 10 * MIN), JSON.stringify({ at: NOON - 10 * MIN, svc: 'ride-service', id: 'a' }));
   await redis.send('ZADD', 'health:vitals', String(NOON - MIN), JSON.stringify({ at: NOON - MIN, svc: 'api-gateway', id: 'b' }));
-  assert.equal(await ps.rideServiceState(redis, NOON), 'down');
+  assert.equal(await ps.rideServiceState(redis, NOON), null, 'never seen');
   await redis.send('ZADD', 'health:vitals', String(NOON - MIN), JSON.stringify({ at: NOON - MIN, svc: 'ride-service', id: 'a' }));
   assert.equal(await ps.rideServiceState(redis, NOON), 'up');
+  assert.equal(await ps.rideServiceState(redis, NOON + 10 * MIN), 'down', 'seen before, quiet 10 minutes');
 });
 
 test('a day: 5 down minutes is down, any down or 15 slow is slow, nothing recorded is no data', () => {
@@ -111,10 +110,25 @@ test('slow for a minute or two is not news; slow for 5 minutes is shown; an ongo
   assert.equal(shown.length, 1);
   assert.equal(shown[0].parts.length, 5, 'the same span across all five parts is one incident');
   assert.equal(shown[0].status, 'degraded');
-  at = await minutes(redis, at, 2, ps.partStatuses([check('postgres', 'down')], 'up'));
+  // Unshown blips are not even kept.
+  assert.equal(redis.zsets.get('status:incidents').length, 5, 'the 6-minute one per part; the 2-minute one not stored');
+  // One slow minute going on now: not news either.
+  at = await minutes(redis, at, 1, all('degraded'));
+  assert.equal((await ps.buildPublicStatus(redis, at - MIN)).incidents.length, 1, 'only the old one');
+  at = await minutes(redis, at, 2, all('up'));
+  at = await minutes(redis, at + 17_000, 2, ps.partStatuses([check('postgres', 'down')], 'up'));
   const now = await ps.buildPublicStatus(redis, at - MIN);
   assert.equal(now.overall, 'down');
   assert.equal(now.incidents[0].to, null, 'ongoing');
+  assert.equal(now.incidents[0].from % MIN, 0, 'times to the minute');
+});
+
+test('one count a clock minute, even with two leaders around a hand-over', async () => {
+  const redis = fakeRedis();
+  await ps.recordPublicMinute(redis, all('up'), NOON);
+  await ps.recordPublicMinute(redis, all('down'), NOON + 20_000);
+  const s = await ps.buildPublicStatus(redis, NOON + 30_000);
+  assert.equal(s.parts[0].uptimePct, 100, 'the second in the same minute is not counted');
 });
 
 test('the gateway stopped for 30 minutes: those minutes are down for every part', async () => {
@@ -142,7 +156,7 @@ test('nothing recorded lately: unknown, never "all working"', async () => {
   assert.ok(s.parts.every((p) => p.status === 'unknown'));
 });
 
-test('GET /status: never an inside name or number; cached; 60 a minute per address; GET only', async () => {
+test('GET /status: never an inside name or number; cached; no per-address limit; GET and HEAD only; Redis failing keeps the last good answer', async () => {
   const redis = fakeRedis();
   await minutes(redis, Date.now() - 3 * MIN, 3, ps.partStatuses([check('postgres', 'down'), check('redis', 'up'), check('gateway', 'up'), check('kafka', 'down', false)], 'down'));
   route.forgetPublicStatus();
@@ -167,9 +181,30 @@ test('GET /status: never an inside name or number; cached; 60 a minute per addre
     await ps.recordPublicMinute(redis, all('up'));
     assert.equal((await (await fetch(`${base}/status`)).json()).generatedAt, body.generatedAt);
     assert.equal((await fetch(`${base}/status`, { method: 'POST' })).status, 405);
+    assert.equal((await fetch(`${base}/status`, { method: 'HEAD' })).status, 200, 'uptime monitors');
+    // The website's server shares its address with many: never refused for asking often, and no key per address.
     let last;
-    for (let i = 0; i < 60; i++) last = await fetch(`${base}/status`);
-    assert.equal(last.status, 429, 'the 61st GET in a minute');
+    for (let i = 0; i < 80; i++) last = await fetch(`${base}/status`, { headers: { 'x-forwarded-for': `10.0.0.${i}` } });
+    assert.equal(last.status, 200);
+    assert.ok(![...redis.kv.keys()].some((k) => k.startsWith('status:ip:')), 'nothing written per address');
+    // Redis fails when the 30 seconds are up: the last good answer stays (never "no data, no incidents").
+    route.forgetPublicStatus();
+    const good = await (await fetch(`${base}/status`)).json();
+    const send = redis.send;
+    redis.send = async () => { throw new Error('redis down'); };
+    const realNow = Date.now;
+    Date.now = () => realNow() + 31_000;
+    try {
+      const during = await fetch(`${base}/status`);
+      assert.equal(during.status, 200);
+      assert.deepEqual(await during.json(), good);
+    } finally { Date.now = realNow; redis.send = send; }
+    // Nothing ever built and Redis down: 503, said plainly.
+    route.forgetPublicStatus();
+    redis.send = async () => { throw new Error('redis down'); };
+    try {
+      assert.equal((await fetch(`${base}/status`)).status, 503);
+    } finally { redis.send = send; }
   } finally {
     server.close();
   }
