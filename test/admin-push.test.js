@@ -208,6 +208,13 @@ test('the test notification goes to this admin only, and says why when it cannot
   const r = await call('POST', '/admin/me/notifications/test', a.token, {});
   assert.equal(r.status, 200);
   assert.deepEqual(sentTo(), [ta]);
+  requests = [];
+  delete process.env.ADMIN_EXPO_ACCESS_TOKEN;
+  const notReady = await call('POST', '/admin/me/notifications/test', a.token, {});
+  assert.equal(notReady.status, 503); assert.equal(notReady.body.code, 'PUSH_NOT_READY');
+  assert.deepEqual(await push.testPush(a.id, noLater), { sent: 0, devices: 0 }, 'testPush itself refuses without the token');
+  assert.equal(expoRequests().length, 0);
+  process.env.ADMIN_EXPO_ACCESS_TOKEN = 'test-expo-access-token';
   delete process.env.ADMIN_PUSH;
   assert.equal((await call('POST', '/admin/me/notifications/test', a.token, {})).status, 503, 'switch off');
 });
@@ -443,6 +450,10 @@ async function withdrawer() {
 const settleOnce = (id) => prisma.withdrawalRequest.update({ where: { id }, data: { status: 'SETTLED', settledAt: new Date() } });
 const pause = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 
+test('hook withdrawal-failed: the Paystack float alert', () => {
+  hookedIn('apps/api-gateway/src/payments/withdrawal.ts', 'withdrawal-failed', '/admin/dashboard/fees');
+});
+
 test('hook withdrawal-failed: the Paystack webhook (failed, then a repeat), and a reversal of a settled one', async () => {
   await listen();
   const w = await withdrawer();
@@ -532,31 +543,42 @@ test('cooldown: face-flag goes out once a minute; other kinds are not held; Redi
   try { assert.equal(await n(), 1, 'Redis down: sent anyway'); } finally { push.useAdminPushRedis((...a) => redis.send(...a)); }
 });
 
-test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: the odd tokens go off, the rest are sent again', async () => {
-  const o = await admin('OWNER');
-  const good = await setup(o, ['sos']);
-  const odd = tok();
-  await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: odd, platform: 'android' } });
-  const before = globalThis.fetch;
-  let first = true;
-  globalThis.fetch = async (input, init) => {
-    const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
-    if (url.endsWith('/push/send')) {
-      const body = JSON.parse(init.body);
-      requests.push({ url, body, headers: init.headers });
-      if (first) { first = false; return new Response(JSON.stringify({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', message: 'x', details: { '@a/admin': [good, tok(), tok()], '@b/other': [odd] } }] }), { status: 400 }); }
-      return new Response(JSON.stringify({ data: body.map(() => ({ status: 'ok', id: randomUUID() })) }), { status: 200 });
-    }
-    return before(input, init);
+test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: the admin app\'s group is kept (by experience id, else the newest-seen device); never by order', async () => {
+  const run = async (keepFirst) => {
+    const o = await admin('OWNER');
+    const good = await setup(o, ['sos']);
+    const odd = tok();
+    await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: odd, platform: 'android', enabled: true } });
+    await prisma.adminPushDevice.update({ where: { expoPushToken: odd }, data: { lastSeenAt: new Date(Date.now() - 5 * 86_400_000) } });
+    const details = keepFirst ? { '@a/admin': [good, tok()], '@b/other': [odd] } : { '@b/other': [odd], '@a/admin': [good, tok()] };
+    const before = globalThis.fetch;
+    let first = true;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+      if (url.endsWith('/push/send')) {
+        const body = JSON.parse(init.body);
+        requests.push({ url, body, headers: init.headers });
+        if (first) { first = false; return new Response(JSON.stringify({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', message: 'x', details }] }), { status: 400 }); }
+        return new Response(JSON.stringify({ data: body.map(() => ({ status: 'ok', id: randomUUID() })) }), { status: 200 });
+      }
+      return before(input, init);
+    };
+    try {
+      assert.equal(await push.sendToAdminTokens([good, odd], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater), 1);
+      assert.equal(expoRequests().length, 2);
+      assert.deepEqual(expoRequests()[1].body.map((m) => m.to), [good], 'sent again without the odd one');
+      assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: odd } })).enabled, false, 'the odd one is off');
+      assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: good } })).enabled, true);
+    } finally { globalThis.fetch = before; requests = []; }
   };
+  await run(true);
+  await run(false);
+  process.env.ADMIN_EXPO_EXPERIENCE_ID = '@b/other';
   try {
-    await prisma.adminPushDevice.updateMany({ where: { adminId: o.id, expoPushToken: { not: good } }, data: { enabled: false } });
-    await prisma.adminPushDevice.update({ where: { expoPushToken: odd }, data: { enabled: true } });
-    assert.equal(await push.sendToAdminTokens([good, odd], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater), 1);
-    assert.equal(expoRequests().length, 2);
-    assert.deepEqual(expoRequests()[1].body.map((m) => m.to), [good], 'sent again without the odd one');
-    assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: odd } })).enabled, false, 'the odd one is off');
-  } finally { globalThis.fetch = before; }
+    const out = await push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { '@a/admin': ['ExponentPushToken[aaaaaaaa]'], '@b/other': ['ExponentPushToken[bbbbbbbb]'] } }] });
+    assert.deepEqual(out, ['ExponentPushToken[aaaaaaaa]']);
+  } finally { delete process.env.ADMIN_EXPO_EXPERIENCE_ID; }
+  assert.deepEqual(await push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { x: ['ExponentPushToken[cccccccc]'], y: ['ExponentPushToken[dddddddd]'] } }] }), [], 'a tie turns nothing off');
 });
 
 test('a deactivated admin\'s phones are turned off', async () => {

@@ -132,10 +132,10 @@ test('mismatch uses the point\'s own age: lastSeenAt fresh (a pong) but the newe
   assert.equal(row.result, 'near'); assert.equal(row.streamDistanceM, null);
 });
 
-test('a fix exactly on the pickup pin is recorded fake; 5 m from it is near', async () => {
+test('a fix whose coordinates equal the pickup pin exactly is fake; 1 m away (not equal) is near', async () => {
   const d = await driver(); const r = await booked(d);
   await arrive(d, r, fix(PICKUP));
-  await arrive(d, r, fix(north(5)));
+  await arrive(d, r, fix(north(1)));
   assert.deepEqual((await rows(r)).map((x) => x.result), ['fake', 'near']);
 });
 
@@ -180,7 +180,7 @@ test('the same tap twice in 10 seconds is one row (Redis SET NX); with Redis dow
   await arrive(d, r, fix(north(10)));
   await arrive(d, r, fix(north(10)), publisher(), { keepDedupe: true });
   assert.equal((await rows(r)).length, 1);
-  const down = { send: () => Promise.reject(new Error('Redis client is not connected')) };
+  const down = { setIfNotExists: () => Promise.reject(new Error('Redis client is not connected')) };
   noteGeoCheck('arrive', r, d.id, fix(north(10)), down); await geoChecksIdle();
   assert.equal((await rows(r)).length, 2, 'Redis down: recorded anyway');
 });
@@ -312,4 +312,71 @@ test('admin read: the newest 200 are shown, oldest first', async () => {
     assert.equal(body.checks.length, 200);
     assert.equal(body.checks[0].distanceM, 5); assert.equal(body.checks[199].distanceM, 204);
   } finally { await s.close(); }
+});
+
+test('geo.none (denied, off, timeout, error) is nofix, not oldapp; a message with no geo at all is still oldapp', async () => {
+  const d = await driver(); const r = await booked(d);
+  for (const why of ['denied', 'off', 'timeout', 'error']) await arrive(d, r, { geo: { none: why } });
+  await arrive(d, r, {});
+  await arrive(d, r, { geo: { none: 'whatever' } }); // not one of the four: counts as not sent
+  assert.deepEqual((await rows(r)).map((x) => x.result), ['nofix', 'nofix', 'nofix', 'nofix', 'oldapp', 'oldapp']);
+  assert.equal((await rows(r))[0].distanceM, null);
+});
+
+test('fixAgeMs, the phone\'s own word, judges the age: over 10 minutes is nofix; a fixAt that looks off beside it is ignored, the distance and near/far kept', async () => {
+  const d = await driver(); const r = await booked(d);
+  const off = new Date(Date.now() - 3 * 3_600_000).toISOString(); // a phone clock three hours behind
+  await arrive(d, r, fix(north(40), { fixAt: off, fixAgeMs: 2_000 }));
+  await arrive(d, r, fix(north(300), { fixAt: new Date(Date.now() + 3_600_000).toISOString(), fixAgeMs: 500 }));
+  await arrive(d, r, fix(north(40), { fixAgeMs: 11 * 60_000 }));
+  await arrive(d, r, fix(north(40), { fixAt: off })); // no fixAgeMs: fixAt is used, as before
+  const got = await rows(r);
+  assert.deepEqual(got.map((x) => x.result), ['near', 'far', 'nofix', 'nofix']);
+  assert.ok(Math.abs(got[0].distanceM - 40) <= 2); assert.equal(got[2].distanceM, null);
+});
+
+test('mismatch grows with the point\'s age: 300 m + 25 m/s of its age', async () => {
+  // A point 50 s old may be 300 + 1250 = 1550 m from the fix; 1200 m is fine, 2000 m is not.
+  const ok = await driver({ ...north(1_200), at: new Date(Date.now() - 50_000) }); const r1 = await booked(ok);
+  await arrive(ok, r1, fix(north(0 + 5)));
+  assert.equal((await rows(r1))[0].result, 'near');
+  const bad = await driver({ ...north(2_000), at: new Date(Date.now() - 50_000) }); const r2 = await booked(bad);
+  await arrive(bad, r2, fix(north(5)));
+  assert.equal((await rows(r2))[0].result, 'mismatch');
+  // Fresh point: back to 300 m.
+  const fresh = await driver({ ...north(700) }); const r3 = await booked(fresh);
+  await arrive(fresh, r3, fix(north(5)));
+  assert.equal((await rows(r3))[0].result, 'mismatch');
+});
+
+test('arrived and start on a cancelled or completed ride are refused, nothing published, nothing recorded; a live ride goes on as before', async () => {
+  const d = await driver();
+  for (const status of ['CANCELLED', 'COMPLETED']) {
+    const r = await booked(d, { status });
+    const pub = publisher();
+    await assert.rejects(handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, pub, {}, redis), /already ended/);
+    await assert.rejects(handleRideMessage('ride:start', { rideId: r.id, riderId: r.riderId, lockedFareNgn: 5000, ...fix(north(10)) }, d.auth, pub, {}, redis), /already ended/);
+    await geoChecksIdle();
+    assert.equal(pub.events.length, 0, `${status}: the rider is not told`);
+    assert.equal((await rows(r)).length, 0);
+  }
+  for (const status of ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED']) {
+    const r = await booked(d, { status });
+    const { out, pub } = await arrive(d, r, fix(north(10)));
+    assert.equal(out.type, 'ride:arrived:ack'); assert.equal(pub.events[0].eventType, 'RIDE_ARRIVED');
+  }
+});
+
+test('Redis that never answers: the tap returns at once and the row still lands after about 500 ms', async () => {
+  const d = await driver(); const r = await booked(d);
+  const hung = { setIfNotExists: () => new Promise(() => {}), send: () => new Promise(() => {}) };
+  const started = Date.now();
+  const out = await handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, publisher(), {}, hung);
+  assert.equal(out.type, 'ride:arrived:ack');
+  assert.ok(Date.now() - started < 400, 'the tap did not wait');
+  assert.equal((await rows(r)).length, 0, 'not yet');
+  await geoChecksIdle();
+  const waited = Date.now() - started;
+  assert.ok(waited >= 450 && waited < 2_000, `waited ${waited}`);
+  assert.equal((await rows(r)).length, 1);
 });

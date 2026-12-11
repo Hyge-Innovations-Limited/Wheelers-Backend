@@ -51,6 +51,9 @@ async function cooledDown(kind: string): Promise<boolean> {
 
 export const adminPushOn = (): boolean => process.env['ADMIN_PUSH']?.trim().toLowerCase() === 'on';
 
+/** Expo's access token is set (enhanced push security): without it nothing is sent, whoever asks. */
+export const adminPushTokenSet = (): boolean => Boolean(process.env['ADMIN_EXPO_ACCESS_TOKEN']?.trim());
+
 export type AdminRole = 'OWNER' | 'STAFF' | 'SUPPORT';
 interface KindDef { label: string; sees: (role: AdminRole, access: AdminAccess) => boolean }
 
@@ -141,15 +144,32 @@ async function turnOff(token: string): Promise<void> {
   await prisma.adminPushDevice.updateMany({ where: { expoPushToken: token }, data: { enabled: false } }).catch(() => undefined);
 }
 
-/** From Expo's PUSH_TOO_MANY_EXPERIENCE_IDS answer: every token outside the biggest project group. */
-export function oddTokens(body: unknown): string[] {
+/**
+ * From Expo's PUSH_TOO_MANY_EXPERIENCE_IDS answer: the tokens to turn off, every one outside the admin app's group.
+ * The admin app's group is the one whose experience id is ADMIN_EXPO_EXPERIENCE_ID ('@owner/slug'); when that is not
+ * set (or not among them), the group holding the newest-seen registered device. Never decided by order: when neither
+ * says, nothing is turned off (empty) and the caller throws.
+ */
+export async function oddTokens(body: unknown): Promise<string[]> {
   const errors = (body as { errors?: Array<{ code?: string; details?: unknown }> } | null)?.errors;
   const err = errors?.find((e) => e?.code === 'PUSH_TOO_MANY_EXPERIENCE_IDS');
   if (!err || typeof err.details !== 'object' || err.details === null) return [];
-  const groups = Object.values(err.details as Record<string, unknown>).filter(Array.isArray) as string[][];
+  const groups = Object.entries(err.details as Record<string, unknown>)
+    .filter((entry): entry is [string, string[]] => Array.isArray(entry[1]))
+    .map(([experience, tokens]) => ({ experience, tokens: tokens.filter((t): t is string => typeof t === 'string') }));
   if (groups.length < 2) return [];
-  const keep = groups.reduce((a, b) => (b.length > a.length ? b : a));
-  return groups.filter((g) => g !== keep).flat().filter((t) => typeof t === 'string');
+  const wanted = process.env['ADMIN_EXPO_EXPERIENCE_ID']?.trim();
+  let keep = wanted ? groups.find((g) => g.experience === wanted) : undefined;
+  if (!keep) {
+    const newest = await prisma.adminPushDevice.findFirst({
+      where: { expoPushToken: { in: groups.flatMap((g) => g.tokens) } },
+      orderBy: { lastSeenAt: 'desc' },
+      select: { expoPushToken: true },
+    });
+    keep = newest ? groups.find((g) => g.tokens.includes(newest.expoPushToken)) : undefined;
+  }
+  if (!keep) return [];
+  return groups.filter((g) => g !== keep).flatMap((g) => g.tokens);
 }
 
 /** Sends to these admin tokens only: one Expo request per 100, never with any other app's tokens. Returns how many were accepted. */
@@ -165,7 +185,7 @@ export async function sendToAdminTokens(tokens: string[], note: { title: string;
     // Expo refuses a request mixing tokens of different projects (PUSH_TOO_MANY_EXPERIENCE_IDS): the odd ones go
     // off and the rest are sent again, once. The biggest group is the admin app's.
     if (res.status === 400) {
-      const odd = oddTokens(await res.clone().json().catch(() => null));
+      const odd = await oddTokens(await res.clone().json().catch(() => null));
       if (odd.length > 0) {
         for (const token of odd) await turnOff(token);
         part = part.filter((token) => !odd.includes(token));
@@ -251,6 +271,11 @@ export function notifyAdminsLater(kind: AdminPushKind, note: PushNote): void {
 
 /** One admin's own phones, whatever they chose (the "Test notification"). */
 export async function testPush(adminId: string, deps?: PushDeps): Promise<{ sent: number; devices: number }> {
+  // The same refusal as notifyAdmins: without Expo's access token a leaked device token could send fake alerts.
+  if (adminPushOn() && !process.env['ADMIN_EXPO_ACCESS_TOKEN']?.trim()) {
+    console.warn('[admin-push] test not sent: ADMIN_EXPO_ACCESS_TOKEN is not set');
+    return { sent: 0, devices: 0 };
+  }
   const devices = await prisma.adminPushDevice.findMany({ where: { adminId, enabled: true }, select: { expoPushToken: true }, take: MAX_DEVICES_PER_ADMIN });
   if (devices.length === 0) return { sent: 0, devices: 0 };
   const sent = await sendToAdminTokens(devices.map((d) => d.expoPushToken), { title: 'Wheelers Admin', body: 'Test notification. It works.', url: '/admin/dashboard/account' }, deps);

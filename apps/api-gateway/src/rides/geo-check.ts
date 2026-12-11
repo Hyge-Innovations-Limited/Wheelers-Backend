@@ -20,10 +20,11 @@ export const GEO_RADIUS_M = 100;
 export const GEO_ACCURACY_CAP_M = 30;
 /** A fix this far from the driver's newest location point (the stream) does not add up. */
 export const GEO_MISMATCH_M = 300;
+/** ...plus how far a car goes while the point ages (25 m/s, about 90 km/h): the allowed gap is 300 m + 25 m/s x its age. */
+export const GEO_MISMATCH_MPS = 25;
 /** The stream's point counts only while this fresh (its own recordedAt, not the driver's lastSeenAt: pongs refresh that). */
 export const GEO_STREAM_FRESH_MS = 60_000;
-/** A fix exactly on the pickup pin (this close) is a copied pin, not a GPS reading: recorded fake. */
-export const GEO_PIN_EXACT_M = 1;
+/** A fix whose coordinates equal the pickup pin's exactly is a copied pin, not a GPS reading: recorded fake. */
 /** A fix's own time must be no more than this ahead of now, nor older than the second. */
 export const GEO_FIX_FUTURE_MS = 30_000;
 export const GEO_FIX_OLD_MS = 10 * 60_000;
@@ -35,7 +36,9 @@ export const GEO_MAX_PER_RIDE = 50;
 /** Rides in these statuses can still take an arrive or a start tap. */
 export const GEO_LIVE_STATUSES: readonly string[] = ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED'];
 
-const FIELDS = ['lat', 'lng', 'accuracyM', 'fixAt', 'mocked', 'far'] as const;
+const FIELDS = ['lat', 'lng', 'accuracyM', 'fixAt', 'fixAgeMs', 'mocked', 'far'] as const;
+/** Why the new app has no fix (geo: { none }). Anything else counts as not sent. */
+export const GEO_NONE_REASONS = ['denied', 'off', 'timeout', 'error'] as const;
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const metres = (aLat: number, aLng: number, bLat: number, bLng: number) => Math.round(haversineKm(aLat, aLng, bLat, bLng) * 1000);
@@ -63,7 +66,10 @@ export function judgeTap(
   last: { lat: number; lng: number; at: Date | null } | null,
   now = Date.now(),
 ): GeoVerdict {
-  const sent = FIELDS.some((f) => payload[f] !== undefined && payload[f] !== null);
+  // The new app says why it has no fix: geo: { none: 'denied' | 'off' | 'timeout' | 'error' }. That is nofix, not an old app.
+  const none = typeof payload.geo === 'object' && payload.geo !== null ? (payload.geo as Record<string, unknown>).none : undefined;
+  const geoNone = typeof none === 'string' && (GEO_NONE_REASONS as readonly string[]).includes(none);
+  const sent = geoNone || FIELDS.some((f) => payload[f] !== undefined && payload[f] !== null);
   const validPos = finite(payload.lat) && finite(payload.lng) && Math.abs(payload.lat) <= 90 && Math.abs(payload.lng) <= 180
     && !(payload.lat === 0 && payload.lng === 0);
   const lat = validPos ? (payload.lat as number) : null;
@@ -77,7 +83,12 @@ export function judgeTap(
   const base = { accuracyM, mocked, appFar, lat, lng, fixAt, radiusM };
 
   // A fix time given but not believable (ahead of now, or old) makes the fix unusable. No time given is allowed.
-  const timeSane = fixTime === null || (fixAt !== null && fixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - fixAt.getTime() <= GEO_FIX_OLD_MS);
+  // The phone's own word for the fix's age (fixAgeMs, on its own clock) beats fixAt, which is only right when the two
+  // clocks agree. With fixAgeMs, a fixAt that looks off against our time does not matter.
+  const ageMs = finite(payload.fixAgeMs) && payload.fixAgeMs >= 0 ? payload.fixAgeMs : null;
+  const timeSane = ageMs !== null
+    ? ageMs <= GEO_FIX_OLD_MS
+    : fixTime === null || (fixAt !== null && fixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - fixAt.getTime() <= GEO_FIX_OLD_MS);
   const usable = lat !== null && lng !== null && timeSane;
   const distanceM = usable ? metres(lat, lng, pickup.lat, pickup.lng) : null;
   const streamFresh = last?.at && now - last.at.getTime() <= GEO_STREAM_FRESH_MS ? last : null;
@@ -86,8 +97,9 @@ export function judgeTap(
   if (!sent) return { ...base, result: 'oldapp', distanceM: null, streamDistanceM: null };
   if (mocked) return { ...base, result: 'fake', distanceM, streamDistanceM };
   if (distanceM === null) return { ...base, result: 'nofix', distanceM, streamDistanceM };
-  if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
-  if (distanceM <= GEO_PIN_EXACT_M) return { ...base, result: 'fake', distanceM, streamDistanceM };
+  const pointAgeS = streamFresh?.at ? Math.max(0, (now - streamFresh.at.getTime()) / 1000) : 0;
+  if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M + GEO_MISMATCH_MPS * pointAgeS) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
+  if (lat === pickup.lat && lng === pickup.lng) return { ...base, result: 'fake', distanceM, streamDistanceM };
   return { ...base, result: distanceM > radiusM ? 'far' : 'near', distanceM, streamDistanceM };
 }
 
@@ -124,13 +136,13 @@ export async function recordGeoCheck(
  * True when this ride, driver and tap has not been recorded in the last GEO_DEDUPE_SECONDS (Redis SET NX). Redis down
  * or slow: true, because a recording must never be lost to it (this runs after the tap, never in its way).
  */
-async function firstTap(redis: { send(...args: string[]): Promise<unknown> } | null | undefined, rideId: string, driverId: string, kind: GeoKind): Promise<boolean> {
+async function firstTap(redis: { setIfNotExists(key: string, value: string, ttlSeconds: number): Promise<boolean> } | null | undefined, rideId: string, driverId: string, kind: GeoKind): Promise<boolean> {
   if (!redis) return true;
   let timer: NodeJS.Timeout | undefined;
   try {
-    const set = redis.send('SET', `geo:tap:${rideId}:${driverId}:${kind}`, '1', 'EX', String(GEO_DEDUPE_SECONDS), 'NX');
+    const set = redis.setIfNotExists(`geo:tap:${rideId}:${driverId}:${kind}`, '1', GEO_DEDUPE_SECONDS);
     const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Redis too slow')), 500); });
-    return (await Promise.race([set, late])) === 'OK';
+    return (await Promise.race([set, late])) === true;
   } catch {
     return true;
   } finally {
@@ -144,7 +156,7 @@ export function noteGeoCheck(
   ride: { id: string; status?: string | null; pickupLat?: number | null; pickupLng?: number | null },
   driverId: string | null | undefined,
   payload: Record<string, unknown>,
-  redis?: { send(...args: string[]): Promise<unknown> } | null,
+  redis?: { setIfNotExists(key: string, value: string, ttlSeconds: number): Promise<boolean> } | null,
 ): void {
   if (!geoCheckOn() || !driverId || typeof ride.pickupLat !== 'number' || typeof ride.pickupLng !== 'number') return;
   // Only a ride that can still take this tap is recorded.

@@ -5,7 +5,7 @@ import { readJsonBody, sendJson } from './utils';
 import { getString, isRecord } from '../utils/object';
 import type { RedisClient } from '../redis/client';
 import {
-  ADMIN_PUSH_KINDS, EXPO_TOKEN_PATTERN, MAX_DEVICES_PER_ADMIN, adminPushOn, isAdminPushKind, kindsFor, testPush, type PushDeps,
+  ADMIN_PUSH_KINDS, EXPO_TOKEN_PATTERN, MAX_DEVICES_PER_ADMIN, adminPushOn, adminPushTokenSet, isAdminPushKind, kindsFor, testPush, type PushDeps,
 } from '../admin/push';
 
 /**
@@ -119,6 +119,7 @@ export async function handleAdminPushRoute(req: IncomingMessage, res: ServerResp
   // POST /admin/me/notifications/test
   if (!(await allowed(deps.redis, `admin:push-test:${admin.id}`, 5, 60))) { sendJson(res, 429, TOO_MANY); return true; }
   if (!adminPushOn()) { sendJson(res, 503, { error: 'Admin notifications are not switched on yet.', code: 'PUSH_OFF' }); return true; }
+  if (!adminPushTokenSet()) { sendJson(res, 503, { error: 'Admin notifications are not ready on the server yet.', code: 'PUSH_NOT_READY' }); return true; }
   const result = await testPush(admin.id, deps.pushDeps).catch(() => null);
   if (!result) { sendJson(res, 502, { error: 'Could not reach the push service. Try again.', code: 'PUSH_FAILED' }); return true; }
   if (result.devices === 0) { sendJson(res, 409, { error: 'This phone is not registered for notifications yet.', code: 'NO_DEVICE' }); return true; }

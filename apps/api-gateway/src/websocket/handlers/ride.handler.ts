@@ -92,6 +92,16 @@ async function assertDriverOwnsRide(rideId: string, auth: { driverId?: string | 
  * A group trip moves seat by seat (each rider's own Arrived, code and drop-off; rides/group-trip.ts): never the TRIP
  * itself. An app older than group rides would otherwise start it with no code and end it as one ride.
  */
+/**
+ * Arrived and Start on a ride that is already over (cancelled or completed): refused in the words the app already
+ * shows for an `error` message, and nothing is published, so the rider is never told "your driver is outside" after a
+ * cancel. Only these two states; every live state goes on as before.
+ */
+const ENDED_RIDE_STATUSES: readonly string[] = ['CANCELLED', 'COMPLETED'];
+function refuseEndedRide(ride: { status?: string | null }): void {
+  if (ride.status && ENDED_RIDE_STATUSES.includes(ride.status)) throw new Error('This ride has already ended.');
+}
+
 function refuseGroupTrip(ride: { groupRole?: string | null }): void {
   if (ride.groupRole === 'TRIP') throw new Error('This is a group ride. Update the app to drive it.');
 }
@@ -1023,6 +1033,7 @@ export async function handleRideMessage(
   if (type === 'ride:start') {
     const startingRide = await assertDriverOwnsRide(requireString(payload, 'rideId'), auth);
     refuseGroupTrip(startingRide);
+    refuseEndedRide(startingRide);
     const driverId = auth.driverId;
     if (!driverId) throw new Error('Missing required field: driverId');
     // FACE_CHECK on: the driver's face scan passed first (face/face-check.ts).
@@ -1108,6 +1119,7 @@ export async function handleRideMessage(
     // the rider from the ride row.
     const ride = await assertDriverOwnsRide(rideId, auth);
     refuseGroupTrip(ride);
+    refuseEndedRide(ride);
     const riderId = ride.riderId;
     const driverId = auth.driverId ?? ride.driverId;
     await assertFaceCheckPassed(rideId, ride.driverId);
