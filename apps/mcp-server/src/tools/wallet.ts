@@ -71,7 +71,8 @@ export function registerWalletTools(server: McpServer, ctx: ToolContext): void {
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async (args) => guard(async () => ok(await ctx.gw.get('/wallet/withdrawals/bank-networks', args))),
+    // The route now gives the whole list (275) when no limit is sent; an agent keeps the old 20.
+    async (args) => guard(async () => ok(await ctx.gw.get('/wallet/withdrawals/bank-networks', { ...args, limit: args.limit ?? 20 }))),
   );
 
   server.registerTool(
