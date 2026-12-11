@@ -1,10 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { prisma } from '@wheleers/db';
+import { cleanFreeText, prisma } from '@wheleers/db';
 import { authenticateHttpUser, HttpAuthError } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
 import { checkRiderNin, checkRiderNinLive, type RiderNinDeps } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
+
+/** The name typed with the NIN is kept to NIN_NAME_MAX characters, read from the first NIN_NAME_RAW of what was sent. */
+const NIN_NAME_MAX = 80;
+const NIN_NAME_RAW = NIN_NAME_MAX * 4;
 
 /**
  * POST /auth/nin { nin, fullName?, prompt? } — the NIN typed at the app's Create account (Timi, 16 Nov 2026), checked
@@ -22,7 +26,8 @@ export async function handleRiderNinRoute(
     const user = await authenticateHttpUser(req, deps.jwtSecret);
     const body = await readJsonBody(req).catch(() => null);
     const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
-    const typedName = typeof b.fullName === 'string' ? b.fullName.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+    // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
+    const typedName = typeof b.fullName === 'string' ? Array.from(cleanFreeText(b.fullName.slice(0, NIN_NAME_RAW)).replace(/\s+/g, ' ').trim()).slice(0, NIN_NAME_MAX).join('').trim() : '';
     const fullName = typedName || (await prisma.user.findUnique({ where: { id: user.id }, select: { name: true } }))?.name || '';
     // prompt: the NIN popup (not sign-up): only "verified" when it truly is (checkRiderNinLive mustCheck).
     const answer = await checkRiderNinLive(user.id, b.nin, fullName, { redis: deps.redisClient, check: deps.check, waitMs: deps.waitMs, mustCheck: b.prompt === true, ...deps.nin });

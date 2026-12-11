@@ -1921,13 +1921,17 @@ const RIDE_ID = /^[0-9A-Za-z-]{8,64}$/;
 const MAX_EVENTS = 50;
 const DAY_MS = 86_400_000;
 
+/** A text detail is kept to EVENT_PROP_MAX characters, read from the first EVENT_PROP_RAW of what was sent (cut before cleaning). */
+const EVENT_PROP_MAX = 200;
+const EVENT_PROP_RAW = EVENT_PROP_MAX * 4;
+
 /** A step's details: a flat object of short strings, numbers and true/false, at most 20 of them. */
 function cleanProps(value: unknown): Record<string, string | number | boolean> | null {
   if (!isRecord(value)) return null;
   const out: Record<string, string | number | boolean> = {};
   for (const [key, raw] of Object.entries(value).slice(0, 20)) {
     if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) continue;
-    if (typeof raw === 'string') out[key] = raw.replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (typeof raw === 'string') out[key] = Array.from(cleanFreeText(raw.slice(0, EVENT_PROP_RAW)).replace(/\s+/g, ' ').trim()).slice(0, EVENT_PROP_MAX).join('').trim();
     else if (typeof raw === 'number' && Number.isFinite(raw)) out[key] = raw;
     else if (typeof raw === 'boolean') out[key] = raw;
   }

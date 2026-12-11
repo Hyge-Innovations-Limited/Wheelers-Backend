@@ -75,6 +75,26 @@ test('CSV cells: commas, quotes, new lines, dates and numbers come out as Excel 
   assert.equal(toCsv([{ a: 1, b: 'x,y' }, { a: 2, b: null }]), 'a,b\r\n1,"x,y"\r\n2,\r\n');
 });
 
+test('the page reports its steps: a huge text detail is cut fast to 200, a real one is unchanged, a NUL is dropped', async () => {
+  const user = await rider();
+  const token = local.createWalletPageToken(user, 'ride', SECRET, local.RIDE_PAGE_TOKEN_TTL_SECONDS);
+  const sessionId = `s${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  const steps = [
+    { seq: 1, event: 'cancel_confirmed', props: { reason: 'The prices ' + ' x'.repeat(20_000_000) } },
+    { seq: 2, event: 'cancel_confirmed', props: { reason: '  Changed   my mind ' } },
+    { seq: 3, event: 'cancel_confirmed', props: { reason: 'a\u0000b' } },
+  ];
+  const t0 = process.hrtime.bigint();
+  const sent = await call(token, 'POST', '/ride-page/events', { sessionId, events: steps });
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.equal(sent.status, 202);
+  assert.ok(ms < 1000, `took ${ms} ms`);
+  const rows = await prisma.ridePageEvent.findMany({ where: { sessionId }, orderBy: { seq: 'asc' } });
+  assert.ok(rows[0].props.reason.length <= 200 && rows[0].props.reason.startsWith('The prices x x'));
+  assert.equal(rows[1].props.reason, 'Changed my mind');
+  assert.equal(rows[2].props.reason, 'ab');
+});
+
 test('the page reports its steps: known ones are kept once, junk is dropped, and they become one visit with where it ended', async () => {
   const user = await rider();
   const token = local.createWalletPageToken(user, 'ride', SECRET, local.RIDE_PAGE_TOKEN_TTL_SECONDS);

@@ -228,6 +228,31 @@ test('the app: POST /auth/nin checks while the rider waits; a wrong NIN answers 
   }
 });
 
+test('POST /auth/nin: a huge whitespace-heavy fullName is cut fast to 80; a real name and a NUL case reach the check as before', async () => {
+  const id = await user('Ada Obi');
+  const checked = [];
+  const server = http.createServer((req, res) => void handleRiderNinRoute(req, res, { jwtSecret: JWT_SECRET, redisClient: memoryRedis(), check: async (...a) => { checked.push(a.slice(0, 3)); return 'VERIFIED'; } }));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const post = (token, body) => fetch(`http://127.0.0.1:${server.address().port}/auth/nin`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const token = local.createLocalAccessToken(id, JWT_SECRET);
+  try {
+    const body = JSON.stringify({ nin: '12345678901', fullName: 'Ada ' + ' x'.repeat(20_000_000) });
+    const t0 = process.hrtime.bigint();
+    const huge = await fetch(`http://127.0.0.1:${server.address().port}/auth/nin`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.equal(huge.status, 200);
+    assert.ok(ms < 3000, `took ${ms} ms`);
+    const sent = checked.at(-1)[2];
+    assert.ok(sent.length <= 80 && sent.startsWith('Ada x x'), sent);
+    await post(token, { nin: '12345678901', fullName: '  Chidi   Okafor-Eze ' });
+    assert.equal(checked.at(-1)[2], 'Chidi Okafor-Eze');
+    await post(token, { nin: '12345678901', fullName: 'Ada\u0000 Obi' });
+    assert.equal(checked.at(-1)[2], 'Ada Obi');
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
 test.after(async () => {
   await prisma.userConsent.deleteMany({ where: { userId: { in: made } } }).catch(() => {});
   await prisma.user.deleteMany({ where: { id: { in: made } } });
