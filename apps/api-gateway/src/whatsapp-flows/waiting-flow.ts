@@ -74,10 +74,10 @@ async function waitingRide(userId: string) {
 
 /** What the entry screen shows now. */
 export async function waitingPriceScreen(userId: string, error = '', at: Date = new Date()): Promise<Screen> {
-  // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, so an old form opens on one Close choice.
-  if (!waitingPriceOn()) return closedScreen('Nothing to decide here', 'Waiting is free now.');
   const found = await waitingRide(userId);
   if (!found) return closedScreen('Nothing to decide here', 'Your driver is no longer waiting at the pickup.');
+  // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, so an old form opens on one Close choice.
+  if (!waitingPriceOn()) return closedScreen('Nothing to decide here', 'Waiting is free now.');
   const { waiting } = found;
   const deal = waiting.deal;
   if (deal.rateNgn !== null) return closedScreen(`Agreed: ${naira(deal.rateNgn)}/min`, 'Waiting time counts from when you agreed.');

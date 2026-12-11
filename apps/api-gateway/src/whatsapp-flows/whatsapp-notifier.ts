@@ -626,7 +626,7 @@ export async function sendDriverArrivedNotification(
   const call = formatTappablePhone(details?.driverPhone);
   const head = [
     `*${details?.driverName ?? 'Your driver'} is here.*${car}`,
-    // After the free minutes the rider is asked to agree a price or cancel (Timi, 16 Nov 2026): no fixed price here.
+    // After the free minutes the rider is asked to agree a price or cancel (Timi, 16 Nov 2026; when WAITING_PRICE is on): no fixed price here.
     // WAITING_PRICE off (Timi, 11 Dec 2026): all waiting is free, so no "Free waiting" line.
     ...(waitingPriceOn() && details?.waiting && details.waiting.freeSeconds > 0
       ? [`Free waiting: ${Math.round(details.waiting.freeSeconds / 60)} min.`]

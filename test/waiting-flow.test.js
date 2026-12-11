@@ -296,10 +296,20 @@ test('switch off (11 Dec 2026): an old form opens on Close only, a price tap cha
     assert.equal(done.data.headline, 'Ride cancelled');
     assert.equal(published.length, 1, 'Cancel ride still cancels');
 
+    sent.length = 0;
+    await chat.handleWaitingDealTap({ metaAccessToken: 't', metaPhoneNumberId: 'p' }, trip.riderId, '+2348000000000', 'wait_keep', async () => {});
+    assert.equal(sent.at(-1).text.body, 'Waiting is free now.');
+    assert.ok(!sent.some((m) => m.interactive), 'no price list');
+
     const { sendDriverArrivedNotification } = require('../apps/api-gateway/dist/whatsapp-flows/whatsapp-notifier.js');
+    sent.length = 0;
     await sendDriverArrivedNotification({ metaAccessToken: 't', metaPhoneNumberId: 'p' }, '+2348000000000', { driverName: 'Tunde', waiting: { freeSeconds: 300, ngnPerMinute: 70 } });
     assert.ok(sent.length > 0);
     assert.doesNotMatch(JSON.stringify(sent), /Free waiting/);
+    process.env.WAITING_PRICE = 'on';
+    sent.length = 0;
+    await sendDriverArrivedNotification({ metaAccessToken: 't', metaPhoneNumberId: 'p' }, '+2348000000000', { driverName: 'Tunde', waiting: { freeSeconds: 300, ngnPerMinute: 70 } });
+    assert.match(JSON.stringify(sent), /Free waiting: 5 min\./);
   } finally {
     global.fetch = realFetch;
     process.env.WAITING_PRICE = 'on';
