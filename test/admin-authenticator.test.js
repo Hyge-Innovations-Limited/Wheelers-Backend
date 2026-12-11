@@ -35,6 +35,8 @@ const redis = {
   set: async (k, v) => { store.set(k, String(v)); return 'OK'; },
   del: async (k) => { store.delete(k); return 1; },
   send: async (cmd, k, ...rest) => {
+    // takeTry's script: INCR with a 15-minute end (the end is not kept here).
+    if (cmd === 'EVAL') { const key = rest[1]; const n = Number(store.get(key) ?? 0) + 1; store.set(key, String(n)); return n; }
     if (cmd === 'SET') { if (rest.includes('NX') && store.has(k)) return null; store.set(k, String(rest[0])); return 'OK'; }
     if (cmd === 'EXPIRE') return store.has(k) ? 1 : 0;
     if (cmd === 'INCR') { const n = Number(store.get(k) ?? 0) + 1; store.set(k, String(n)); return n; }
@@ -393,4 +395,40 @@ test('a burst of guesses at once: still five, then a wait (adversary audit)', as
   await prisma.adminUser.update({ where: { id: a.id }, data: { totpFails: 5, totpBlockedUntil: null } });
   await freeStep(a.id);
   assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: codeFor(secret) })).status, 429, 'the sixth is never checked');
+});
+
+test('setup confirm: five codes per QR, then the QR is thrown away and the password is asked again (adversary re-audit)', async () => {
+  const a = await admin();
+  const token = (await login(a)).body.accessToken;
+  const start = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
+  assert.equal(start.status, 200);
+  const right = codeFor(start.body.secret);
+  const bad = ['000000', '111111', '222222', '333333', '444444', '555555'].filter((c) => c !== right && c !== codeFor(start.body.secret, -1) && c !== codeFor(start.body.secret, 1));
+  for (let i = 0; i < 5; i++) assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: bad[i] })).status, 403);
+  const sixth = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: right });
+  assert.equal(sixth.status, 429, 'the sixth is never checked, not even the right code');
+  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpPending, null, 'the QR thrown away');
+  auth.forgetAdmin(a.id);
+  assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: right })).body.code, 'NO_PENDING');
+  // A new QR (the password again): five new codes.
+  const again = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
+  assert.equal(again.status, 200);
+  assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: codeFor(again.body.secret) })).status, 200);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await prisma.adminActivity.findMany({ where: { adminId: a.id, kind: 'authenticator-failed' } })).length, 5, 'each wrong code on Activity');
+});
+
+test('a code that cannot be checked (no key) is not a guess: the try is given back (adversary re-audit)', async () => {
+  const a = await admin();
+  const { secret } = await setUp(a);
+  const ticket = (await login(a)).body.ticket;
+  const key = process.env.ADMIN_TOTP_KEY;
+  delete process.env.ADMIN_TOTP_KEY;
+  try {
+    for (let i = 0; i < 6; i++) assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: codeFor(secret) })).status, 503);
+  } finally { process.env.ADMIN_TOTP_KEY = key; }
+  const row = await prisma.adminUser.findUnique({ where: { id: a.id } });
+  assert.equal(row.totpFails, 0);
+  assert.equal(row.totpBlockedUntil, null);
+  assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: codeFor(secret) })).status, 200, 'the key back: signs in, never stuck');
 });

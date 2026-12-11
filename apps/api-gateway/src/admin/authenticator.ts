@@ -212,7 +212,7 @@ export async function checkAdminCode(admin: CodeAdmin, rawCode: unknown, now = D
 
   if (looksLikeBackupCode(code)) {
     const hash = hashBackupCode(admin.id, code);
-    if (!hash) return { ok: false, status: 503, error: 'The authenticator cannot be checked right now.', code: 'AUTHENTICATOR_UNAVAILABLE' };
+    if (!hash) return unavailable(admin.id, count);
     // Spent in the same statement it is checked in.
     const spent = await prisma.$executeRaw`
       UPDATE "AdminUser" SET "totpBackupCodes" = array_remove("totpBackupCodes", ${hash}), "totpFails" = 0, "totpBlockedUntil" = NULL
@@ -222,7 +222,7 @@ export async function checkAdminCode(admin: CodeAdmin, rawCode: unknown, now = D
   }
 
   const secret = decryptSecret(admin.totpSecret);
-  if (!secret) return { ok: false, status: 503, error: 'The authenticator cannot be checked right now.', code: 'AUTHENTICATOR_UNAVAILABLE' };
+  if (!secret) return unavailable(admin.id, count);
   const step = matchStep(secret, code.replace(/\s/g, ''), now);
   if (step === null) return count ? wrong(admin.id, used, now) : WRONG;
   const taken = await prisma.adminUser.updateMany({
@@ -233,6 +233,16 @@ export async function checkAdminCode(admin: CodeAdmin, rawCode: unknown, now = D
   // A right code already used is not a guess: the try is given back.
   if (count) await prisma.$executeRaw`UPDATE "AdminUser" SET "totpFails" = GREATEST("totpFails" - 1, 0) WHERE id = ${admin.id}`;
   return { ok: false, status: 403, error: 'That code was just used. Wait for the next one.', code: 'CODE_USED' };
+}
+
+/**
+ * The code could not be checked (no key, or a secret it cannot read): not a guess, so the try is
+ * given back (adversary re-audit: kept, the fifth would leave the row at five with no wait set,
+ * refused for good).
+ */
+async function unavailable(adminId: string, counted: boolean): Promise<CodeCheck> {
+  if (counted) await prisma.$executeRaw`UPDATE "AdminUser" SET "totpFails" = GREATEST("totpFails" - 1, 0) WHERE id = ${adminId}`;
+  return { ok: false, status: 503, error: 'The authenticator cannot be checked right now.', code: 'AUTHENTICATOR_UNAVAILABLE' };
 }
 
 const WRONG: Extract<CodeCheck, { ok: false }> = { ok: false, status: 403, error: 'Wrong code.', code: 'WRONG_CODE' };
