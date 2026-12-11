@@ -158,6 +158,7 @@ import { onPrismaExecution, onPrismaQuery } from "@wheleers/db";
 import { addDbTime, countsForApiHealth, currentTiming, routeKey, runWithTiming } from "./health/request-timing";
 import { createStatsRecorder } from "./health/stats";
 import { startHealthJobs } from "./health/jobs";
+import { handlePublicStatusRoute } from "./http/public-status.route";
 import { configureMapsCache } from "./maps/shared-cache";
 import { CachedRoutePlanner } from "./maps/cached-route-planner";
 import { handleAdminHealthRoute, handleAdminHealthSqlRoute } from "./http/admin-health.route";
@@ -954,6 +955,9 @@ async function bootstrap(): Promise<void> {
         });
         return;
       }
+
+      // The public status page's data (wheelersng.com/status): five parts, no sign-in.
+      if (url.pathname === "/status" && await handlePublicStatusRoute(req, res, { redis: redisCommandClient }, url)) return;
 
     if (url.pathname === "/auth/signup") {
       if (req.method !== "POST") {

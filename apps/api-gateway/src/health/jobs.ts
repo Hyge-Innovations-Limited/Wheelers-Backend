@@ -2,6 +2,7 @@ import { createVitalsSampler } from '@wheleers/config';
 import type { RedisClient } from '../redis/client';
 import { INSTANCES_KEY, overallStatus, runHealthChecks, type HealthStatus, type InstanceHeartbeat } from './checks';
 import type { StatsRecorder } from './stats';
+import { partStatuses, recordPublicMinute, rideServiceState } from './public-status';
 import { findAlerts, pushVitals, sampleKafka, saveYesterdayOnce, sendAlerts, weeklySummaryOnce } from './monitor';
 
 /**
@@ -75,6 +76,9 @@ export function startHealthJobs(deps: {
       };
       await deps.redis.send('ZADD', SAMPLES_KEY, String(sample.at), JSON.stringify(sample));
       await deps.redis.send('ZREMRANGEBYSCORE', SAMPLES_KEY, '-inf', String(sample.at - SAMPLE_KEEP_MS));
+      // The public status page: this minute per public part (public-status.ts).
+      await recordPublicMinute(deps.redis, partStatuses(checks, await rideServiceState(deps.redis, sample.at)), sample.at)
+        .catch((error) => warnOnce('the public status minute', error));
 
       // Processes that stopped reporting an hour ago are gone for good.
       const reply = await deps.redis.send('HGETALL', INSTANCES_KEY);
