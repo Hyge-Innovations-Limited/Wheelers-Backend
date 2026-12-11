@@ -27,6 +27,7 @@ import type { RedisClient } from "../redis/client";
 import type { PayoutCreatedEvent } from "@wheleers/kafka-schemas";
 import { CASH_OWED_LIMIT_NGN, cashRidesEnabled, depositNeededFor, MIN_WITHDRAWAL_REQUEST_NGN, WITHDRAWAL_FEE_NGN } from "@wheleers/config";
 import { owedOf, walletCashFields } from "../rides/cash-owed";
+import { notifyAdminsLater } from "../admin/push";
 
 // ─── Deps ──────────────────────────────────────────────────────────
 
@@ -350,6 +351,7 @@ async function syncPayoutStatus(
       failureReason: payout.failureReason ?? `Payout ${(payout.status || "failed").toLowerCase()}`,
       status: "FAILED",
     });
+    notifyAdminsLater('withdrawal-failed', { title: 'Withdrawal failed', body: 'A payout failed and went back to the wallet.', url: '/admin/dashboard/fees' });
   } else {
     await withdrawalClient.markProcessing(reference);
   }

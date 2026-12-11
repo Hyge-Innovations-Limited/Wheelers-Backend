@@ -1,5 +1,6 @@
 import { prisma } from '@wheleers/db';
 import { haversineKm } from '../utils/geo';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * Where the driver was when they tapped "I've arrived" or "Start trip" (Timi, 11 Dec 2026: warn, never stop).
@@ -94,6 +95,9 @@ export async function recordGeoCheck(
       streamDistanceM: v.streamDistanceM, radiusM: v.radiusM,
     },
   });
+  if (v.result === 'far' || v.result === 'fake' || v.result === 'mismatch') {
+    notifyAdminsLater('geo-far', { title: 'Driver far from pickup', body: 'A driver tapped away from the pickup.', url: '/admin/dashboard/rides' });
+  }
 }
 
 /** Started and left alone: the tap goes on at once; a failed recording is one warning with the ride and driver. */

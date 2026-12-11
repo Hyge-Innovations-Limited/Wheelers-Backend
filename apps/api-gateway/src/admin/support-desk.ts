@@ -18,6 +18,11 @@ const ALLOWED: Array<[string, RegExp]> = [
   ['GET', /^\/admin\/me$/],
   // Account: the authenticator app and the password (admin-authenticator.route).
   ['POST', /^\/admin\/me\/(authenticator\/(start|confirm)|password)$/],
+  // Push for the Wheelers Admin app (admin/push.ts): its own phone and which alerts it gets.
+  ['POST', /^\/admin\/me\/(push-device|notifications\/test)$/],
+  ['DELETE', /^\/admin\/me\/push-device$/],
+  ['GET', /^\/admin\/me\/notifications$/],
+  ['PUT', /^\/admin\/me\/notifications$/],
   // Chats and recordings are locked areas: the password again to open them (admin/area-lock).
   ['POST', /^\/admin\/(unlock|unlock\/ping|lock)$/],
   ['POST', /^\/admin\/activity$/],

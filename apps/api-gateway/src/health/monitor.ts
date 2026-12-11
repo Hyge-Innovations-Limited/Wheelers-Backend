@@ -2,6 +2,7 @@ import { prisma } from '@wheleers/db';
 import { VITALS_KEY, VITALS_KEEP_MS, sendAlert, type VitalsSample } from '@wheleers/config';
 import type { RedisClient } from '../redis/client';
 import { HOUR, MINUTE, emptyTotals, hgetall, mergeTotals, percentileMs, routesKey, totalsFromHash, totalsKey, type StatTotals } from './stats';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * The Health page's longer memory and its alarms (on top of jobs.ts):
@@ -110,6 +111,7 @@ export async function sendAlerts(redis: RedisClient, findings: AlertFinding[], s
   for (const f of findings) {
     const first = await redis.send('SET', `health:alert:${f.key}`, '1', 'NX', 'EX', String(ALERT_REPEAT_SECONDS)).catch(() => null);
     if (first !== 'OK') continue;
+    notifyAdminsLater('server-down', { title: 'Server needs a look', body: 'A health line was crossed. Open Health.', url: '/admin/dashboard/health' });
     await send(f.title, f.body);
     sent.push(f.key);
   }

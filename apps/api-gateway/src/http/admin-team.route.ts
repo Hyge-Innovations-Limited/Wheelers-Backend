@@ -6,6 +6,7 @@ import { ADMIN_SWITCHES, cleanAccess, effectiveAccess, isAdminSwitch } from '../
 import { ACCESS_GRANT_MS, forgetGrants } from '../admin/access-requests';
 import { adminSecurity, forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
+import { notifyAdminsLater } from '../admin/push';
 
 interface TeamDeps {
   adminApiKey: string;
@@ -110,6 +111,7 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
         detail: { area, userId, reason },
       });
     }
+    if (!waiting) notifyAdminsLater('access-request', { title: 'Access request', body: 'A teammate asked for access.', url: '/admin/dashboard/team' });
     sendJson(res, waiting ? 200 : 201, { id: request.id, status: request.status });
     return true;
   }

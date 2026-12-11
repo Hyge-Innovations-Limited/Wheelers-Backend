@@ -2746,3 +2746,31 @@ model GeoCheck {
   @@index([rideId])
   @@index([driverId, createdAt])
 }
+
+/// A phone running the Wheelers Admin app (api-gateway admin/push.ts, 11 Dec 2026). Not the riders'
+/// NotificationDevice: admins are not users. A token belongs to the admin who registered it last.
+model AdminPushDevice {
+  id            String   @id @default(uuid())
+  adminId       String
+  expoPushToken String   @unique
+  /// "ios" | "android"
+  platform      String
+  deviceName    String?
+  /// Turned off when Expo says the token is dead (DeviceNotRegistered) or the admin signs out.
+  enabled       Boolean  @default(true)
+  lastSeenAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([adminId, enabled])
+}
+
+/// One admin's choice for one kind of admin push. No row: off.
+model AdminNotificationSetting {
+  id      String  @id @default(uuid())
+  adminId String
+  kind    String
+  on      Boolean @default(false)
+
+  @@unique([adminId, kind])
+  @@index([kind, on])
+}

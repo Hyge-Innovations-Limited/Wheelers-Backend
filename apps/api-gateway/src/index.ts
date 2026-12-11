@@ -115,6 +115,7 @@ import {
   extractAdminId,
 } from "./http/admin-auth.route";
 import { handleAdminAuthenticatorRoute } from "./http/admin-authenticator.route";
+import { handleAdminPushRoute } from "./http/admin-push.route";
 import { authenticatorReady } from "./admin/authenticator";
 import {
   handleAdminPlatformStatsRoute,
@@ -1732,6 +1733,11 @@ async function bootstrap(): Promise<void> {
     // ── Admin auth routes ──────────────────────────────────────────────────
 
     if (await handleAdminAuthenticatorRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
+      return;
+    }
+
+    // Push for the Wheelers Admin app: this phone, which kinds, a test.
+    if (await handleAdminPushRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, redis: redisCommandClient }, url)) {
       return;
     }
 

@@ -8,6 +8,7 @@ import { supportDeskAllows } from '../admin/support-desk';
 import { deviceLabel, effectiveAccess, isAdminSwitch, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
 import { activeGrants, grantCovers, useGrant, userIdInPath } from '../admin/access-requests';
 import { authenticatorRequired, signTicket } from '../admin/authenticator';
+import { notifyAdminsLater } from '../admin/push';
 
 /** Who is asking: their ID (null for the bootstrap key), name, role and switches (admin/access). */
 export interface AdminAuth {
@@ -89,6 +90,8 @@ export async function sendAdminLogin(
     // A backup code used is flagged too: the phone may be lost.
     flagged: Boolean(newDevice) || via === 'backup',
   });
+
+  if (newDevice) notifyAdminsLater('new-device-signin', { title: 'New sign-in', body: 'Your account was signed in on a new device.', url: '/admin/dashboard/account', adminId: admin.id });
 
   const accessToken = createLocalAccessToken(admin.id, jwtSecret, ADMIN_SESSION_SECONDS);
 

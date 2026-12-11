@@ -3,6 +3,7 @@ import { alertChats, lagosClock, sendTelegram } from '@wheleers/config';
 import { eventListingClient } from '@wheleers/db';
 import type { RedisClient } from '../redis/client';
 import { eventSources, type EventSource } from './sources';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * The events worker (Timi, 5 Dec 2026): once a day it reads the ticket sites it is allowed to read (sources.ts)
@@ -158,6 +159,7 @@ export async function runEventsWorker(deps: { now?: Date; sources?: EventSource[
     await eventListingClient.markAsked(row.id, now);
     run.asked += 1;
   }
+  if (run.asked > 0) notifyAdminsLater('event-found', { title: 'New event found', body: 'Open Feed to add or leave it out.', url: '/admin/dashboard/feed' });
   return run;
 }
 

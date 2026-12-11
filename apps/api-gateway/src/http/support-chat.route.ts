@@ -7,6 +7,7 @@ import { getString, isRecord } from '../utils/object';
 import { verifyAdminAuth } from './admin-auth.route';
 import { authenticateHttpToken, HttpAuthError } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * Chat with Wheelers support.
@@ -109,7 +110,8 @@ async function handleForPerson(req: IncomingMessage, res: ServerResponse, deps: 
     : await supportClient.liveRideOf(userId);
   const topic = (isRecord(body) ? getString(body, 'topic') : undefined)?.trim().slice(0, TOPIC_MAX) || null;
 
-  const { conversation, message } = await supportClient.userSend({ userId, content: read.content, rideId, topic });
+  const { conversation, message, started } = await supportClient.userSend({ userId, content: read.content, rideId, topic });
+  if (started) notifyAdminsLater('support-chat', { title: 'New support chat', body: 'Someone wrote to support.', url: `/admin/dashboard/support?c=${conversation.id}` });
   sendJson(res, 201, { conversation: conversationView(conversation), message: messageView(message) });
 }
 

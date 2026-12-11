@@ -40,6 +40,17 @@ const config = require('../packages/config/dist/index.js');
 config.loadWorkspaceEnv();
 const { sendAlert } = config;
 
+/** The same news for the Wheelers Admin app (ADMIN_PUSH=on). Fixed words only; never throws, never waits long. */
+async function adminPush(kind, title, body, url) {
+  if ((process.env.ADMIN_PUSH ?? '').trim().toLowerCase() !== 'on') return;
+  try {
+    const push = require('../apps/api-gateway/dist/admin/push.js');
+    await Promise.race([push.notifyAdmins(kind, { title, body, url }), new Promise((resolve) => setTimeout(resolve, 20_000))]);
+  } catch {
+    /* the Telegram alert already went */
+  }
+}
+
 const EVERY_MS = 60_000;
 const PORT = process.env.PORT || '3000';
 const LOOP_RESTARTS = 3;
@@ -121,7 +132,10 @@ async function checkHealth() {
     ok = false;
   }
   if (ok) {
-    if (state.healthDown) await sendAlert('✅ The gateway is answering again', `http://127.0.0.1:${PORT}/health`);
+    if (state.healthDown) {
+      await sendAlert('✅ The gateway is answering again', `http://127.0.0.1:${PORT}/health`);
+      await adminPush('server-down', 'Server is back', 'The gateway is answering again.', '/admin/dashboard/health');
+    }
     state.healthMisses = 0;
     state.healthDown = false;
     return;
@@ -130,6 +144,7 @@ async function checkHealth() {
   if (state.healthMisses >= 2 && !state.healthDown) {
     state.healthDown = true;
     await sendAlert('🔴 The gateway is not answering', `/health has failed ${state.healthMisses} minutes in a row. Riders and drivers cannot reach Wheelers.\npm2 logs api-gateway --lines 50`);
+    await adminPush('server-down', 'Server is down', 'The gateway is not answering.', '/admin/dashboard/health');
   }
 }
 
@@ -148,12 +163,15 @@ async function checkProcesses(list) {
     if (times.length >= LOOP_RESTARTS && now - (state.loopAlertedAt.get(p.name) ?? 0) > 3 * LOOP_WINDOW_MS) {
       state.loopAlertedAt.set(p.name, now);
       await sendAlert(`🔁 ${p.name} keeps crashing`, `${times.length} restarts in the last ${LOOP_WINDOW_MS / 60_000} minutes.\npm2 logs ${p.name} --lines 80`);
+      await adminPush('server-down', 'A service keeps crashing', 'Open Health.', '/admin/dashboard/health');
     }
     if (p.status !== 'online' && !state.downAlerted.has(p.name)) {
       state.downAlerted.add(p.name);
       await sendAlert(`🔴 ${p.name} is ${p.status}`, `pm2 restart ${p.name}   (or npm run pm2:restart)`);
+      await adminPush('server-down', 'A service is down', 'Open Health.', '/admin/dashboard/health');
     } else if (p.status === 'online' && state.downAlerted.delete(p.name)) {
       await sendAlert(`✅ ${p.name} is back online`);
+      await adminPush('server-down', 'A service is back', 'It is online again.', '/admin/dashboard/health');
     }
   }
 }
@@ -194,6 +212,7 @@ async function dailySummary(list) {
       `last backup: ${lastBackup()}`,
     ].filter(Boolean).join('\n'),
   );
+  await adminPush('daily-summary', up === services.length ? 'Wheelers is up' : 'Not every service is up', `${up} of ${services.length} services online. Open Health.`, '/admin/dashboard/health');
   state.restartsToday = 0;
 }
 

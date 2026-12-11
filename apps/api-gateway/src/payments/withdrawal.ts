@@ -9,6 +9,7 @@ import {
 import type { PayoutCreatedEvent } from '@wheleers/kafka-schemas';
 import type { GatewayPublisher } from '../websocket/publisher';
 import { assertMayWithdraw, type PinPolicy } from '../wallet-security/wallet-pin';
+import { notifyAdminsLater } from '../admin/push';
 
 const TAG = '[api-gateway][withdrawal]';
 
@@ -51,6 +52,7 @@ async function alertFloatShort(payoutNgn: number, redis?: { setIfNotExists(key: 
     if (!first) { lastFloatAlertAt = now; return; }
   }
   lastFloatAlertAt = now;
+  notifyAdminsLater('withdrawal-failed', { title: 'Withdrawal failed', body: 'Paystack balance is too low for withdrawals.', url: '/admin/dashboard/fees' });
   await sendAlert('Paystack balance too low for withdrawals', `A ₦${payoutNgn.toLocaleString()} withdrawal was refused and returned to the wallet. Top up the Paystack balance.`).catch(() => false);
 }
 

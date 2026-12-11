@@ -8,6 +8,7 @@ import { RideCancelledEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
 import type { GatewayPublisher } from '../websocket/publisher';
 import { faceDistance, faceEngine, NotAPhoto, type FaceEngine, type FoundFace, type ScannedPhoto } from './engine';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * The driver's face check before every ride (Timi, 18 Nov 2026; packages/config face-check.ts has the rules).
@@ -272,6 +273,7 @@ async function resolve(deps: FaceCheckDeps, row: Row, status: 'PASSED' | 'FAILED
   }
   const alert = deps.alert ?? ((title: string, body: string) => sendAlert(title, body, { force: status === 'ERROR' }));
   const label = status === 'FAILED' ? "Driver's face didn't match" : status === 'EXPIRED' ? 'Driver did not scan their face in time' : "The face check couldn't run";
+  notifyAdminsLater('face-flag', { title: 'Face check flagged', body: 'A driver face check did not pass.', url: '/admin/dashboard/drivers' });
   await Promise.resolve(alert(`${enforced ? '' : '[shadow] '}${label}`, `Trip ${trip} · driver ${row.driverId.slice(0, 8)} · ${detail}${enforced ? ' · ride sent back to the search' : ''}`)).catch(() => undefined);
 
   if (!enforced) return true;

@@ -1,4 +1,5 @@
 import { rideClient, safetyAlertClient, type SafetyAlertKind } from '@wheleers/db';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * The emergency button for a WhatsApp rider: one tap on the ride card's SOS
@@ -48,6 +49,7 @@ export async function raiseRiderSos(userId: string, from: 'ride_card' | 'ride_pa
     ].join(' '),
   });
   console.warn('[safety] EMERGENCY ALERT RAISED', { alertId: alert.id, userId, role: 'RIDER', rideId, source: from === 'ride_page' ? 'whatsapp_ride_page' : 'whatsapp_ride_card', hasLocation: car !== null });
+  notifyAdminsLater('sos', { title: 'New SOS alert', body: 'Someone needs help. Open Alerts.', url: '/admin/dashboard/alerts' });
   return { alertId: alert.id, alreadyOpen: false };
 }
 

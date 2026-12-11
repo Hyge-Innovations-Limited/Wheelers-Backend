@@ -7,6 +7,7 @@ import { logActivity } from '../analytics/log-activity';
 import { sniffKycFileType, type DriverKycStorage } from '../storage/driver-kyc-storage';
 import { lagosToday, readDriverDetails, readLegalName } from './driver-papers.route';
 import { KYC_FIELD_LABELS, fieldReasonsFrom, isKycField, KYC_FIELDS, type KycField } from '../drivers/kyc-fields';
+import { notifyAdminsLater } from '../admin/push';
 
 interface DriverKycDeps {
   jwtSecret: string;
@@ -191,6 +192,7 @@ export async function handleDriverKycSubmitRoute(
     if (name?.ok) await driverPaperClient.saveName(driver.id, name.legalName);
 
     logActivity({ userId, eventType: 'driver_kyc_submitted', metadata: {} });
+    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers.', url: '/admin/dashboard/driver-papers' });
 
     sendJson(res, 200, { status: 'SUBMITTED' });
   } catch (error) {
@@ -274,6 +276,7 @@ export async function handleDriverKycResubmitRoute(
     }
 
     logActivity({ userId, eventType: 'driver_kyc_resubmitted', metadata: { fields } });
+    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers again.', url: '/admin/dashboard/driver-papers' });
 
     sendJson(res, 200, { status: 'SUBMITTED', resubmitted: fields });
   } catch (error) {

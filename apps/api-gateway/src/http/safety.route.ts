@@ -5,6 +5,7 @@ import { authenticateHttpUser, HttpAuthError } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 import { getNumber, getString, isRecord } from '../utils/object';
 import type { GatewayPublisher } from '../websocket/publisher';
+import { notifyAdminsLater } from '../admin/push';
 
 /**
  * The emergency button, from both sides of the trip.
@@ -144,6 +145,7 @@ export async function handleRaiseSafetyAlertRoute(
       hasLocation: alert.lat !== null && alert.lng !== null,
     });
 
+    notifyAdminsLater('sos', { title: 'New SOS alert', body: 'Someone needs help. Open Alerts.', url: '/admin/dashboard/alerts' });
     sendJson(res, 201, { alert: serializeAlert(alert), alreadyOpen: false });
   } catch (error) {
     handleFailure(
