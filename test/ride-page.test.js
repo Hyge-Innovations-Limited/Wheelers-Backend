@@ -569,6 +569,25 @@ test('a driver\'s position is shown to THEIR rider only', async () => {
 
 /* ── cancel ───────────────────────────────────────────────────────────── */
 
+test('cancel: control characters in the own words never reach the event (a NUL stops a database write)', async () => {
+  const { deps, redis, events } = world();
+  const rider = await makeRider(10_000);
+  await bidState.storePendingRoute(redis, rider, QUOTE);
+  await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: 6400 });
+  const done = await call(deps, rider, 'POST', '/ride-page/cancel', { reason: 'Other reason', detail: 'my\u0000 plans\u0007' });
+  assert.equal(done.body.phase, 'idle');
+  assert.equal(events.at(-1).reason, 'Other: my plans');
+});
+
+test('cancel: 200 spaces then words keeps the words (whitespace is collapsed before the cut)', async () => {
+  const { deps, redis, events } = world();
+  const rider = await makeRider(10_000);
+  await bidState.storePendingRoute(redis, rider, QUOTE);
+  await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: 6400 });
+  await call(deps, rider, 'POST', '/ride-page/cancel', { reason: 'Other reason', detail: ' '.repeat(200) + 'late' });
+  assert.equal(events.at(-1).reason, 'Other: late');
+});
+
 test('cancel stops the search; once a driver is confirmed the page sends them to the chat instead', async () => {
   const { deps, redis, events, chat } = world();
   const rider = await makeRider(10_000);

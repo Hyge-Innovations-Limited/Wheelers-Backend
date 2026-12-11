@@ -2,7 +2,7 @@ import { cashAllowedFor } from '../rides/cash-no-show';
 import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
 import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverBidClient, driverClient, escrowClient, prisma, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { driverBidClient, driverClient, escrowClient, prisma, stripControlChars, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
@@ -1045,7 +1045,7 @@ async function readCancelReason(req: IncomingMessage): Promise<string | null> {
   if (!(SEARCH_CANCEL_REASONS as readonly string[]).includes(reason)) throw new PageError('Pick why you are cancelling.', 400, 'REASON_INVALID');
   if (reason !== OTHER_REASON) return reason;
   // Their own words are optional, as in the app.
-  const words = (typeof body.detail === 'string' ? body.detail : '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const words = Array.from(stripControlChars(typeof body.detail === 'string' ? body.detail : '').replace(/\s+/g, ' ').trim()).slice(0, 200).join('').trim();
   return words ? `Other: ${words}` : OTHER_REASON;
 }
 
@@ -1521,7 +1521,7 @@ async function handleCancelRide(req: IncomingMessage, res: ServerResponse, deps:
   const picked = isRecord(body) && typeof body.reason === 'string' ? body.reason.trim() : '';
   if (!(RIDE_CANCEL_REASONS as readonly string[]).includes(picked)) throw new PageError('Pick why you are cancelling.', 400, 'REASON_INVALID');
   // As the app sends it: their own words for "Other reason" when they wrote some.
-  const words = picked === OTHER_REASON && isRecord(body) && typeof body.detail === 'string' ? body.detail.replace(/\s+/g, ' ').trim().slice(0, OWN_WORDS_MAX) : '';
+  const words = picked === OTHER_REASON && isRecord(body) && typeof body.detail === 'string' ? Array.from(stripControlChars(body.detail).replace(/\s+/g, ' ').trim()).slice(0, OWN_WORDS_MAX).join('').trim() : '';
   const reason = words || picked;
 
   const ride = await bookedTrip(deps, userId);

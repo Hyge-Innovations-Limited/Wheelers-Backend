@@ -698,7 +698,7 @@ test('cancel a booked trip: the app\'s ride:cancel with the reason, the page goe
   assert.equal((await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'The prices are too high' })).body.code, 'REASON_INVALID', 'a search reason is not one of these');
   assert.equal(events.length, 0);
 
-  const done = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Other reason', detail: '  Driver went   the wrong way ' });
+  const done = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Other reason', detail: '  Driver went   the wrong\u0000 way ' });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.phase, 'idle');
   assert.equal(events.length, 1);
@@ -707,7 +707,7 @@ test('cancel a booked trip: the app\'s ride:cancel with the reason, the page goe
   assert.equal(events[0].riderId, rider);
   assert.equal(events[0].driverId, driver.driverId);
   assert.equal(events[0].cancelledBy, 'rider');
-  assert.equal(events[0].reason, 'Driver went the wrong way', 'their own words, as the app sends them');
+  assert.equal(events[0].reason, 'Driver went the wrong way', 'their own words, as the app sends them (a NUL in them is dropped)');
   assert.equal(chat.length, 0);
   assert.equal(await bidState.wasCancelledOnPage(redis, ride.id), true, 'the consumer keeps the chat quiet');
   assert.equal(await bidState.getActiveRide(redis, rider), null);
