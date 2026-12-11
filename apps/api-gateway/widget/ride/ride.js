@@ -4536,7 +4536,7 @@
     }
     var spent = waitClock(waited);
     waitSet('d-wait-label', 'Waiting time');
-    if (figure) { figure.textContent = spent; figure.className = 'wait-figure on'; }
+    if (figure) { figure.textContent = spent; figure.className = 'wait-figure'; }
     W.show(W.$('d-wait-bar'), false);
     if (card) card.setAttribute('aria-label', 'Waiting time ' + spent);
   }

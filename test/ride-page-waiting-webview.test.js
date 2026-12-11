@@ -184,6 +184,7 @@ test('after the free minutes: "Waiting time m:ss", the time since arrival, no mo
   const page = await loadPage(makeServer(arrived(500)));
   assert.equal(page.el('d-wait-label').textContent, 'Waiting time');
   assert.equal(page.el('d-wait-figure').textContent, '8:20');
+  assert.equal(page.el('d-wait-figure').className, 'wait-figure', 'no money colour');
   assert.equal(page.el('d-wait-bar').hidden, true);
   assert.equal(page.el('d-wait-dot').hidden, true, 'no live money dot');
   assert.equal(page.el('d-wait-act').hidden, true);
