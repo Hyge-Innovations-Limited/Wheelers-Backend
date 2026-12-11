@@ -1,5 +1,5 @@
 // Singleton client — import this if you ever need raw Prisma access
-export { stripControlChars }    from './clean-text';
+export { stripControlChars, cleanFreeText } from './clean-text';
 export { prisma, buildDatasourceUrl, CONNECTION_LIFETIME_SECONDS } from './prisma';
 
 // Scoped clients — import only the one your service owns

@@ -1,5 +1,5 @@
 import { GoogleMapsRoutePlanner } from '@wheleers/config';
-import { DriverStatus, PRICE_CHANGEABLE_STATUSES, driverClient, rideClient, stripControlChars } from '@wheleers/db';
+import { DriverStatus, PRICE_CHANGEABLE_STATUSES, driverClient, rideClient, cleanFreeText } from '@wheleers/db';
 import type { MessageContext } from '@wheleers/kafka-client';
 import { safeParseKafkaEvent, TOPICS } from '@wheleers/kafka-schemas';
 
@@ -367,7 +367,7 @@ export function createTripLifecycleHandler(params?: {
 
           state?.rideParticipantsByRideId.delete(event.rideId);
           // Whoever published it, free text with a control character (NUL) must never stop the status write.
-          const cancelReason = event.reason === undefined ? undefined : stripControlChars(event.reason);
+          const cancelReason = event.reason === undefined ? undefined : cleanFreeText(event.reason);
           try {
             await rideClient.cancel(event.rideId, { cancelReason, cancelledBy: event.cancelledBy ?? 'rider' });
           } catch (writeError) {

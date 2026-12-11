@@ -690,6 +690,23 @@ test('a booked trip on the page: the app\'s cancel reasons, Support, no SOS yet,
   assert.equal((await call(deps, rider, 'GET', '/ride-page/state')).body.supportContact, null);
 });
 
+test('cancel-ride: a huge detail is refused fast (connection closed) and cancels nothing; a lone surrogate is dropped; 200 spaces + late keeps late', async () => {
+  const { deps, events, redis } = world();
+  const { rider, ride } = await bookedTrip('ARRIVED');
+  await bidState.setActiveRide(redis, rider, ride.id);
+  for (const size of [1_000_000, 20_000]) {
+    const t0 = process.hrtime.bigint();
+    const big = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Other reason', detail: 'a '.repeat(size / 2) });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.equal(big.status, 413, String(size));
+    assert.ok(ms < 1000, `${size} bytes took ${ms} ms`);
+  }
+  assert.equal(events.length, 0, 'a refused body cancelled nothing');
+  const done = await call(deps, rider, 'POST', '/ride-page/cancel-ride', { reason: 'Other reason', detail: ' '.repeat(200) + 'la\uD83Dte' });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal(events[0].reason, 'late');
+});
+
 test('cancel a booked trip: the app\'s ride:cancel with the reason, the page goes idle, the chat says nothing', async () => {
   const { deps, events, chat, redis } = world();
   const { rider, driver, ride } = await bookedTrip('ARRIVED');

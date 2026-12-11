@@ -4,7 +4,11 @@ import { publicMessage } from './public-error';
 
 const MAX_BODY_SIZE_BYTES = 50_000_000;
 
-export async function readRawBody(req: IncomingMessage): Promise<Buffer> {
+/**
+ * `maxBytes` lets one route ask for less than the global limit; with none given the limit is unchanged.
+ * Over the limit the read stops at once: the request is refused and the connection closed (a client sees a reset).
+ */
+export async function readRawBody(req: IncomingMessage, maxBytes: number = MAX_BODY_SIZE_BYTES): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
 
@@ -12,7 +16,7 @@ export async function readRawBody(req: IncomingMessage): Promise<Buffer> {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.byteLength;
 
-    if (size > MAX_BODY_SIZE_BYTES) {
+    if (size > maxBytes) {
       throw new Error('Request body too large');
     }
 
@@ -39,8 +43,8 @@ export function parseJsonBuffer(buffer: Buffer): unknown {
   }
 }
 
-export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  return parseJsonBuffer(await readRawBody(req));
+export async function readJsonBody(req: IncomingMessage, maxBytes?: number): Promise<unknown> {
+  return parseJsonBuffer(await readRawBody(req, maxBytes));
 }
 
 export function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>): void {

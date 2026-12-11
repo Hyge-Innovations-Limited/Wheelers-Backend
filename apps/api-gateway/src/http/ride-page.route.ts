@@ -2,7 +2,7 @@ import { cashAllowedFor } from '../rides/cash-no-show';
 import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
 import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverBidClient, driverClient, escrowClient, prisma, stripControlChars, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
@@ -65,6 +65,23 @@ import { supportContact } from '../whatsapp/menu';
 import { scheduledStartTemplate } from '../whatsapp/scheduled-template';
 import { refusalCode } from '../utils/service-area';
 import { firstNameOf } from '../rides/group-people';
+
+/** The two cancel routes carry a reason and a few words: nothing near the global body limit. */
+const CANCEL_BODY_MAX_BYTES = 16 * 1024;
+/** A person's own words: cut before any cleaning (a huge text never gets scanned), then tidied and cut by code point. */
+function ownWords(text: unknown, max: number): string {
+  if (typeof text !== 'string') return '';
+  return Array.from(cleanFreeText(text.slice(0, max * 4)).replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
+}
+/** Over the cap the read stops early: the connection is closed (a real client sees a reset); the 413 below is what an in-process caller sees. */
+async function readCancelBody(req: IncomingMessage): Promise<unknown> {
+  try {
+    return await readJsonBody(req, CANCEL_BODY_MAX_BYTES);
+  } catch (error) {
+    if (error instanceof Error && /too large/i.test(error.message)) throw new PageError('That is too long.', 413, 'TOO_LARGE');
+    return null;
+  }
+}
 
 /**
  * The page a WhatsApp rider opens from the chat ("See driver offers"): name a
@@ -1039,13 +1056,13 @@ const OTHER_REASON = 'Other reason';
 
 /** The reason as it is saved on the ride: one of the list, or "Other: their own words". Null: none given. */
 async function readCancelReason(req: IncomingMessage): Promise<string | null> {
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCancelBody(req);
   if (!isRecord(body) || typeof body.reason !== 'string') return null;
   const reason = body.reason.trim();
   if (!(SEARCH_CANCEL_REASONS as readonly string[]).includes(reason)) throw new PageError('Pick why you are cancelling.', 400, 'REASON_INVALID');
   if (reason !== OTHER_REASON) return reason;
   // Their own words are optional, as in the app.
-  const words = Array.from(stripControlChars(typeof body.detail === 'string' ? body.detail : '').replace(/\s+/g, ' ').trim()).slice(0, 200).join('').trim();
+  const words = ownWords(body.detail, 200);
   return words ? `Other: ${words}` : OTHER_REASON;
 }
 
@@ -1517,11 +1534,11 @@ async function bookedTrip(deps: RidePageRouteDeps, userId: string) {
 async function handleCancelRide(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
   await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCancelBody(req);
   const picked = isRecord(body) && typeof body.reason === 'string' ? body.reason.trim() : '';
   if (!(RIDE_CANCEL_REASONS as readonly string[]).includes(picked)) throw new PageError('Pick why you are cancelling.', 400, 'REASON_INVALID');
   // As the app sends it: their own words for "Other reason" when they wrote some.
-  const words = picked === OTHER_REASON && isRecord(body) && typeof body.detail === 'string' ? Array.from(stripControlChars(body.detail).replace(/\s+/g, ' ').trim()).slice(0, OWN_WORDS_MAX).join('').trim() : '';
+  const words = picked === OTHER_REASON && isRecord(body) && typeof body.detail === 'string' ? ownWords(body.detail, OWN_WORDS_MAX) : '';
   const reason = words || picked;
 
   const ride = await bookedTrip(deps, userId);

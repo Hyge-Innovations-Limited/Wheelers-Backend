@@ -13,7 +13,7 @@ import {
   depositNeededFor,
   tripDetailsFromRequest,
 } from '@wheleers/config';
-import { PRICE_CHANGEABLE_STATUSES, stripControlChars, driverClient, groupRideClient, prisma, referralClient, rideClient, driverBidClient, studioCaptureClient } from '@wheleers/db';
+import { PRICE_CHANGEABLE_STATUSES, cleanFreeText, driverClient, groupRideClient, prisma, referralClient, rideClient, driverBidClient, studioCaptureClient } from '@wheleers/db';
 import {
   DisputeOpenedEvent,
   FeedbackLoggedEvent,
@@ -369,7 +369,7 @@ function normalizeOpenedByRole(value: unknown): 'rider' | 'driver' {
 /** At most 200 code points (never half an emoji), with no lone surrogate left for the database to refuse. */
 function capReason(text: string | undefined): string | undefined {
   if (text === undefined) return undefined;
-  const whole = stripControlChars(text).replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+  const whole = cleanFreeText(text.slice(0, 800));
   return Array.from(whole).slice(0, 200).join('');
 }
 

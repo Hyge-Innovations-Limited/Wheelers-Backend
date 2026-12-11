@@ -579,6 +579,31 @@ test('cancel: control characters in the own words never reach the event (a NUL s
   assert.equal(events.at(-1).reason, 'Other: my plans');
 });
 
+test('cancel: a huge detail is refused fast (body cap: refused, connection closed), a mid-size one is cut, a lone surrogate is dropped', async () => {
+  const { deps, redis, events } = world();
+  const rider = await makeRider(10_000);
+  await bidState.storePendingRoute(redis, rider, QUOTE);
+  await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: 6400 });
+  const before = events.length;
+  for (const size of [1_000_000, 20_000]) {
+    const t0 = process.hrtime.bigint();
+    const big = await call(deps, rider, 'POST', '/ride-page/cancel', { reason: 'Other reason', detail: 'a '.repeat(size / 2) });
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.equal(big.status, 413, String(size));
+    assert.ok(ms < 1000, `${size} bytes took ${ms} ms`);
+  }
+  assert.equal(events.length, before, 'a refused body cancelled nothing');
+  const t1 = process.hrtime.bigint();
+  const mid = await call(deps, rider, 'POST', '/ride-page/cancel', { reason: 'Other reason', detail: 'b '.repeat(6000) });
+  assert.ok(Number(process.hrtime.bigint() - t1) / 1e6 < 1000, 'a 12 KB detail was slow');
+  assert.equal(mid.status, 200);
+  assert.ok(events.at(-1).reason.length > 'Other: '.length + 190 && events.at(-1).reason.length <= 'Other: '.length + 200, 'cut to about 200');
+  await bidState.storePendingRoute(redis, rider, QUOTE);
+  await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: 6400 });
+  await call(deps, rider, 'POST', '/ride-page/cancel', { reason: 'Other reason', detail: 'ab\uD83Dcd' });
+  assert.equal(events.at(-1).reason, 'Other: abcd');
+});
+
 test('cancel: 200 spaces then words keeps the words (whitespace is collapsed before the cut)', async () => {
   const { deps, redis, events } = world();
   const rider = await makeRider(10_000);
