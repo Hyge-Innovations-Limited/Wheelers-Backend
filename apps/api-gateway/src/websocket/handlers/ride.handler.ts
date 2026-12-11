@@ -978,9 +978,9 @@ export async function handleRideMessage(
     // price on this ride) may be named, so they hear it; never just any driver.
     let driverId: string | undefined = ride?.driverId ?? (cancelledBy === 'driver' ? auth.driverId ?? undefined : undefined);
     const namedDriver = getString(payload, 'driverId');
-    if (!driverId && namedDriver) {
-      if (!ride) driverId = namedDriver;
-      else if ((await driverBidClient.findByRide(rideId).catch(() => [])).some((bid) => bid.driverId === namedDriver)) driverId = namedDriver;
+    // With no ride row nobody vouches for a named driver, so none is named.
+    if (ride && !driverId && namedDriver) {
+      if ((await driverBidClient.findByRide(rideId).catch(() => [])).some((bid) => bid.driverId === namedDriver)) driverId = namedDriver;
     }
 
     // A rider in a group with no driver yet: their seat is written cancelled now, so a booking at this same moment
