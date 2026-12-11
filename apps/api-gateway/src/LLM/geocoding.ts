@@ -190,10 +190,11 @@ export async function reverseGeocode(
   apiKey: string,
   lat: number,
   lng: number,
+  who?: string,
 ): Promise<GeocodeResult | null> {
   if (searchProvider() === 'own') {
     // A shared pin reads like a place ("Herbert Macaulay Way, Yaba"); coordinates only when nothing can name it.
-    const label = await nameForSpot(lat, lng).catch(() => null);
+    const label = await nameForSpot(lat, lng, who).catch(() => null);
     return { lat, lng, formattedAddress: label ?? `${lat.toFixed(4)}, ${lng.toFixed(4)}`, countryCode: isWithinServiceBounds(lat, lng) ? 'NG' : undefined };
   }
   const params = new URLSearchParams({

@@ -1,5 +1,5 @@
 import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-search';
-import { googlePlacePin, googleReady, googleReverse, googleSuggest, isGoogleId, type GoogleSuggestion } from './google-search';
+import { googlePlacePin, googleReady, googleReverse, googleSpotName, googleSuggest, isGoogleId, spotNamesGoogle, type GoogleSpot, type GoogleSuggestion } from './google-search';
 
 export type { GoogleSuggestion };
 
@@ -207,16 +207,30 @@ async function roadAt(lat: number, lng: number): Promise<string | null> {
  * Alausa". Ours first (the road there, else a landmark there; with its area), TomTom when ours has only one part.
  * Null when neither can say two things about it.
  */
-export async function nameForSpot(lat: number, lng: number): Promise<string | null> {
+export async function nameForSpot(lat: number, lng: number, who?: string): Promise<string | null> {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  const [near, road] = await Promise.all([
+  // Ours is asked at once beside Google, so a slow or failing Google costs no extra wait.
+  const oursAsked = Promise.all([
     askService<{ place?: FoundPlace | null; area?: FoundPlace | null }>(`/near?lat=${lat}&lng=${lng}`).catch((error) => { warn('places-service did not name the spot', error); return null; }),
     roadAt(lat, lng).catch(() => null),
   ]);
+  // Google first (SPOT_NAMES=google, the default): its street, else the named place, then the area. Any trouble (slow,
+  // refusing, over a cap, no Redis, no street) goes on with ours and TomTom as before.
+  let g: GoogleSpot | null = null;
+  if (spotNamesGoogle()) {
+    try {
+      g = await googleSpotName(lat, lng, who);
+      const head = g.street ?? g.place;
+      if (head && g.area && head.toLowerCase() !== g.area.toLowerCase()) return `${head}, ${g.area}`;
+    } catch (error) {
+      warn('Google did not name the spot', error);
+    }
+  }
+  const [near, road] = await oursAsked;
   // The road first, as Google's answers were read before (the street, else the named place there).
   const first = road ?? near?.place?.name ?? null;
-  // The place's own area first (it was filed under it), else the map's nearest area.
-  const area = near?.place?.area ?? near?.area?.name ?? null;
+  // The place's own area first (it was filed under it), else the map's nearest area, else Google's.
+  const area = near?.place?.area ?? near?.area?.name ?? g?.area ?? null;
   const label = [first, area].filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
   if (label.length >= 2) return label.join(', ');
 
@@ -224,7 +238,7 @@ export async function nameForSpot(lat: number, lng: number): Promise<string | nu
   if (key) {
     try {
       const t = await tomtomReverse(lat, lng, key);
-      const parts = [first ?? t?.street ?? null, area ?? t?.area ?? null]
+      const parts = [first ?? t?.street ?? null, g?.area ?? area ?? t?.area ?? null]
         .filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
       if (parts.length >= 2) return parts.join(', ');
     } catch (error) {

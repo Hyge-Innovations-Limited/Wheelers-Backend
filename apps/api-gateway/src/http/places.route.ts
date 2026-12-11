@@ -119,7 +119,7 @@ async function handleReverse(req: IncomingMessage, res: ServerResponse, deps: Pl
     sendJson(res, 429, { error: 'Too many lookups. Try again in a minute.' });
     return;
   }
-  sendJson(res, 200, { provider: 'own', label: await nameForSpot(lat, lng) });
+  sendJson(res, 200, { provider: 'own', label: await nameForSpot(lat, lng, userId) });
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);

@@ -137,7 +137,7 @@ export async function googleCallsToday(): Promise<number> {
 /** For tests: Google asked again at once, nothing kept, the day's count from nought. */
 export function wakeGoogle(): void {
   restUntil = 0; kept.clear(); pins.clear(); listed.clear(); names.clear();
-  localCount = 0; localDay = ''; overDay = ''; suggestOverDay = ''; warnedDay = ''; localUsers.clear();
+  localCount = 0; localDay = ''; overDay = ''; suggestOverDay = ''; warnedDay = ''; localUsers.clear(); namesOverDay = '';
 }
 
 /** A refusal: 403 (the key or its billing) rests Google 10 minutes; 429, or no answer, a minute. */
@@ -333,4 +333,117 @@ async function askReverse(lat: number, lng: number, key: string): Promise<SpotNa
   const first = body?.results?.[0]?.address_components ?? [];
   const area = part(first, 'sublocality_level_1', 'sublocality', 'neighborhood', 'locality');
   return area ? { street: null, area } : null;
+}
+
+/* ── naming a spot, Google first (Timi, 11 Dec 2026) ───────────────────── */
+
+/**
+ * SPOT_NAMES=google (default, when the server has a Google key) | own. Google's Geocoding is asked FIRST for a spot's
+ * name; own is today's order only (ours + road, TomTom). Not tied to GOOGLE_PLACES_FALLBACK.
+ *
+ * What keeps the cost down:
+ *   - every Google answer kept in Redis 30 days per ~20 m square (never a TomTom answer under Google's name);
+ *   - GOOGLE_NAMES_DAILY_MAX a day (500), its own count apart from search's, new at midnight Lagos, shared by every
+ *     gateway process through Redis; GOOGLE_NAMES_USER_DAILY_MAX (30) a rider a day;
+ *   - Redis down: no count, so no Google (the caller goes on with TomTom);
+ *   - a 403 / REQUEST_DENIED rests Google 10 minutes (shared with search), 429 one minute; a slow answer (over
+ *     GOOGLE_REVERSE_WAIT_MS, 2500) is dropped and is not kept, so the next look tries Google again.
+ */
+export interface GoogleSpot { street: string | null; place: string | null; area: string | null }
+
+export const spotNamesGoogle = (): boolean => process.env.SPOT_NAMES?.trim().toLowerCase() !== 'own' && Boolean(googleKey());
+const reverseWaitMs = (): number => {
+  const n = Number(process.env.GOOGLE_REVERSE_WAIT_MS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2_500;
+};
+const namesDailyMax = (): number => {
+  const n = Number(process.env.GOOGLE_NAMES_DAILY_MAX);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 500;
+};
+const namesUserDailyMax = (): number => {
+  const n = Number(process.env.GOOGLE_NAMES_USER_DAILY_MAX);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 30;
+};
+const SPOT_KEEP_SECONDS = 30 * 24 * 60 * 60;
+/** About 20 m: 0.0002 degrees. */
+const SQUARE = 0.0002;
+const spotKey = (lat: number, lng: number) => `places:gname:v1:${Math.round(lat / SQUARE)}:${Math.round(lng / SQUARE)}`;
+const PLUS_CODE = /^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}(\b|$)/i;
+let namesOverDay = '';
+
+/** A word fit to show: no plus code, no "Unnamed Road", not just "Lagos" or a number. */
+const showable = (v: string | undefined | null): string | null => {
+  const t = v?.trim();
+  return t && !PLUS_CODE.test(t) && !/^(unnamed road|lagos|lagos state|nigeria|\d+)$/i.test(t) ? t : null;
+};
+
+export function spotFromGoogle(body: { results?: Array<{ types?: string[]; address_components?: Array<{ long_name?: string; types?: string[] }> }> } | null): GoogleSpot {
+  let street: string | null = null, place: string | null = null, area: string | null = null;
+  for (const r of body?.results ?? []) {
+    if (r.types?.includes('plus_code')) continue;
+    const c = r.address_components ?? [];
+    const of = (...types: string[]) => types.map((t) => showable(c.find((x) => x.types?.includes(t))?.long_name)).find(Boolean) ?? null;
+    if (!street) {
+      const road = of('route');
+      const number = c.find((x) => x.types?.includes('street_number'))?.long_name?.trim();
+      if (road) street = number ? `${number} ${road}` : road;
+    }
+    if (!place) place = of('point_of_interest', 'establishment', 'premise', 'natural_feature');
+    if (!area) area = of('sublocality_level_1', 'sublocality', 'neighborhood', 'locality');
+  }
+  return { street, place, area };
+}
+
+/**
+ * Google's name for a spot, or a throw (Google off, resting, slow, refusing, over a cap, Redis down, outside the
+ * service area): the caller then goes on with TomTom. An answer with no street (even an empty one) is returned.
+ */
+export async function googleSpotName(lat: number, lng: number, who?: string): Promise<GoogleSpot> {
+  const key = googleKey();
+  if (!key) throw new Error('Google: no key');
+  if (!isInServiceArea(lat, lng)) throw new Error('Google: outside the service area');
+  const send = redisSend;
+  if (!send) throw new Error('Google: no Redis to count with');
+  const memo = spotKey(lat, lng);
+  const kept = await send('GET', memo); // throws when Redis is down: TomTom only
+  if (typeof kept === 'string' && kept) {
+    try {
+      const hit = JSON.parse(kept) as GoogleSpot;
+      return { street: hit.street ?? null, place: hit.place ?? null, area: hit.area ?? null };
+    } catch { /* a bad entry is asked again */ }
+  }
+  if (googleResting()) throw new Error('Google: resting after a refusal');
+  const day = lagosDay();
+  if (namesOverDay === day) throw new Error('Google: the day\'s names are used');
+  if (who) {
+    const mine = Number(await send('INCR', `places:gnames:u:${who}:${day}`));
+    if (mine === 1) await send('EXPIRE', `places:gnames:u:${who}:${day}`, String(3 * 24 * 60 * 60)).catch(() => undefined);
+    if (!Number.isFinite(mine)) throw new Error('Google: no count');
+    if (mine > namesUserDailyMax()) throw new Error('Google: this rider\'s names are used');
+  }
+  const count = Number(await send('INCR', `places:gnames:${day}`));
+  if (count === 1) await send('EXPIRE', `places:gnames:${day}`, String(3 * 24 * 60 * 60)).catch(() => undefined);
+  if (!Number.isFinite(count)) throw new Error('Google: no count');
+  if (count > namesDailyMax()) { namesOverDay = day; throw new Error('Google: the day\'s names are used'); }
+  if (count >= namesDailyMax() * 0.8 && warnedDay !== `n${day}`) {
+    warnedDay = `n${day}`;
+    console.warn('[places] Google names: 80% of the day\'s allowance used', { count, max: namesDailyMax() });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat.toFixed(6)},${lng.toFixed(6)}&language=en&key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(reverseWaitMs()) });
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error)); // slow or down: not kept, not rested
+  }
+  if (response.status === 403) rest(10 * 60_000);
+  if (response.status === 429) rest(60_000);
+  if (!response.ok) throw new Error(`Google reverse answered ${response.status}`);
+  const body = (await response.json().catch(() => null)) as { status?: string; results?: Array<{ types?: string[]; address_components?: Array<{ long_name?: string; types?: string[] }> }> } | null;
+  if (body?.status === 'REQUEST_DENIED') { rest(10 * 60_000); throw new Error('Google reverse: request denied'); }
+  if (body?.status === 'OVER_QUERY_LIMIT') { rest(60_000); throw new Error('Google reverse: over its limit'); }
+  if (body?.status !== 'OK' && body?.status !== 'ZERO_RESULTS') throw new Error(`Google reverse: ${body?.status ?? 'no answer'}`);
+  const spot = spotFromGoogle(body);
+  await send('SET', memo, JSON.stringify(spot), 'EX', String(SPOT_KEEP_SECONDS)).catch(() => undefined);
+  return spot;
 }
