@@ -1,4 +1,4 @@
-import { WAITING_RATES_NGN } from '@wheleers/config';
+import { WAITING_RATES_NGN, waitingPriceOn } from '@wheleers/config';
 import { rideClient } from '@wheleers/db';
 import { actOnWaiting, WaitingDealError } from '../rides/waiting-deal';
 import { signFlowToken } from '../whatsapp-flows/encryption';
@@ -125,6 +125,11 @@ export async function handleWaitingDealTap(
   try {
     if (replyId === WAIT_CANCEL_ID) {
       await cancel();
+      return;
+    }
+    // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, so an old Keep / price / Accept button gets one line.
+    if (!waitingPriceOn()) {
+      await sendWaitingText(meta, phone, 'Waiting is free now.');
       return;
     }
     if (replyId === WAIT_KEEP_ID) {

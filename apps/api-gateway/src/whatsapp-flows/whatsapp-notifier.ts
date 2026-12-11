@@ -1,5 +1,5 @@
 import { signFlowToken } from './encryption';
-import { calculateRideFees, safetyCard, safetyCardLine, safetyCardsFor, safetyStageFor, TRIP_RECORDED_LINE } from '@wheleers/config';
+import { calculateRideFees, waitingPriceOn, safetyCard, safetyCardLine, safetyCardsFor, safetyStageFor, TRIP_RECORDED_LINE } from '@wheleers/config';
 import type { WhatsappBid, WhatsappRideMeta } from './bid-state';
 import { tripLines } from './trip-text';
 
@@ -627,7 +627,8 @@ export async function sendDriverArrivedNotification(
   const head = [
     `*${details?.driverName ?? 'Your driver'} is here.*${car}`,
     // After the free minutes the rider is asked to agree a price or cancel (Timi, 16 Nov 2026): no fixed price here.
-    ...(details?.waiting && details.waiting.freeSeconds > 0
+    // WAITING_PRICE off (Timi, 11 Dec 2026): all waiting is free, so no "Free waiting" line.
+    ...(waitingPriceOn() && details?.waiting && details.waiting.freeSeconds > 0
       ? [`Free waiting: ${Math.round(details.waiting.freeSeconds / 60)} min.`]
       : []),
     ...(details?.tripCode ? [``, `*TRIP CODE: ${details.tripCode}*`, `Give it to your driver when you get in.`] : []),

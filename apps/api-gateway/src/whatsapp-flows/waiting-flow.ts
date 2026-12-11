@@ -1,4 +1,5 @@
 import { RideCancelledEvent } from '@wheleers/kafka-schemas';
+import { waitingPriceOn } from '@wheleers/config';
 import { rideClient, userClient } from '@wheleers/db';
 import type { RedisClient } from '../redis/client';
 import type { GatewayPublisher } from '../websocket/publisher';
@@ -73,6 +74,8 @@ async function waitingRide(userId: string) {
 
 /** What the entry screen shows now. */
 export async function waitingPriceScreen(userId: string, error = '', at: Date = new Date()): Promise<Screen> {
+  // WAITING_PRICE off (Timi, 11 Dec 2026): waiting is free, so an old form opens on one Close choice.
+  if (!waitingPriceOn()) return closedScreen('Nothing to decide here', 'Waiting is free now.');
   const found = await waitingRide(userId);
   if (!found) return closedScreen('Nothing to decide here', 'Your driver is no longer waiting at the pickup.');
   const { waiting } = found;

@@ -272,3 +272,36 @@ test.after(async () => {
   await prisma.$disconnect();
   await redis.disconnect().catch(() => {});
 });
+
+test('switch off (11 Dec 2026): an old form opens on Close only, a price tap changes nothing, Cancel ride still cancels; the arrival line is dropped', async () => {
+  const trip = await waitingTrip();
+  process.env.WAITING_PRICE = 'off';
+  const sent = [];
+  const realFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://graph.facebook.com/')) return realFetch(url, init);
+    sent.push(JSON.parse(init.body));
+    return new Response('{}', { status: 200 });
+  };
+  try {
+    const screen = await open(trip.riderId);
+    assert.deepEqual([screen.screen, ids(screen), screen.data.body], ['PRICE', ['close'], 'Waiting is free now.']);
+    const tapped = await send(trip.riderId, 'PRICE', { choice: 'rate:60' });
+    assert.deepEqual(ids(tapped), ['close']);
+    assert.equal((await prisma.ride.findUnique({ where: { id: trip.rideId } })).waitingRateNgn, null, 'no price on the table');
+    assert.equal((await send(trip.riderId, 'PRICE', { choice: 'close' })).screen, 'NOTE');
+
+    published.length = 0;
+    const done = await send(trip.riderId, 'CANCEL', { reason: Object.keys(CANCELLATION_REASONS)[0] });
+    assert.equal(done.data.headline, 'Ride cancelled');
+    assert.equal(published.length, 1, 'Cancel ride still cancels');
+
+    const { sendDriverArrivedNotification } = require('../apps/api-gateway/dist/whatsapp-flows/whatsapp-notifier.js');
+    await sendDriverArrivedNotification({ metaAccessToken: 't', metaPhoneNumberId: 'p' }, '+2348000000000', { driverName: 'Tunde', waiting: { freeSeconds: 300, ngnPerMinute: 70 } });
+    assert.ok(sent.length > 0);
+    assert.doesNotMatch(JSON.stringify(sent), /Free waiting/);
+  } finally {
+    global.fetch = realFetch;
+    process.env.WAITING_PRICE = 'on';
+  }
+});
