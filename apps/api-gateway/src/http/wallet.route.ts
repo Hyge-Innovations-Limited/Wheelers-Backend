@@ -8,7 +8,7 @@ import {
 } from "@wheleers/db";
 import { authenticateHttpUser } from "./authenticate";
 import { runIdempotentJsonRequest } from "./idempotency";
-import { readJsonBody, sendJson } from "./utils";
+import { digitsOf, readJsonBody, sendJson } from "./utils";
 import { isRecord, pickNumber, pickString } from "../utils/object";
 import { logActivity } from "../analytics/log-activity";
 import type { GatewayPublisher } from "../websocket/publisher";
@@ -797,10 +797,8 @@ export async function handleVerifyWithdrawalBankAccountRoute(
       return;
     }
 
-    const accountNumber = pickString(rawBody, ["accountNumber"])?.replace(
-      /\D/g,
-      "",
-    );
+    // An account number is 10 digits (spaces or dashes aside): a text over 20 characters is not one, and is not scanned.
+    const accountNumber = digitsOf(pickString(rawBody, ["accountNumber"]), 20);
     const bankUuid = pickString(rawBody, ["bankUuid", "networkId", "id"]);
 
     if (!accountNumber || !bankUuid) {

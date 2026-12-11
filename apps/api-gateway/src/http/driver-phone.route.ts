@@ -6,7 +6,7 @@ import { deliverOtpEverywhere, isOtpConfigured, type OtpChannelConfig } from '..
 import type { RedisClient } from '../redis/client';
 import { getString, isRecord } from '../utils/object';
 import { buildOtpCode, hashOtp, timingSafeStringEquals } from './phone.route';
-import { readJsonBody, sendJson } from './utils';
+import { digitsOf, readJsonBody, sendJson } from './utils';
 
 /**
  * A driver proves their phone number is theirs: a code goes to it by SMS,
@@ -118,7 +118,8 @@ export async function handleDriverPhoneRoute(req: IncomingMessage, res: ServerRe
   }
 
   if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }); return true; }
-  const body = await readJsonBody(req).catch(() => null);
+  // A phone number or a 6-digit code: nothing near the global limit.
+  const body = await readJsonBody(req, 4 * 1024).catch(() => null);
   if (!isRecord(body)) {
     sendJson(res, 400, { error: 'That did not arrive in one piece. Check your connection and try again.', code: 'BAD_REQUEST' });
     return true;
@@ -201,7 +202,8 @@ export async function handleDriverPhoneRoute(req: IncomingMessage, res: ServerRe
   }
 
   // verify-code
-  const typed = (getString(body, 'code') ?? '').replace(/\D/g, '');
+  // A code is 6 digits: a text over 12 characters is a wrong code, and is not scanned.
+  const typed = digitsOf(getString(body, 'code') ?? '', 12) ?? '';
   const raw = await redis.get(key.code(userId)).catch(() => null);
   if (!raw) {
     sendJson(res, 400, { error: 'That code has expired. Ask for a new one.', code: 'CODE_EXPIRED' });

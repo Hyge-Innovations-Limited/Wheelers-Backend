@@ -161,3 +161,38 @@ test('the app API: no limit is every bank (the driver screen asks with none); 40
     await prisma.$disconnect();
   }
 });
+
+test('the app API: verifying an account number: one typed with spaces still resolves; a long text is refused without being scanned', async () => {
+  const { PrismaClient } = require('@prisma/client');
+  const { randomUUID } = require('node:crypto');
+  const local = require('../apps/api-gateway/dist/auth/local.js');
+  const { handleVerifyWithdrawalBankAccountRoute } = require('../apps/api-gateway/dist/http/wallet.route.js');
+  const prisma = new PrismaClient();
+  const SECRET = 'bank-list-test-secret-at-least-32-characters';
+  const id = randomUUID();
+  await prisma.user.create({ data: { id, privyDid: `whatsapp:+234${Math.floor(1e9 + Math.random() * 9e9)}`, role: 'DRIVER', name: 'Bank Test Driver', phone: '+2348030000002' } });
+  const asked = [];
+  const deps = { jwtSecret: SECRET, redisClient: { get: async () => null, set: async () => {} }, paymentsClient: { validateBankAccount: async (a) => { asked.push(a); return { account_number: a.accountNumber, account_name: 'ADA OBI', bank_code: a.bankCode }; }, listBanks: async () => [] } };
+  const token = local.createLocalAccessToken(id, SECRET);
+  const ask = async (accountNumber) => {
+    const raw = [Buffer.from(JSON.stringify({ accountNumber, bankUuid: '057' }))];
+    const req = { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { for (const c of raw) yield c; } };
+    const res = { statusCode: 0, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; }, writeHead(s) { this.statusCode = s; }, end(t) { this.body = JSON.parse(t); } };
+    await handleVerifyWithdrawalBankAccountRoute(req, res, deps);
+    return res;
+  };
+  const realLog = console.log; console.log = () => {};
+  try {
+    assert.equal((await ask('0123 456 789')).statusCode, 200);
+    assert.equal(asked.at(-1).accountNumber, '0123456789');
+    const t0 = process.hrtime.bigint();
+    const long = await ask(' '.repeat(10_000_000) + '0123456789');
+    assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge text was scanned');
+    assert.equal(long.statusCode, 400);
+    assert.equal(asked.length, 1, 'a long text asked the bank nothing');
+  } finally {
+    console.log = realLog;
+    await prisma.user.delete({ where: { id } }).catch(() => {});
+    await prisma.$disconnect();
+  }
+});

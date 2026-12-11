@@ -111,6 +111,18 @@ test('the station list: every station has a pin in Lagos, a unique id, and an es
   assert.ok(stations[stations.length - 1].minutes > stations[0].minutes);
 });
 
+test('a post: text over four times the limit in raw characters is refused as too long (not scanned); a real post with line breaks is unchanged', async () => {
+  const d = await driver();
+  const t0 = process.hrtime.bigint();
+  const huge = await call(d.token, 'POST', '/drivers/feed', { text: ' '.repeat(5_000_000) + 'hi' });
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge text was scanned');
+  assert.deepEqual([huge.status, huge.body.code], [400, 'TOO_LONG']);
+  const padded = await call(d.token, 'POST', '/drivers/feed', { text: ' '.repeat(2_000) + 'hi' });
+  assert.deepEqual([padded.status, padded.body.code], [400, 'TOO_LONG']);
+  const real = await post(d, 'Heavy traffic on Third Mainland.\r\n\r\n\r\n\r\nTake the bridge.');
+  assert.equal(real.text, 'Heavy traffic on Third Mainland.\n\nTake the bridge.');
+});
+
 test("a post waits for an admin: only its author sees it; approved, everyone does and the author is told", async () => {
   const author = await driver('Tunde Adebayo');
   const other = await driver('Chidi Okeke');

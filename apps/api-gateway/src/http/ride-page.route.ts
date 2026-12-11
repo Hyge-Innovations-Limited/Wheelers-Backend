@@ -85,6 +85,8 @@ async function readCappedBody(req: IncomingMessage, maxBytes: number): Promise<u
 const readCancelBody = (req: IncomingMessage) => readCappedBody(req, CANCEL_BODY_MAX_BYTES);
 /** A NIN box sends 11 digits; a batch of page steps is at most 50 steps (about 55 KB at its very largest by the page's own shapes; the cap leaves room over that). */
 const NIN_BODY_MAX_BYTES = 16 * 1024;
+/** A price body holds an amount, a yes, and the trip box (a note of at most 60 characters): well under 1 KB; 16 KB leaves room. */
+const PRICE_BODY_MAX_BYTES = 16 * 1024;
 const EVENTS_BODY_MAX_BYTES = 128 * 1024;
 
 /**
@@ -257,7 +259,8 @@ function authenticate(req: IncomingMessage, deps: RidePageRouteDeps): string {
 /** The price in a body already read: whole naira, or refused in words. */
 function amountIn(body: unknown): number {
   const raw = isRecord(body) ? body.amountNgn : undefined;
-  const amount = typeof raw === 'number' ? raw : Number(String(raw ?? '').replace(/[,\s₦]/g, ''));
+  // A price is a number or a short text ("₦2,500"): a longer text is not one, and is not scanned.
+  const amount = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.length <= 20 ? Number(raw.replace(/[,\s₦]/g, '')) : raw === undefined || raw === null ? 0 : NaN;
   if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) {
     throw new PageError('Enter your price in figures.', 400, 'AMOUNT_INVALID');
   }
@@ -719,7 +722,7 @@ async function handleState(req: IncomingMessage, res: ServerResponse, deps: Ride
 async function handleFind(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
   await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCappedBody(req, PRICE_BODY_MAX_BYTES);
   const amountNgn = amountIn(body);
   // Auto-accept only with the rider's yes (asked once, at Find): autoAccept: true. Anything else: off.
   const autoAccept = isRecord(body) && body.autoAccept === true;
@@ -788,7 +791,7 @@ async function handleAutoAccept(req: IncomingMessage, res: ServerResponse, deps:
 async function handleSearchAgain(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
   await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCappedBody(req, PRICE_BODY_MAX_BYTES);
   const amountNgn = amountIn(body);
   // The rider's yes to auto-booking, asked again at this Find (absent: off).
   const autoAccept = isRecord(body) && body.autoAccept === true;
@@ -834,7 +837,7 @@ async function handleSearchAgain(req: IncomingMessage, res: ServerResponse, deps
 async function handleOffer(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps): Promise<void> {
   const userId = authenticate(req, deps);
   await markRidePageSeen(deps.redisClient, userId).catch(() => undefined);
-  const body = await readJsonBody(req).catch(() => null);
+  const body = await readCappedBody(req, PRICE_BODY_MAX_BYTES);
   const amountNgn = amountIn(body);
   // The rider's answer to "Auto-book a driver at ₦X?" for the new price, when asked (absent: not asked).
   const autoAccept = isRecord(body) && typeof body.autoAccept === 'boolean' ? body.autoAccept : undefined;

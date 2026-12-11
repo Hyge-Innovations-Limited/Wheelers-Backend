@@ -26,7 +26,10 @@ import { WalletSecurityError, setInitialPin, verifyPin } from '../wallet-securit
 import type { GatewayPublisher } from '../websocket/publisher';
 import { extractBearerToken } from './authenticate';
 import { runIdempotentJsonRequest } from './idempotency';
-import { readJsonBody, sendJson } from './utils';
+import { digitsOf, readJsonBody, sendJson } from './utils';
+
+/** An account number is 10 digits; with spaces or dashes typed in, well under this. A longer text is not one. */
+const ACCOUNT_RAW_MAX = 20;
 import { logActivity } from '../analytics/log-activity';
 
 const TAG = '[api-gateway][wallet-page]';
@@ -67,7 +70,8 @@ function authenticate(req: IncomingMessage, deps: WalletPageRouteDeps, needs?: W
 }
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const body = await readJsonBody(req).catch(() => null);
+  // The wallet page sends a PIN, a code, an amount or a bank and account: nothing near the global limit.
+  const body = await readJsonBody(req, 16 * 1024).catch(() => null);
   if (!isRecord(body)) throw new PageError('Something went wrong sending that. Please try again.', 400, 'BAD_REQUEST');
   return body;
 }
@@ -160,7 +164,7 @@ async function handleResolveAccount(req: IncomingMessage, res: ServerResponse, d
   const { userId } = authenticate(req, deps, 'withdraw');
   const body = await readBody(req);
   const bankCode = pickString(body, ['bankCode']);
-  const accountNumber = pickString(body, ['accountNumber'])?.replace(/\D/g, '');
+  const accountNumber = digitsOf(pickString(body, ['accountNumber']), ACCOUNT_RAW_MAX);
   if (!bankCode || !accountNumber || !/^\d{10}$/.test(accountNumber)) {
     throw new PageError('Enter a 10-digit account number and pick a bank.', 400, 'ACCOUNT_INVALID');
   }
@@ -240,7 +244,7 @@ async function handleWithdraw(req: IncomingMessage, res: ServerResponse, deps: W
   const body = await readBody(req);
   const amountNgn = Math.round((pickNumber(body, ['amountNgn']) ?? 0) * 100) / 100;
   const bankCode = pickString(body, ['bankCode']);
-  const accountNumber = pickString(body, ['accountNumber'])?.replace(/\D/g, '');
+  const accountNumber = digitsOf(pickString(body, ['accountNumber']), ACCOUNT_RAW_MAX);
   const accountName = pickString(body, ['accountName'])?.trim();
   if (!(amountNgn > 0) || !bankCode || !accountNumber || !accountName) {
     throw new PageError('Some details are missing. Go back and check them.', 400, 'BAD_REQUEST');

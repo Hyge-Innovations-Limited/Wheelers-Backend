@@ -261,6 +261,15 @@ test('the page API: scoped links, honest previews, and a full first withdrawal',
   const resolved = await call(deps, 'POST', '/wallet-page/resolve-account', { token: withdrawLink, body: { bankCode: '057', accountNumber: '0000000000' } });
   assert.equal(resolved.body.accountName, 'TEST RIDER');
   assert.equal((await call(deps, 'POST', '/wallet-page/resolve-account', { token: withdrawLink, body: { bankCode: '057', accountNumber: '123' } })).status, 400);
+  // A real number typed with spaces still resolves; a long text is not an account number (and a huge body is refused).
+  assert.equal((await call(deps, 'POST', '/wallet-page/resolve-account', { token: withdrawLink, body: { bankCode: '057', accountNumber: '0000 0000 00' } })).body.accountName, 'TEST RIDER');
+  const longNumber = await call(deps, 'POST', '/wallet-page/resolve-account', { token: withdrawLink, body: { bankCode: '057', accountNumber: ' '.repeat(10_000) + '0000000000' } });
+  assert.equal(longNumber.status, 400); assert.equal(longNumber.body.code, 'ACCOUNT_INVALID');
+  const t0 = process.hrtime.bigint();
+  const hugeBody = await call(deps, 'POST', '/wallet-page/resolve-account', { token: withdrawLink, body: { bankCode: '057', accountNumber: ' '.repeat(5_000_000) + '0000000000' } });
+  assert.deepEqual([hugeBody.status, hugeBody.body.code], [400, 'BAD_REQUEST'], 'the body cap refuses it before any field is read');
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge body was read');
+  assert.equal((await call(deps, 'POST', '/wallet-page/withdraw', { token: withdrawLink, body: { amountNgn: 2_500, bankCode: '057', accountNumber: ' '.repeat(10_000) + '0000000000', accountName: 'TEST RIDER', pin: '7291' }, headers: { 'idempotency-key': randomUUID() } })).body.code, 'BAD_REQUEST');
 
   const wd = { amountNgn: 2_500, bankCode: '057', accountNumber: '0000000000', accountName: 'TEST RIDER' };
   const noPin = await call(deps, 'POST', '/wallet-page/withdraw', { token: withdrawLink, body: { ...wd, pin: '7291' }, headers: { 'idempotency-key': randomUUID() } });

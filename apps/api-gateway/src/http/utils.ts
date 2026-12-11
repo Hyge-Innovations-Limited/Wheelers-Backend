@@ -90,3 +90,12 @@ export function applyCorsHeaders(
   res.setHeader('access-control-allow-methods', 'POST,GET,PUT,DELETE,OPTIONS');
   res.setHeader('access-control-allow-headers', 'content-type,authorization,x-admin-key,ngrok-skip-browser-warning');
 }
+
+/**
+ * The digits of a typed number (spaces and dashes taken out). A text longer than `maxLength` is not one: it gives ''
+ * (as any text with no digits does), without being scanned. Undefined stays undefined.
+ */
+export function digitsOf(raw: string | undefined, maxLength: number): string | undefined {
+  if (raw === undefined) return undefined;
+  return raw.length > maxLength ? '' : raw.replace(/\D/g, '');
+}

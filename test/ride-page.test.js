@@ -569,6 +569,26 @@ test('a driver\'s position is shown to THEIR rider only', async () => {
 
 /* ── cancel ───────────────────────────────────────────────────────────── */
 
+test('a price: "₦6,400" works; a long text is not a price (400, not scanned); a huge body is refused on find, search-again and offer', async () => {
+  const { deps, redis } = world();
+  const rider = await makeRider(10_000);
+  await bidState.storePendingRoute(redis, rider, QUOTE);
+  for (const path of ['/ride-page/find', '/ride-page/search-again', '/ride-page/offer']) {
+    const t0 = process.hrtime.bigint();
+    const big = await call(deps, rider, 'POST', path, { amountNgn: ' '.repeat(5_000_000) + '6400' });
+    assert.equal(big.status, 413, path);
+    assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, `${path} read a huge body`);
+  }
+  // Under the body cap but not a price: refused with the usual words.
+  const long = await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: ' '.repeat(10_000) + '6400' });
+  assert.equal(long.status, 400); assert.equal(long.body.code, 'AMOUNT_INVALID');
+  assert.equal((await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: ['6400'] })).body.code, 'AMOUNT_INVALID');
+  // A real typed price still works.
+  const real = await call(deps, rider, 'POST', '/ride-page/find', { amountNgn: ' ₦6,400 ' });
+  assert.equal(real.status, 200, JSON.stringify(real.body));
+  assert.equal(real.body.phase, 'offers');
+});
+
 test('POST /ride-page/nin: a huge body is refused fast; a short NIN gets the usual 422 words', async () => {
   const { deps } = world();
   const rider = await makeRider(0);

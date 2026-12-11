@@ -113,6 +113,20 @@ test('SMS goes through Twilio until .env says Termii; the other one stays behind
   assert.equal(sms.at(-1).from, '+18315550199');
 });
 
+test('verify-code: a long text is a wrong code (not scanned), a code typed with a space still works, a huge body is refused', async () => {
+  const d = await driver();
+  assert.equal((await send(d, freshNumber())).status, 200);
+  const code = lastCode();
+  const long = await verify(d, ' '.repeat(2_000) + code);
+  assert.deepEqual([long.status, long.body.code], [400, 'WRONG_CODE']);
+  const t0 = process.hrtime.bigint();
+  const huge = await call(d, 'POST', '/drivers/phone/verify-code', { code: ' '.repeat(5_000_000) + code });
+  assert.ok(Number(process.hrtime.bigint() - t0) / 1e6 < 1000, 'a huge body was read');
+  assert.equal(huge.status, 400); assert.equal(huge.body.code, 'BAD_REQUEST');
+  const spaced = await verify(d, `${code.slice(0, 3)} ${code.slice(3)}`);
+  assert.equal(spaced.body.verified, true, JSON.stringify(spaced.body));
+});
+
 test('a driver sends a code to their number, types it back, and the number is saved as verified', async () => {
   const d = await driver();
   const number = freshNumber();

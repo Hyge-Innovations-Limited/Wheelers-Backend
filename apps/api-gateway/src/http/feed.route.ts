@@ -185,7 +185,10 @@ export async function handleFeedRoute(req: IncomingMessage, res: ServerResponse,
     let body: unknown;
     try { body = await readJsonBody(req); } catch { sendJson(res, 400, { error: 'Something was wrong with that post. Try again.' }); return true; }
     if (!isRecord(body)) { sendJson(res, 400, { error: 'Something was wrong with that post. Try again.' }); return true; }
-    const text = (getString(body, 'text') ?? '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    // Over four times the limit in raw characters: too long, said before any of it is scanned.
+    const rawText = getString(body, 'text') ?? '';
+    if (rawText.length > FEED_TEXT_MAX * 4) { sendJson(res, 400, { error: `Keep it to ${FEED_TEXT_MAX} characters.`, code: 'TOO_LONG' }); return true; }
+    const text = rawText.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     const rawPhotos = Array.isArray(body.photos) ? body.photos.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
     if (text.length === 0 && rawPhotos.length === 0) { sendJson(res, 400, { error: 'Write something or add a photo.', code: 'EMPTY' }); return true; }
     if ([...text].length > FEED_TEXT_MAX) { sendJson(res, 400, { error: `Keep it to ${FEED_TEXT_MAX} characters.`, code: 'TOO_LONG' }); return true; }
