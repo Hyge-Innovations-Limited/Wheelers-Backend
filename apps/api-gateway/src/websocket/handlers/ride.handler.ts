@@ -361,13 +361,6 @@ function normalizeEndedBy(value: unknown): 'both_confirmed' | 'auto_gps' | 'admi
   return 'both_confirmed';
 }
 
-function normalizeReviewerRole(value: unknown): 'rider' | 'driver' {
-  // The driver app sends 'DRIVER'. Compared case-sensitively, that became
-  // 'rider', and every driver's rating of a rider was recorded as a rider's.
-  if (typeof value === 'string' && value.trim().toLowerCase() === 'driver') return 'driver';
-  return 'rider';
-}
-
 function normalizeOpenedByRole(value: unknown): 'rider' | 'driver' {
   if (value === 'driver') return 'driver';
   return 'rider';
@@ -1304,13 +1297,34 @@ export async function handleRideMessage(
   }
 
   if (type === 'feedback:submit') {
+    // Who rates whom comes from the ride row and the signed-in user, never from the payload: only the ride's own rider
+    // (rating its driver) or its own driver (rating its rider), once the ride is over.
+    const feedbackRideId = requireString(payload, 'rideId');
+    const feedbackRide = await rideClient.findById(feedbackRideId).catch(() => null);
+    // IN_PROGRESS counts: the driver app shows the stars the moment the trip ends, before the row turns COMPLETED.
+    if (!feedbackRide || !['IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(String(feedbackRide.status))) throw new Error('This ride cannot be rated.');
+    let reviewerRole: 'rider' | 'driver';
+    let revieweeId: string | undefined;
+    if (feedbackRide.riderId === auth.userId) {
+      reviewerRole = 'rider';
+      revieweeId = feedbackRide.driverId
+        ? (await prisma.driver.findUnique({ where: { id: feedbackRide.driverId }, select: { userId: true } }).catch(() => null))?.userId
+        : undefined;
+    } else if (auth.driverId && feedbackRide.driverId === auth.driverId) {
+      reviewerRole = 'driver';
+      revieweeId = feedbackRide.riderId;
+    } else {
+      throw new Error('This ride cannot be rated.');
+    }
+    if (!revieweeId) throw new Error('This ride cannot be rated.');
+
     const event = FeedbackLoggedEvent.parse({
       eventType: 'FEEDBACK_LOGGED',
       feedbackId: getString(payload, 'feedbackId') ?? randomUUID(),
-      rideId: requireString(payload, 'rideId'),
+      rideId: feedbackRideId,
       reviewerId: auth.userId,
-      reviewerRole: normalizeReviewerRole(payload['reviewerRole']),
-      revieweeId: requireString(payload, 'revieweeId'),
+      reviewerRole,
+      revieweeId,
       rating: requireNumber(payload, 'rating'),
       comment: getString(payload, 'comment'),
       timestamp,
