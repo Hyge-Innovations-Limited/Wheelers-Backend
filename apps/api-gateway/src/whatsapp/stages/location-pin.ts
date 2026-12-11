@@ -27,7 +27,7 @@ export async function locationPin(ctx: StageContext): Promise<boolean> {
       return true;
     }
 
-    const reverseGeo = await reverseGeocode(deps.googleMapsApiKey, locationLat, locationLng);
+    const reverseGeo = await reverseGeocode(deps.googleMapsApiKey, locationLat, locationLng, user.id);
     const address = reverseGeo?.formattedAddress ?? `${locationLat.toFixed(4)}, ${locationLng.toFixed(4)}`;
 
     if (!isPinInsideServiceArea(locationLat, locationLng, reverseGeo)) {
