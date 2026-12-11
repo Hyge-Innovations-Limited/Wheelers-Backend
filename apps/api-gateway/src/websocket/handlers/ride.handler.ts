@@ -1041,7 +1041,7 @@ export async function handleRideMessage(
     const event = RideStartedEvent.parse({
       eventType: 'RIDE_STARTED',
       rideId: requireString(payload, 'rideId'),
-      riderId: requireString(payload, 'riderId'),
+      riderId: startingRide.riderId,
       driverId,
       lockedFareNgn: requireNumber(payload, 'lockedFareNgn'),
       paymentMethod: parsePaymentMethod(payload['paymentMethod']),
@@ -1089,7 +1089,7 @@ export async function handleRideMessage(
     const event = RideCompletionRequestedEvent.parse({
       eventType: 'RIDE_COMPLETION_REQUESTED',
       rideId: requireString(payload, 'rideId'),
-      riderId: requireString(payload, 'riderId'),
+      riderId: endingRide.riderId,
       driverId: endDriverId,
       fareNgn: getNumber(payload, 'fareNgn'),
       endedBy: normalizeEndedBy(payload['endedBy']),
