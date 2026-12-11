@@ -6,7 +6,7 @@ import { sendJson } from './utils';
 /**
  * Where drivers were when they tapped "I've arrived" and "Start trip" (rides/geo-check.ts), for the admin:
  *
- *   GET /admin/rides/:id/geo-checks    { checks: [{ kind, result, distanceM, accuracyM, mocked, lat, lng, at }] }, oldest first
+ *   GET /admin/rides/:id/geo-checks    { checks: [{ kind, result, distanceM, accuracyM, mocked, lat, lng, at, streamDistanceM, fixAt, appFar, radiusM }] }, oldest first (the newest 200)
  *   GET /admin/drivers/:id/geo-checks  { total, far, fake, mismatch, last30Days: { total, near, far, fake, mismatch, nofix, oldapp } }
  *
  * Behind the admin sign-in like every /admin route (the support-desk and switch doors in index.ts run before it).
@@ -38,14 +38,17 @@ export async function handleAdminGeoChecksRoute(req: IncomingMessage, res: Serve
   const admin = await verifyAdminAuth(req, deps);
   if (!admin) { sendJson(res, 401, { error: 'Unauthorized' }); return true; }
   res.setHeader('Cache-Control', 'no-store');
-  const id = decodeURIComponent(match[2]!);
+  let id: string;
+  try { id = decodeURIComponent(match[2]!); } catch { sendJson(res, 400, { error: 'Bad id.' }); return true; }
   try {
     if (match[1] === 'rides') {
-      const rows = await prisma.geoCheck.findMany({ where: { rideId: id }, orderBy: { createdAt: 'asc' }, take: MAX_CHECKS });
+      // The newest 200, shown oldest first.
+      const rows = (await prisma.geoCheck.findMany({ where: { rideId: id }, orderBy: { createdAt: 'desc' }, take: MAX_CHECKS })).reverse();
       sendJson(res, 200, {
         checks: rows.map((c) => ({
           kind: c.kind, result: c.result, distanceM: c.distanceM, accuracyM: c.accuracyM, mocked: c.mocked,
           lat: c.lat, lng: c.lng, at: c.createdAt.toISOString(),
+          streamDistanceM: c.streamDistanceM, fixAt: c.fixAt ? c.fixAt.toISOString() : null, appFar: c.appFar, radiusM: c.radiusM,
         })),
       });
       return true;

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { DRIVER_PAPERS, DRIVER_PAPER_NEEDS, DRIVER_PAPER_SOON_DAYS, driverPaper, type DriverPaper } from '@wheleers/config';
 import { driverClient, driverPaperClient } from '@wheleers/db';
 import { verifyLocalAccessToken } from '../auth/local';
+import { notifyAdminsLater } from '../admin/push';
 import { logActivity } from '../analytics/log-activity';
 import { isRecord, getString } from '../utils/object';
 import { sniffKycFileType, type DriverKycStorage } from '../storage/driver-kyc-storage';
@@ -264,6 +265,7 @@ export async function handleDriverPapersRoute(req: IncomingMessage, res: ServerR
       return true;
     }
     logActivity({ userId, eventType: 'driver_paper_sent', metadata: { type: paper.type } });
+    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver paper waits for review.', url: '/admin/dashboard/driver-papers' });
     sendJson(res, 200, await driverPapersView(driver.id));
     return true;
   }

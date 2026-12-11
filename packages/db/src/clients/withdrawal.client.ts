@@ -185,7 +185,7 @@ export const withdrawalClient = {
         });
       }
 
-      return tx.withdrawalRequest.update({
+      const updated = await tx.withdrawalRequest.update({
         where: { id: request.id },
         data: {
           status: params.status,
@@ -194,6 +194,8 @@ export const withdrawalClient = {
           releasedAt: new Date(),
         },
       });
+      // `released`: this call is the one that put the money back (the claim above), so a caller tells people once.
+      return { ...updated, released: claimed.count === 1 };
     }),
 
   /**

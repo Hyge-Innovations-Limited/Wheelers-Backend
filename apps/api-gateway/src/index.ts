@@ -90,6 +90,7 @@ import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
 import { handlePlacesRoute } from "./http/places.route";
 import { useGoogleCounter } from "./places/google-search";
+import { useAdminPushRedis } from "./admin/push";
 import { createBlogImageStore } from "./blog/blog-images";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
@@ -509,7 +510,8 @@ async function bootstrap(): Promise<void> {
   // Driver heartbeats and "who is near this pickup" live in Redis (see driver-presence).
   driverPresence.configure((...args) => redisCommandClient.send(...args));
   // Google's place calls (the last search asked, GOOGLE_PLACES_FALLBACK) counted once a day across every process.
-  useGoogleCounter((...args) => redisCommandClient.send(...args));
+  useGoogleCounter((...args) => redisCommandClient.send(...args), () => redisCommandClient.isConnected);
+  useAdminPushRedis((...args) => redisCommandClient.send(...args));
   // Every outbound call to Google, Gemini, Groq, Paystack, Meta… is counted for /admin/usage/services.
   // Every outgoing call is counted; every WhatsApp message the bot sends is also written to the rider's transcript.
   meterOutboundCalls(redisCommandClient, {

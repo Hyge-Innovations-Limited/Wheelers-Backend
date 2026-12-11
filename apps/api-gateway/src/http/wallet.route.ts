@@ -346,12 +346,13 @@ async function syncPayoutStatus(
       providerFeeNgn: payout.feeNgn ?? transferFeeNgn(amountNgn),
     });
   } else if (outcome === "failed") {
-    await withdrawalClient.releaseFailedRequest({
+    const released = await withdrawalClient.releaseFailedRequest({
       providerReference: reference,
       failureReason: payout.failureReason ?? `Payout ${(payout.status || "failed").toLowerCase()}`,
       status: "FAILED",
     });
-    notifyAdminsLater('withdrawal-failed', { title: 'Withdrawal failed', body: 'A payout failed and went back to the wallet.', url: '/admin/dashboard/fees' });
+    // Two status checks in the same second: only the one that put the money back tells the admins.
+    if (released && 'released' in released && released.released) notifyAdminsLater('withdrawal-failed', { title: 'Withdrawal failed', body: 'A payout failed and went back to the wallet.', url: '/admin/dashboard/fees' });
   } else {
     await withdrawalClient.markProcessing(reference);
   }

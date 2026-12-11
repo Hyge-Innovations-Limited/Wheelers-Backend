@@ -1,6 +1,5 @@
 import { prisma } from '@wheleers/db';
 import { haversineKm } from '../utils/geo';
-import { notifyAdminsLater } from '../admin/push';
 
 /**
  * Where the driver was when they tapped "I've arrived" or "Start trip" (Timi, 11 Dec 2026: warn, never stop).
@@ -19,10 +18,22 @@ export const geoCheckOn = (): boolean => process.env.GEO_CHECK?.trim().toLowerCa
 /** Near the pickup: this far, plus the fix's own accuracy (at most 30 m more), because GPS in Lagos drifts. */
 export const GEO_RADIUS_M = 100;
 export const GEO_ACCURACY_CAP_M = 30;
-/** A fix this far from where the trip stream last put the driver does not add up. */
-export const GEO_MISMATCH_M = 1_000;
-/** The trip stream's position counts only while this fresh. */
+/** A fix this far from the driver's newest location point (the stream) does not add up. */
+export const GEO_MISMATCH_M = 300;
+/** The stream's point counts only while this fresh (its own recordedAt, not the driver's lastSeenAt: pongs refresh that). */
 export const GEO_STREAM_FRESH_MS = 60_000;
+/** A fix exactly on the pickup pin (this close) is a copied pin, not a GPS reading: recorded fake. */
+export const GEO_PIN_EXACT_M = 1;
+/** A fix's own time must be no more than this ahead of now, nor older than the second. */
+export const GEO_FIX_FUTURE_MS = 30_000;
+export const GEO_FIX_OLD_MS = 10 * 60_000;
+export const GEO_ACCURACY_MAX_M = 5_000;
+/** The same ride, driver and tap once in this many seconds. */
+export const GEO_DEDUPE_SECONDS = 10;
+/** The most rows kept for one ride. */
+export const GEO_MAX_PER_RIDE = 50;
+/** Rides in these statuses can still take an arrive or a start tap. */
+export const GEO_LIVE_STATUSES: readonly string[] = ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED'];
 
 const FIELDS = ['lat', 'lng', 'accuracyM', 'fixAt', 'mocked', 'far'] as const;
 
@@ -45,7 +56,7 @@ export interface GeoVerdict {
   fixAt: Date | null;
 }
 
-/** The verdict for one tap. Pure: the driver's last trip position is given in. */
+/** The verdict for one tap. Pure: the driver's newest location point (with its own time) is given in. */
 export function judgeTap(
   payload: Record<string, unknown>,
   pickup: { lat: number; lng: number },
@@ -53,10 +64,11 @@ export function judgeTap(
   now = Date.now(),
 ): GeoVerdict {
   const sent = FIELDS.some((f) => payload[f] !== undefined && payload[f] !== null);
-  const validPos = finite(payload.lat) && finite(payload.lng) && Math.abs(payload.lat) <= 90 && Math.abs(payload.lng) <= 180;
+  const validPos = finite(payload.lat) && finite(payload.lng) && Math.abs(payload.lat) <= 90 && Math.abs(payload.lng) <= 180
+    && !(payload.lat === 0 && payload.lng === 0);
   const lat = validPos ? (payload.lat as number) : null;
   const lng = validPos ? (payload.lng as number) : null;
-  const accuracyM = finite(payload.accuracyM) && payload.accuracyM >= 0 ? payload.accuracyM : null;
+  const accuracyM = finite(payload.accuracyM) && payload.accuracyM >= 0 ? Math.min(payload.accuracyM, GEO_ACCURACY_MAX_M) : null;
   const mocked = payload.mocked === true;
   const appFar = typeof payload.far === 'boolean' ? payload.far : null;
   const fixTime = typeof payload.fixAt === 'string' ? new Date(payload.fixAt) : null;
@@ -64,14 +76,18 @@ export function judgeTap(
   const radiusM = geoRadiusM(accuracyM);
   const base = { accuracyM, mocked, appFar, lat, lng, fixAt, radiusM };
 
-  const distanceM = lat !== null && lng !== null ? metres(lat, lng, pickup.lat, pickup.lng) : null;
+  // A fix time given but not believable (ahead of now, or old) makes the fix unusable. No time given is allowed.
+  const timeSane = fixTime === null || (fixAt !== null && fixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - fixAt.getTime() <= GEO_FIX_OLD_MS);
+  const usable = lat !== null && lng !== null && timeSane;
+  const distanceM = usable ? metres(lat, lng, pickup.lat, pickup.lng) : null;
   const streamFresh = last?.at && now - last.at.getTime() <= GEO_STREAM_FRESH_MS ? last : null;
-  const streamDistanceM = lat !== null && lng !== null && streamFresh ? metres(lat, lng, streamFresh.lat, streamFresh.lng) : null;
+  const streamDistanceM = usable && streamFresh ? metres(lat, lng, streamFresh.lat, streamFresh.lng) : null;
 
   if (!sent) return { ...base, result: 'oldapp', distanceM: null, streamDistanceM: null };
   if (mocked) return { ...base, result: 'fake', distanceM, streamDistanceM };
   if (distanceM === null) return { ...base, result: 'nofix', distanceM, streamDistanceM };
   if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
+  if (distanceM <= GEO_PIN_EXACT_M) return { ...base, result: 'fake', distanceM, streamDistanceM };
   return { ...base, result: distanceM > radiusM ? 'far' : 'near', distanceM, streamDistanceM };
 }
 
@@ -85,8 +101,15 @@ export async function recordGeoCheck(
   driverId: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  const driver = await prisma.driver.findUnique({ where: { id: driverId }, select: { lat: true, lng: true, lastSeenAt: true } });
-  const last = driver && driver.lat != null && driver.lng != null ? { lat: driver.lat, lng: driver.lng, at: driver.lastSeenAt } : null;
+  // Rows per ride are capped: a loop of taps cannot fill the table.
+  if ((await prisma.geoCheck.count({ where: { rideId: ride.id } })) >= GEO_MAX_PER_RIDE) return;
+  // The stream: the driver's newest location point, by its own time (index driverId, recordedAt).
+  const point = await prisma.driverLocationPoint.findFirst({
+    where: { driverId, recordedAt: { gte: new Date(Date.now() - GEO_STREAM_FRESH_MS) } },
+    orderBy: { recordedAt: 'desc' },
+    select: { lat: true, lng: true, recordedAt: true },
+  });
+  const last = point ? { lat: point.lat, lng: point.lng, at: point.recordedAt } : null;
   const v = judgeTap(payload, { lat: ride.pickupLat, lng: ride.pickupLng }, last);
   await prisma.geoCheck.create({
     data: {
@@ -95,20 +118,40 @@ export async function recordGeoCheck(
       streamDistanceM: v.streamDistanceM, radiusM: v.radiusM,
     },
   });
-  if (v.result === 'far' || v.result === 'fake' || v.result === 'mismatch') {
-    notifyAdminsLater('geo-far', { title: 'Driver far from pickup', body: 'A driver tapped away from the pickup.', url: '/admin/dashboard/rides' });
+}
+
+/**
+ * True when this ride, driver and tap has not been recorded in the last GEO_DEDUPE_SECONDS (Redis SET NX). Redis down
+ * or slow: true, because a recording must never be lost to it (this runs after the tap, never in its way).
+ */
+async function firstTap(redis: { send(...args: string[]): Promise<unknown> } | null | undefined, rideId: string, driverId: string, kind: GeoKind): Promise<boolean> {
+  if (!redis) return true;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const set = redis.send('SET', `geo:tap:${rideId}:${driverId}:${kind}`, '1', 'EX', String(GEO_DEDUPE_SECONDS), 'NX');
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Redis too slow')), 500); });
+    return (await Promise.race([set, late])) === 'OK';
+  } catch {
+    return true;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 /** Started and left alone: the tap goes on at once; a failed recording is one warning with the ride and driver. */
 export function noteGeoCheck(
   kind: GeoKind,
-  ride: { id: string; pickupLat?: number | null; pickupLng?: number | null },
+  ride: { id: string; status?: string | null; pickupLat?: number | null; pickupLng?: number | null },
   driverId: string | null | undefined,
   payload: Record<string, unknown>,
+  redis?: { send(...args: string[]): Promise<unknown> } | null,
 ): void {
   if (!geoCheckOn() || !driverId || typeof ride.pickupLat !== 'number' || typeof ride.pickupLng !== 'number') return;
-  const job: Promise<void> = recordGeoCheck(kind, { id: ride.id, pickupLat: ride.pickupLat, pickupLng: ride.pickupLng }, driverId, payload)
+  // Only a ride that can still take this tap is recorded.
+  if (!ride.status || !GEO_LIVE_STATUSES.includes(ride.status)) return;
+  const { pickupLat, pickupLng } = ride;
+  const job: Promise<void> = firstTap(redis, ride.id, driverId, kind)
+    .then((first) => (first ? recordGeoCheck(kind, { id: ride.id, pickupLat, pickupLng }, driverId, payload) : undefined))
     .catch((error) => { console.warn('[geo-check] not recorded', { rideId: ride.id, driverId, kind, error: error instanceof Error ? error.message : String(error) }); })
     .finally(() => { pending.delete(job); });
   pending.add(job);

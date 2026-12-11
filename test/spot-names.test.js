@@ -224,3 +224,57 @@ test('the app\'s /places/reverse gives Google\'s name and counts it against that
     assert.ok([...redis.store.keys()].some((k) => k.includes('rider-page')));
   } finally { passthrough = ''; await s.close(); }
 });
+
+test('Redis that hangs: Google is skipped after 300 ms, not 3 s; TomTom answers', async () => {
+  useGoogleCounter(() => new Promise(() => {}));
+  const started = Date.now();
+  assert.equal(await nameForSpot(SPOT.lat, SPOT.lng, 'u1'), 'Bode Thomas Street, Aguda');
+  assert.ok(Date.now() - started < 1_500, `took ${Date.now() - started} ms`);
+  assert.equal(calls.google, 0);
+});
+
+test('the Redis command client not connected: Google is skipped at once, with no Redis command sent', async () => {
+  let sent = 0;
+  useGoogleCounter(async () => { sent += 1; return null; }, () => false);
+  assert.equal(await nameForSpot(SPOT.lat, SPOT.lng, 'u1'), 'Bode Thomas Street, Aguda');
+  assert.equal(sent, 0); assert.equal(calls.google, 0);
+});
+
+test('Google asked once for the spot, so the old reverse call is not made again (SPOT_NAMES=google with GOOGLE_PLACES_FALLBACK=on)', async () => {
+  process.env.GOOGLE_PLACES_FALLBACK = 'on';
+  fakes.google = () => ok({ status: 'ZERO_RESULTS', results: [] });
+  fakes.tomtom = () => ok({ addresses: [] });
+  assert.equal(await nameForSpot(SPOT.lat, SPOT.lng, 'u1'), null);
+  assert.equal(calls.google, 1, 'one Google call, not two');
+});
+
+test('Google gave a street but no area and ours has no road: Google\'s street leads, with the next area found', async () => {
+  fakes.google = () => ok(googleBody([comp('Razak Balogun Street', 'route')]));
+  assert.equal(await nameForSpot(SPOT.lat, SPOT.lng), 'Razak Balogun Street, Aguda');
+  // Ours has a road: ours still leads.
+  fakes.road = () => ok({ code: 'Ok', waypoints: [{ name: 'Adeniran Ogunsanya Street', distance: 10 }] });
+  assert.equal(await nameForSpot(6.52, 3.38), 'Adeniran Ogunsanya Street, Aguda');
+});
+
+test('two lookups of the same new square at once make one Google call', async () => {
+  fakes.google = () => new Promise((resolve) => setTimeout(() => resolve(ok(STREET)), 80));
+  const [a, b] = await Promise.all([nameForSpot(SPOT.lat, SPOT.lng, 'u1'), nameForSpot(SPOT.lat, SPOT.lng, 'u2')]);
+  assert.equal(a, 'Razak Balogun Street, Surulere'); assert.equal(b, a);
+  assert.equal(calls.google, 1);
+});
+
+test('a cap (the day\'s or a rider\'s) is not logged as a failure; a real failure still is', async () => {
+  const warns = [];
+  console.warn = (...a) => warns.push(a.join(' '));
+  const failures = () => warns.filter((w) => w.includes('Google did not name')).length;
+  fakes.google = () => new Error('boom');
+  await nameForSpot(6.5400, 3.3900, 'rider-c');
+  assert.equal(failures(), 1);
+  fakes.google = () => ok(STREET);
+  process.env.GOOGLE_NAMES_USER_DAILY_MAX = '1';
+  await nameForSpot(6.5100, 3.3600, 'rider-a');
+  await nameForSpot(6.5200, 3.3700, 'rider-a');
+  process.env.GOOGLE_NAMES_DAILY_MAX = '1';
+  await nameForSpot(6.5300, 3.3800, 'rider-b');
+  assert.equal(failures(), 1, 'the two caps added no warning: ' + warns.join(' | '));
+});

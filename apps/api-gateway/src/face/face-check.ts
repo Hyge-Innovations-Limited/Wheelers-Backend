@@ -261,7 +261,7 @@ export async function submitFaceCheck(deps: FaceCheckDeps, input: { driverUserId
 }
 
 /** Ends a PENDING check once (the update is the claim) and does what its outcome needs. */
-async function resolve(deps: FaceCheckDeps, row: Row, status: 'PASSED' | 'FAILED' | 'EXPIRED' | 'ERROR', detail: string): Promise<boolean> {
+export async function resolve(deps: FaceCheckDeps, row: Row, status: 'PASSED' | 'FAILED' | 'EXPIRED' | 'ERROR', detail: string): Promise<boolean> {
   const claimed = await prisma.faceCheck.updateMany({ where: { id: row.id, status: 'PENDING' }, data: { status, resolvedAt: new Date(nowOf(deps)), lastReason: detail } });
   if (claimed.count === 0) return false;
   const enforced = row.mode === 'on';

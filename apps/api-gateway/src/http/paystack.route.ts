@@ -1,3 +1,4 @@
+import { notifyAdminsLater } from '../admin/push';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { payoutAmountOf, userClient, virtualAccountClient, walletClient, withdrawalClient } from '@wheleers/db';
 import { transferFeeNgn, type PaymentsClient } from '@wheleers/payments';
@@ -232,6 +233,9 @@ async function handleTransferSuccess(data: Record<string, unknown>, deps: Paysta
   console.log(`${TAG} withdrawal settled`, { withdrawalId: withdrawal.id, amountNgn, providerFeeNgn });
 }
 
+const notifyWithdrawalFailed = (body: string) =>
+  notifyAdminsLater('withdrawal-failed', { title: 'Withdrawal failed', body, url: '/admin/dashboard/fees' });
+
 async function handleTransferFailed(
   eventName: string,
   data: Record<string, unknown>,
@@ -260,12 +264,15 @@ async function handleTransferFailed(
       withdrawalId: withdrawal.id,
       applied: refund.applied,
     });
+    if (refund.applied) notifyWithdrawalFailed('A payout was sent back by the bank.');
   } else {
-    await withdrawalClient.releaseFailedRequest({
+    const released = await withdrawalClient.releaseFailedRequest({
       providerReference: reference,
       failureReason,
       status: 'FAILED',
     });
+    // Only the call that really put the money back tells the admins: a repeated webhook changes nothing.
+    if (released && 'released' in released && released.released) notifyWithdrawalFailed('A payout failed and went back to the wallet.');
   }
 
   const event: PayoutFailedEvent = {

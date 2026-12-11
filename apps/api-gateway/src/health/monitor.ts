@@ -105,13 +105,17 @@ export async function findAlerts(redis: RedisClient, now = Date.now()): Promise<
   return out;
 }
 
+/** The findings that mean the server is failing people, not just slow. */
+const OUTAGE_KEYS = new Set(['api-errors']);
+
 /** Sends each crossed line once an hour at most. */
 export async function sendAlerts(redis: RedisClient, findings: AlertFinding[], send = sendAlert): Promise<string[]> {
   const sent: string[] = [];
   for (const f of findings) {
     const first = await redis.send('SET', `health:alert:${f.key}`, '1', 'NX', 'EX', String(ALERT_REPEAT_SECONDS)).catch(() => null);
     if (first !== 'OK') continue;
-    notifyAdminsLater('server-down', { title: 'Server needs a look', body: 'A health line was crossed. Open Health.', url: '/admin/dashboard/health' });
+    // Only a real outage reaches the phone; slow API, slow locations and Kafka lag are Telegram's (and the Health page's).
+    if (OUTAGE_KEYS.has(f.key)) notifyAdminsLater('server-down', { title: 'Server needs a look', body: 'A health line was crossed. Open Health.', url: '/admin/dashboard/health' });
     await send(f.title, f.body);
     sent.push(f.key);
   }

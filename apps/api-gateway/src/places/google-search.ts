@@ -72,8 +72,12 @@ export const googleResting = (): boolean => Date.now() < restUntil;
 
 type RedisSend = (...args: string[]) => Promise<unknown>;
 let redisSend: RedisSend | null = null;
-/** The gateway's Redis, so every process shares one count a day. Without it (tests, scripts) each counts its own. */
-export function useGoogleCounter(send: RedisSend | null): void { redisSend = send; }
+let redisUp: (() => boolean) | null = null;
+/**
+ * The gateway's Redis, so every process shares one count a day. Without it (tests, scripts) each counts its own.
+ * `up` says whether the command client is connected (it waits 3 s before throwing when it is not).
+ */
+export function useGoogleCounter(send: RedisSend | null, up?: () => boolean): void { redisSend = send; redisUp = up ?? null; }
 
 const lagosDay = () => new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 10);
 let localDay = '';
@@ -398,14 +402,42 @@ export function spotFromGoogle(body: { results?: Array<{ types?: string[]; addre
  * Google's name for a spot, or a throw (Google off, resting, slow, refusing, over a cap, Redis down, outside the
  * service area): the caller then goes on with TomTom. An answer with no street (even an empty one) is returned.
  */
-export async function googleSpotName(lat: number, lng: number, who?: string): Promise<GoogleSpot> {
+/** Skipped on purpose (a cap, no Redis to count with): the caller goes on with ours, and nothing is logged as a failure. */
+export class GoogleSkipped extends Error {}
+/** Google was really asked and failed (slow, refusing, odd answer): asking it again for the same spot would only double the call. */
+export class GoogleAsked extends Error {}
+
+/** Redis is asked quickly here: the real client waits 3 s before it throws, and a rider is waiting for a name. */
+export const SPOT_REDIS_WAIT_MS = 300;
+const quick = <T>(p: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Google: Redis too slow')), SPOT_REDIS_WAIT_MS); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+};
+
+const naming = new Map<string, Promise<GoogleSpot>>();
+
+/** One Google call for a new square, however many ask at once. */
+export function googleSpotName(lat: number, lng: number, who?: string): Promise<GoogleSpot> {
+  const memo = spotKey(lat, lng);
+  let asked = naming.get(memo);
+  if (!asked) {
+    asked = nameSpot(lat, lng, who).finally(() => naming.delete(memo));
+    naming.set(memo, asked);
+  }
+  return asked;
+}
+
+async function nameSpot(lat: number, lng: number, who?: string): Promise<GoogleSpot> {
   const key = googleKey();
   if (!key) throw new Error('Google: no key');
   if (!isInServiceArea(lat, lng)) throw new Error('Google: outside the service area');
-  const send = redisSend;
-  if (!send) throw new Error('Google: no Redis to count with');
+  const raw = redisSend;
+  if (!raw) throw new Error('Google: no Redis to count with');
+  if (redisUp && !redisUp()) throw new GoogleSkipped('Google: Redis is not connected');
+  const send = (...args: string[]) => quick(raw(...args));
   const memo = spotKey(lat, lng);
-  const kept = await send('GET', memo); // throws when Redis is down: TomTom only
+  const kept = await send('GET', memo); // throws when Redis is down or slow: TomTom only
   if (typeof kept === 'string' && kept) {
     try {
       const hit = JSON.parse(kept) as GoogleSpot;
@@ -414,22 +446,30 @@ export async function googleSpotName(lat: number, lng: number, who?: string): Pr
   }
   if (googleResting()) throw new Error('Google: resting after a refusal');
   const day = lagosDay();
-  if (namesOverDay === day) throw new Error('Google: the day\'s names are used');
+  if (namesOverDay === day) throw new GoogleSkipped('Google: the day\'s names are used');
   if (who) {
     const mine = Number(await send('INCR', `places:gnames:u:${who}:${day}`));
     if (mine === 1) await send('EXPIRE', `places:gnames:u:${who}:${day}`, String(3 * 24 * 60 * 60)).catch(() => undefined);
     if (!Number.isFinite(mine)) throw new Error('Google: no count');
-    if (mine > namesUserDailyMax()) throw new Error('Google: this rider\'s names are used');
+    if (mine > namesUserDailyMax()) throw new GoogleSkipped('Google: this rider\'s names are used');
   }
   const count = Number(await send('INCR', `places:gnames:${day}`));
   if (count === 1) await send('EXPIRE', `places:gnames:${day}`, String(3 * 24 * 60 * 60)).catch(() => undefined);
   if (!Number.isFinite(count)) throw new Error('Google: no count');
-  if (count > namesDailyMax()) { namesOverDay = day; throw new Error('Google: the day\'s names are used'); }
+  if (count > namesDailyMax()) { namesOverDay = day; throw new GoogleSkipped('Google: the day\'s names are used'); }
   if (count >= namesDailyMax() * 0.8 && warnedDay !== `n${day}`) {
     warnedDay = `n${day}`;
     console.warn('[places] Google names: 80% of the day\'s allowance used', { count, max: namesDailyMax() });
   }
 
+  try {
+    return await askGeocode(lat, lng, key, memo, send);
+  } catch (error) {
+    throw error instanceof GoogleAsked ? error : new GoogleAsked(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function askGeocode(lat: number, lng: number, key: string, memo: string, send: (...args: string[]) => Promise<unknown>): Promise<GoogleSpot> {
   let response: Response;
   try {
     response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat.toFixed(6)},${lng.toFixed(6)}&language=en&key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(reverseWaitMs()) });

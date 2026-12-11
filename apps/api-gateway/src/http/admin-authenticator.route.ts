@@ -93,7 +93,12 @@ function passwordProblem(next: string | undefined, username: string): string | n
 async function setPassword(adminId: string, next: string): Promise<Date> {
   // Whole seconds: a login made in the same second as this change is the new one (adminSessionRefuses).
   const changedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
-  await prisma.adminUser.update({ where: { id: adminId }, data: { passwordHash: await hashPassword(next), passwordChangedAt: changedAt, mustChangePassword: false } });
+  const passwordHash = await hashPassword(next);
+  // A new password turns the admin's push phones off: a lost phone stops getting alerts once the password is changed.
+  await prisma.$transaction([
+    prisma.adminUser.update({ where: { id: adminId }, data: { passwordHash, passwordChangedAt: changedAt, mustChangePassword: false } }),
+    prisma.adminPushDevice.updateMany({ where: { adminId }, data: { enabled: false } }),
+  ]);
   forgetAdmin(adminId);
   return changedAt;
 }

@@ -17,13 +17,19 @@ const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 const { handleAdminPushRoute } = require('../apps/api-gateway/dist/http/admin-push.route.js');
 const push = require('../apps/api-gateway/dist/admin/push.js');
+const { PaymentsClient } = require('../packages/payments/dist/index.js');
+const { createHmac } = require('node:crypto');
+const { handlePaystackWebhookRoute } = require('../apps/api-gateway/dist/http/paystack.route.js');
+const { handleGetWalletWithdrawalRoute } = require('../apps/api-gateway/dist/http/wallet.route.js');
+const { submitWithdrawal } = require('../apps/api-gateway/dist/payments/withdrawal.js');
+const { resolve: resolveFaceCheck } = require('../apps/api-gateway/dist/face/face-check.js');
 const { supportDeskAllows } = require('../apps/api-gateway/dist/admin/support-desk.js');
 
 const SECRET = 'test-secret-that-is-at-least-32-characters-long';
 const REDIS_URL = process.env.TEST_REDIS_URL || 'redis://127.0.0.1:6379/15';
 const realFetch = globalThis.fetch;
 const realConsole = { ...console };
-const made = { admins: [], users: [], drivers: [], rides: [], tokens: [] };
+const made = { admins: [], users: [], drivers: [], rides: [], tokens: [], faceChecks: [] };
 let base, server, redis;
 /** What Expo was sent, one entry per request. */
 let requests = [];
@@ -56,6 +62,7 @@ test.before(async () => {
   redis = new RedisClient(REDIS_URL);
   await redis.connect();
   await redis.send('FLUSHDB');
+  push.useAdminPushRedis((...a) => redis.send(...a));
   globalThis.fetch = async (input, init) => {
     const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
     if (url.includes('exp.host')) {
@@ -83,9 +90,10 @@ test.beforeEach(async () => {
   await prisma.adminNotificationSetting.deleteMany({ where: { adminId: { in: made.admins } } });
   await prisma.adminPushDevice.deleteMany({ where: { adminId: { in: made.admins } } });
   listener = null;
-  quiet(); requests = []; expoMode = 'ok'; process.env.ADMIN_PUSH = 'on';
+  for (const kind of push.COOLDOWN_KINDS) await redis.send('DEL', `admin-push:cooldown:${kind}`);
+  quiet(); requests = []; expoMode = 'ok'; process.env.ADMIN_PUSH = 'on'; process.env.ADMIN_EXPO_ACCESS_TOKEN = 'test-expo-access-token'; push.resetNoTokenWarning();
 });
-test.afterEach(() => { Object.assign(console, realConsole); delete process.env.ADMIN_PUSH; });
+test.afterEach(() => { Object.assign(console, realConsole); delete process.env.ADMIN_PUSH; delete process.env.ADMIN_EXPO_ACCESS_TOKEN; });
 test.after(async () => {
   globalThis.fetch = realFetch;
   server.close();
@@ -93,6 +101,13 @@ test.after(async () => {
   await prisma.adminNotificationSetting.deleteMany({ where: { adminId: { in: made.admins } } });
   await prisma.adminActivity.deleteMany({ where: { adminId: { in: made.admins } } });
   await prisma.adminUser.deleteMany({ where: { id: { in: made.admins } } });
+  await prisma.faceCheck.deleteMany({ where: { id: { in: made.faceChecks } } }).catch(() => {});
+  const wallets = (await prisma.wallet.findMany({ where: { userId: { in: made.users } }, select: { id: true } })).map((w) => w.id);
+  await prisma.withdrawalRequest.deleteMany({ where: { walletId: { in: wallets } } }).catch(() => {});
+  await prisma.walletReservation.deleteMany({ where: { walletId: { in: wallets } } }).catch(() => {});
+  await prisma.transaction.deleteMany({ where: { walletId: { in: wallets } } }).catch(() => {});
+  await prisma.wallet.deleteMany({ where: { id: { in: wallets } } }).catch(() => {});
+  await prisma.user.deleteMany({ where: { id: { in: made.users } } }).catch(() => {});
   await redis.send('FLUSHDB');
   await redis.disconnect();
   await prisma.$disconnect();
@@ -126,6 +141,12 @@ test('a phone registers, and the token moves to the admin who registered it last
   const t = tok();
   assert.equal((await call('POST', '/admin/me/push-device', a.token, { expoPushToken: t, platform: 'ios', deviceName: 'Timi iPhone' })).status, 200);
   assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } })).adminId, a.id);
+  // No silent takeover: A's phone was used a moment ago and is on.
+  const refused = await call('POST', '/admin/me/push-device', b.token, { expoPushToken: t, platform: 'android' });
+  assert.equal(refused.status, 409); assert.equal(refused.body.code, 'TOKEN_IN_USE');
+  assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } })).adminId, a.id);
+  // Idle for over 30 days, or turned off: it moves.
+  await prisma.adminPushDevice.update({ where: { expoPushToken: t }, data: { lastSeenAt: new Date(Date.now() - 31 * 86_400_000) } });
   assert.equal((await call('POST', '/admin/me/push-device', b.token, { expoPushToken: t, platform: 'android' })).status, 200);
   const row = await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } });
   assert.equal(row.adminId, b.id, 'moved');
@@ -156,7 +177,7 @@ test('the list holds only the kinds this admin may see, all off to start; a swit
   assert.ok(o.kinds.every((k) => k.on === false && typeof k.label === 'string'));
   assert.ok(Array.isArray(o.devices));
   const s = (await kindsOf(staff)).kinds.map((k) => k.kind);
-  assert.ok(s.includes('sos') && s.includes('geo-far') && !s.includes('access-request'));
+  assert.ok(s.includes('sos') && !s.includes('geo-far') && !s.includes('access-request'));
   assert.deepEqual((await kindsOf(support)).kinds.map((k) => k.kind).sort(), ['new-device-signin', 'support-chat']);
   const n = (await kindsOf(noAlerts)).kinds.map((k) => k.kind);
   assert.ok(!n.includes('sos') && !n.includes('event-found') && n.includes('driver-papers'));
@@ -258,6 +279,20 @@ test('more than 100 phones go in separate requests, each of admin tokens only', 
   await push.notifyAdmins('sos', note(), noLater);
   assert.ok(expoRequests().length >= 2);
   assert.ok(expoRequests().every((r) => r.body.length <= 100));
+});
+
+test('ADMIN_PUSH on with no ADMIN_EXPO_ACCESS_TOKEN: nothing is sent, one warning for the whole process', async () => {
+  const chose = await admin('OWNER');
+  await setup(chose, ['sos']);
+  delete process.env.ADMIN_EXPO_ACCESS_TOKEN;
+  const warns = [];
+  console.warn = (...a) => warns.push(a.join(' '));
+  assert.equal(await push.notifyAdmins('sos', note(), noLater), 0);
+  assert.equal(await push.notifyAdmins('sos', note(), noLater), 0);
+  assert.equal(expoRequests().length, 0);
+  assert.equal(warns.filter((w) => w.includes('ADMIN_EXPO_ACCESS_TOKEN')).length, 1);
+  process.env.ADMIN_EXPO_ACCESS_TOKEN = 'test-expo-access-token';
+  assert.equal(await push.notifyAdmins('sos', note(), noLater), 1, 'with the token it sends');
 });
 
 test('with ADMIN_PUSH off, nothing is sent', async () => {
@@ -387,21 +422,167 @@ test('hook support-chat: a new conversation, not a reply in an open one', async 
   await prisma.supportConversation.deleteMany({ where: { userId: u.id } });
 });
 
-test('hook driver-papers: submit and resubmit', () => {
-  hookedIn('apps/api-gateway/src/http/driver-kyc.route.ts', 'driver-papers', '/admin/dashboard/driver-papers');
-  assert.equal((src('apps/api-gateway/src/http/driver-kyc.route.ts').match(/notifyAdminsLater\('driver-papers'/g) ?? []).length, 2);
+const paystackBody = (e) => Buffer.from(JSON.stringify(e));
+async function postPaystack(deps, event) {
+  const raw = paystackBody(event);
+  const req = { method: 'POST', headers: { 'x-paystack-signature': createHmac('sha512', PAYSTACK_SECRET).update(raw).digest('hex') }, async *[Symbol.asyncIterator]() { yield raw; } };
+  const res = { statusCode: 0, setHeader() {}, end() {} };
+  await handlePaystackWebhookRoute(req, res, deps);
+  return res;
+}
+const PAYSTACK_SECRET = 'sk_test_unit_0000000000000000000000000000000000';
+const paystack = (over = {}) => Object.assign(new PaymentsClient({ secretKey: PAYSTACK_SECRET }), { getPayout: async () => null, getBalanceNgn: async () => 1_000_000, createPayout: async (p) => ({ id: 'TRF_X', reference: p.reference, amountNgn: p.amountNgn, feeNgn: null, status: 'pending', failureReason: null }) }, over);
+const noEvents = { publishPaymentEvent: async () => {}, publishRideEvent: async () => {} };
+async function withdrawer() {
+  const u = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: 'W' } });
+  made.users.push(u.id);
+  const w = await prisma.wallet.create({ data: { userId: u.id, balanceNgn: 50_000 } });
+  const request = async (payments) => (await submitWithdrawal({ paymentsClient: payments, publisher: noEvents }, { userId: u.id, walletId: w.id, amountNgn: 2_000, bankCode: '057', accountNumber: '0000000000', accountName: 'W User', pinPolicy: 'if_set' })).requestId;
+  return { userId: u.id, request };
+}
+const settleOnce = (id) => prisma.withdrawalRequest.update({ where: { id }, data: { status: 'SETTLED', settledAt: new Date() } });
+const pause = (ms = 250) => new Promise((r) => setTimeout(r, ms));
+
+test('hook withdrawal-failed: the Paystack webhook (failed, then a repeat), and a reversal of a settled one', async () => {
+  await listen();
+  const w = await withdrawer();
+  const payments = paystack();
+  const id = await w.request(payments);
+  await pause(); requests = [];
+  const deps = { publisher: noEvents, paymentsClient: payments };
+  assert.equal((await postPaystack(deps, { event: 'transfer.failed', data: { reference: id } })).statusCode, 200);
+  isDashboard(await pushed(), /fees$/);
+  assert.equal(expoRequests().length, 1);
+  requests = [];
+  await postPaystack(deps, { event: 'transfer.failed', data: { reference: id } });
+  await pause();
+  assert.equal(expoRequests().length, 0, 'a repeated webhook changes nothing, so tells nothing');
+  // Settled, then reversed by the bank: once.
+  const id2 = await w.request(payments);
+  await settleOnce(id2); requests = [];
+  await postPaystack(deps, { event: 'transfer.reversed', data: { reference: id2 } });
+  isDashboard(await pushed(), /fees$/);
+  requests = [];
+  await postPaystack(deps, { event: 'transfer.reversed', data: { reference: id2 } });
+  await pause();
+  assert.equal(expoRequests().length, 0, 'the same reversal again: nothing');
 });
 
-test('hook withdrawal-failed: the Paystack float alert and a failed payout', () => {
-  hookedIn('apps/api-gateway/src/payments/withdrawal.ts', 'withdrawal-failed', '/admin/dashboard/fees');
-  hookedIn('apps/api-gateway/src/http/wallet.route.ts', 'withdrawal-failed', '/admin/dashboard/fees');
+test('hook withdrawal-failed: the status check (syncPayoutStatus) pushes on failed once, never on settled', async () => {
+  await listen();
+  const w = await withdrawer();
+  const token = local.createLocalAccessToken(w.userId, SECRET, 3600);
+  const status = { value: 'failed' };
+  const payments = paystack({ getPayout: async (reference) => ({ id: 'TRF_X', reference, amountNgn: 1_955, feeNgn: 10, status: status.value, failureReason: status.value === 'failed' ? 'Bank refused' : null }) });
+  const check = (id) => handleGetWalletWithdrawalRoute({ method: 'GET', headers: { authorization: `Bearer ${token}` } }, { statusCode: 0, setHeader() {}, writeHead() {}, end(t) { if (process.env.DBG) realConsole.error(String(t)); } }, { jwtSecret: SECRET, publisher: noEvents, paymentsClient: payments }, id);
+  const failing = await w.request(payments);
+  await prisma.withdrawalRequest.update({ where: { id: failing }, data: { status: 'PAYOUT_CREATED' } });
+  await pause(); requests = [];
+  await Promise.all([check(failing), check(failing)]); // two status checks in the same second
+  isDashboard(await pushed(), /fees$/);
+  await pause();
+  assert.equal(expoRequests().length, 1, 'one push for two checks');
+  requests = [];
+  await check(failing);
+  await pause();
+  assert.equal(expoRequests().length, 0);
+  const fine = await w.request(payments);
+  await prisma.withdrawalRequest.update({ where: { id: fine }, data: { status: 'PAYOUT_CREATED' } });
+  status.value = 'success'; requests = [];
+  await check(fine);
+  await pause();
+  assert.equal(expoRequests().length, 0, 'settled is no failure');
 });
 
-test('hook face-flag: next to the Telegram alert', () => {
-  hookedIn('apps/api-gateway/src/face/face-check.ts', 'face-flag', '/admin/dashboard/drivers');
+test('hook face-flag: FAILED, EXPIRED and ERROR push; PASSED and a lost claim do not', async () => {
+  await listen();
+  const mk = async () => {
+    const row = await prisma.faceCheck.create({ data: { rideId: randomUUID(), driverId: randomUUID(), driverUserId: randomUUID(), challenge: 'left', mode: 'shadow', deadlineAt: new Date(Date.now() + 60_000) } });
+    made.faceChecks.push(row.id);
+    return row;
+  };
+  const alerts = [];
+  const deps = { redis, publisher: { publishRideEvent: async () => {} }, kycStorage: null, frameStorage: null, alert: async (t) => { alerts.push(t); } };
+  for (const status of ['FAILED', 'EXPIRED', 'ERROR']) {
+    await redis.send('DEL', 'admin-push:cooldown:face-flag'); requests = [];
+    assert.equal(await resolveFaceCheck(deps, await mk(), status, 'x'), true);
+    isDashboard(await pushed(), /drivers$/);
+  }
+  assert.equal(alerts.length, 3, 'the Telegram alert is unchanged');
+  await redis.send('DEL', 'admin-push:cooldown:face-flag'); requests = [];
+  await resolveFaceCheck({ ...deps, notifyDriver: async () => {} }, await mk(), 'PASSED', 'x');
+  const row = await mk();
+  await resolveFaceCheck(deps, row, 'FAILED', 'x'); // wins the claim and pushes
+  await pause(); requests = []; await redis.send('DEL', 'admin-push:cooldown:face-flag');
+  assert.equal(await resolveFaceCheck(deps, row, 'FAILED', 'x'), false, 'the claim is lost');
+  await pause();
+  assert.equal(expoRequests().length, 0, 'PASSED and a lost claim push nothing');
 });
 
-test('hook geo-far: far, fake and mismatch push; near does not', async () => {
+test('cooldown: face-flag goes out once a minute; other kinds are not held; Redis down sends anyway', async () => {
+  const o = await admin('OWNER');
+  await setup(o, ['face-flag', 'support-chat', 'sos']);
+  const n = () => push.notifyAdmins('face-flag', note({ title: 'Face', url: '/admin/dashboard/drivers' }), noLater);
+  assert.equal(await n(), 1);
+  assert.equal(await n(), 0, 'inside the minute');
+  assert.equal(await push.notifyAdmins('support-chat', note({ url: '/admin/dashboard/support' }), noLater), 1, 'other kinds have no clock');
+  assert.equal(await push.notifyAdmins('sos', note(), noLater), 1);
+  assert.equal(await push.notifyAdmins('sos', note(), noLater), 1, 'sos is not held');
+  push.useAdminPushRedis(() => Promise.reject(new Error('redis down')));
+  try { assert.equal(await n(), 1, 'Redis down: sent anyway'); } finally { push.useAdminPushRedis((...a) => redis.send(...a)); }
+});
+
+test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: the odd tokens go off, the rest are sent again', async () => {
+  const o = await admin('OWNER');
+  const good = await setup(o, ['sos']);
+  const odd = tok();
+  await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: odd, platform: 'android' } });
+  const before = globalThis.fetch;
+  let first = true;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
+    if (url.endsWith('/push/send')) {
+      const body = JSON.parse(init.body);
+      requests.push({ url, body, headers: init.headers });
+      if (first) { first = false; return new Response(JSON.stringify({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', message: 'x', details: { '@a/admin': [good, tok(), tok()], '@b/other': [odd] } }] }), { status: 400 }); }
+      return new Response(JSON.stringify({ data: body.map(() => ({ status: 'ok', id: randomUUID() })) }), { status: 200 });
+    }
+    return before(input, init);
+  };
+  try {
+    await prisma.adminPushDevice.updateMany({ where: { adminId: o.id, expoPushToken: { not: good } }, data: { enabled: false } });
+    await prisma.adminPushDevice.update({ where: { expoPushToken: odd }, data: { enabled: true } });
+    assert.equal(await push.sendToAdminTokens([good, odd], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater), 1);
+    assert.equal(expoRequests().length, 2);
+    assert.deepEqual(expoRequests()[1].body.map((m) => m.to), [good], 'sent again without the odd one');
+    assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: odd } })).enabled, false, 'the odd one is off');
+  } finally { globalThis.fetch = before; }
+});
+
+test('a deactivated admin\'s phones are turned off', async () => {
+  const { adminClient } = require('../packages/db/dist/index.js');
+  const a = await admin('STAFF');
+  const t = await setup(a, ['sos']);
+  await adminClient.deactivate(a.id);
+  assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } })).enabled, false);
+  const b = await admin('STAFF');
+  const t2 = await setup(b, ['sos']);
+  await adminClient.updatePassword(b.id, 'x');
+  assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t2 } })).enabled, false);
+});
+
+test('hook driver-papers: submit and resubmit go to the drivers page; a paper sent again goes to the papers page', () => {
+  hookedIn('apps/api-gateway/src/http/driver-kyc.route.ts', 'driver-papers', '/admin/dashboard/drivers');
+  hookedIn('apps/api-gateway/src/http/driver-papers.route.ts', 'driver-papers', '/admin/dashboard/driver-papers');
+});
+
+test('the watchdog does not wait for a push', () => {
+  const s = src('scripts/watchdog.mjs');
+  assert.match(s, /void push\.notifyAdmins\([^\n]*\.catch\(/);
+  assert.ok(!/await Promise\.race\(\[push\.notifyAdmins/.test(s));
+});
+
+test('geo checks are recorded for the admin pages only: far, fake and mismatch send no push, and geo-far is no kind', async () => {
   await listen();
   const { recordGeoCheck } = require('../apps/api-gateway/dist/rides/geo-check.js');
   const u = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'DRIVER', name: 'G' } });
@@ -410,14 +591,16 @@ test('hook geo-far: far, fake and mismatch push; near does not', async () => {
   made.drivers.push(d.id);
   const rideId = randomUUID();
   const ride = { id: rideId, pickupLat: 6.6, pickupLng: 3.35 };
-  await recordGeoCheck('arrive', ride, d.id, { lat: 6.6, lng: 3.35, accuracyM: 5 });
-  await new Promise((r) => setTimeout(r, 150));
-  assert.equal(expoRequests().length, 0, 'near');
   await recordGeoCheck('arrive', ride, d.id, { lat: 6.7, lng: 3.35, accuracyM: 5 });
-  isDashboard(await pushed(), /rides$/);
-  requests = [];
-  await recordGeoCheck('start', ride, d.id, { lat: 6.6, lng: 3.35, accuracyM: 5, mocked: true });
-  isDashboard(await pushed());
+  await recordGeoCheck('start', ride, d.id, { lat: 6.6003, lng: 3.35, accuracyM: 5, mocked: true });
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(expoRequests().length, 0);
+  assert.deepEqual((await prisma.geoCheck.findMany({ where: { rideId }, orderBy: { createdAt: 'asc' } })).map((x) => x.result), ['far', 'fake']);
+  assert.equal(push.isAdminPushKind('geo-far'), false);
+  // An old setting row for the removed kind is ignored by the list.
+  const o = await admin('OWNER');
+  await prisma.adminNotificationSetting.create({ data: { adminId: o.id, kind: 'geo-far', on: true } });
+  assert.ok(!(await call('GET', '/admin/me/notifications', o.token)).body.kinds.some((k) => k.kind === 'geo-far'));
   await prisma.geoCheck.deleteMany({ where: { rideId } });
   await prisma.driver.deleteMany({ where: { id: d.id } });
   await prisma.user.deleteMany({ where: { id: u.id } });
@@ -427,8 +610,14 @@ test('hook server-down: a health line crossed', async () => {
   await listen();
   const { sendAlerts } = require('../apps/api-gateway/dist/health/monitor.js');
   const sent = [];
-  await sendAlerts(redis, [{ key: `t-${randomUUID()}`, title: 'x', body: 'y' }], async (t) => { sent.push(t); });
-  assert.equal(sent.length, 1, 'Telegram path unchanged');
+  await sendAlerts(redis, [{ key: 'api-slow', title: 'x', body: 'y' }, { key: 'kafka-lag', title: 'x', body: 'y' }], async (t) => { sent.push(t); });
+  await redis.send('DEL', 'health:alert:api-slow', 'health:alert:kafka-lag');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(sent.length, 2, 'Telegram path unchanged');
+  assert.equal(expoRequests().length, 0, 'slow API and Kafka lag are not an outage');
+  await sendAlerts(redis, [{ key: 'api-errors', title: 'x', body: 'y' }], async (t) => { sent.push(t); });
+  await redis.send('DEL', 'health:alert:api-errors');
+  assert.equal(sent.length, 3);
   isDashboard(await pushed(), /health$/);
 });
 

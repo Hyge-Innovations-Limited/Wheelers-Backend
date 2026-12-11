@@ -38,9 +38,21 @@ export const adminClient = {
   setAccess: (id: string, access: Record<string, boolean> | null) =>
     prisma.adminUser.update({ where: { id }, data: { access: access ?? Prisma.DbNull } }),
 
-  deactivate: (id: string) =>
-    prisma.adminUser.update({ where: { id }, data: { active: false } }),
+  /** Deactivated: the admin's phones stop getting pushes too. */
+  deactivate: async (id: string) => {
+    const [admin] = await prisma.$transaction([
+      prisma.adminUser.update({ where: { id }, data: { active: false } }),
+      prisma.adminPushDevice.updateMany({ where: { adminId: id }, data: { enabled: false } }),
+    ]);
+    return admin;
+  },
 
-  updatePassword: (id: string, passwordHash: string) =>
-    prisma.adminUser.update({ where: { id }, data: { passwordHash } }),
+  /** A new password: the admin's phones stop getting pushes until they sign in and register again. */
+  updatePassword: async (id: string, passwordHash: string) => {
+    const [admin] = await prisma.$transaction([
+      prisma.adminUser.update({ where: { id }, data: { passwordHash } }),
+      prisma.adminPushDevice.updateMany({ where: { adminId: id }, data: { enabled: false } }),
+    ]);
+    return admin;
+  },
 };

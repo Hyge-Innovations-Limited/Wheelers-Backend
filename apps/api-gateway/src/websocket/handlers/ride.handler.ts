@@ -1045,7 +1045,7 @@ export async function handleRideMessage(
     });
 
     // Where the driver's phone put them (rides/geo-check.ts): recorded on the side, never in the way of the start.
-    noteGeoCheck('start', startingRide, driverId, payload);
+    noteGeoCheck('start', startingRide, driverId, payload, redis);
     await publisher.publishRideEvent(event);
     // Started: from now this trip may be ended (the ride row follows a moment later).
     if (redis) await redis.set(`ride:started:${event.rideId}`, '1', 24 * 60 * 60).catch(() => undefined);
@@ -1113,7 +1113,7 @@ export async function handleRideMessage(
     await assertFaceCheckPassed(rideId, ride.driverId);
 
     // Where the driver's phone put them (rides/geo-check.ts): recorded on the side, never in the way of the arrival.
-    noteGeoCheck('arrive', ride, driverId, payload);
+    noteGeoCheck('arrive', ride, driverId, payload, redis);
 
     if (riderId && driverId) {
       const event = RideArrivedEvent.parse({

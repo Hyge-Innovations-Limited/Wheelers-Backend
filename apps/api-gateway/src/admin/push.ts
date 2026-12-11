@@ -26,6 +26,29 @@ const SEND_TIMEOUT_MS = 8_000;
 const CHUNK = 100;
 const MAX_DEVICES_PER_ADMIN = 10;
 
+type RedisSend = (...args: string[]) => Promise<unknown>;
+let redisSend: RedisSend | null = null;
+/** The gateway's Redis, for the per-kind cooldown. Without it (scripts, tests) every push is sent. */
+export function useAdminPushRedis(send: RedisSend | null): void { redisSend = send; }
+/** These kinds can fire many times a minute (a driver failing face checks again and again); one push a minute is enough. */
+export const COOLDOWN_KINDS: readonly string[] = ['face-flag'];
+export const COOLDOWN_SECONDS = 60;
+
+/** True when this kind may go out now. Redis down, slow or not given: true (a push is never lost to the cooldown). */
+async function cooledDown(kind: string): Promise<boolean> {
+  if (!redisSend || !COOLDOWN_KINDS.includes(kind)) return true;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const set = redisSend('SET', `admin-push:cooldown:${kind}`, '1', 'EX', String(COOLDOWN_SECONDS), 'NX');
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Redis too slow')), 500); });
+    return (await Promise.race([set, late])) === 'OK';
+  } catch {
+    return true;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export const adminPushOn = (): boolean => process.env['ADMIN_PUSH']?.trim().toLowerCase() === 'on';
 
 export type AdminRole = 'OWNER' | 'STAFF' | 'SUPPORT';
@@ -39,7 +62,6 @@ export const ADMIN_PUSH_KINDS = {
   'driver-papers': { label: 'Driver papers to review', sees: (r) => notSupport(r) },
   'withdrawal-failed': { label: 'Withdrawal failed or stuck', sees: (r) => notSupport(r) },
   'face-flag': { label: 'Face check flagged', sees: (r) => notSupport(r) },
-  'geo-far': { label: 'Driver tapped far from pickup', sees: (r) => notSupport(r) },
   'server-down': { label: 'Server down / back', sees: (_r, a) => a['usage-health'] },
   'daily-summary': { label: '09:00 daily summary', sees: (_r, a) => a['usage-health'] },
   'event-found': { label: 'New event found', sees: (_r, a) => a.feed },
@@ -119,15 +141,38 @@ async function turnOff(token: string): Promise<void> {
   await prisma.adminPushDevice.updateMany({ where: { expoPushToken: token }, data: { enabled: false } }).catch(() => undefined);
 }
 
+/** From Expo's PUSH_TOO_MANY_EXPERIENCE_IDS answer: every token outside the biggest project group. */
+export function oddTokens(body: unknown): string[] {
+  const errors = (body as { errors?: Array<{ code?: string; details?: unknown }> } | null)?.errors;
+  const err = errors?.find((e) => e?.code === 'PUSH_TOO_MANY_EXPERIENCE_IDS');
+  if (!err || typeof err.details !== 'object' || err.details === null) return [];
+  const groups = Object.values(err.details as Record<string, unknown>).filter(Array.isArray) as string[][];
+  if (groups.length < 2) return [];
+  const keep = groups.reduce((a, b) => (b.length > a.length ? b : a));
+  return groups.filter((g) => g !== keep).flat().filter((t) => typeof t === 'string');
+}
+
 /** Sends to these admin tokens only: one Expo request per 100, never with any other app's tokens. Returns how many were accepted. */
 export async function sendToAdminTokens(tokens: string[], note: { title: string; body: string; url: string }, deps: PushDeps = realDeps()): Promise<number> {
   let accepted = 0;
   for (let i = 0; i < tokens.length; i += CHUNK) {
-    const part = tokens.slice(i, i + CHUNK);
-    const res = await post(deps, EXPO_SEND, part.map((to) => ({
+    const send = (tokensToSend: string[]) => post(deps, EXPO_SEND, tokensToSend.map((to) => ({
       to, title: note.title, body: note.body, data: { url: note.url },
       channelId: ADMIN_PUSH_CHANNEL, sound: 'default', priority: 'high',
     })));
+    let part = tokens.slice(i, i + CHUNK);
+    let res = await send(part);
+    // Expo refuses a request mixing tokens of different projects (PUSH_TOO_MANY_EXPERIENCE_IDS): the odd ones go
+    // off and the rest are sent again, once. The biggest group is the admin app's.
+    if (res.status === 400) {
+      const odd = oddTokens(await res.clone().json().catch(() => null));
+      if (odd.length > 0) {
+        for (const token of odd) await turnOff(token);
+        part = part.filter((token) => !odd.includes(token));
+        if (part.length === 0) continue;
+        res = await send(part);
+      }
+    }
     const payload = (await res.json().catch(() => null)) as { data?: Array<{ status?: string; id?: string; details?: { error?: string } }> } | null;
     if (!res.ok) throw new Error(`Expo push send failed with status ${res.status}`);
     const waiting = new Map<string, string>();
@@ -150,6 +195,10 @@ export async function sendToAdminTokens(tokens: string[], note: { title: string;
   return accepted;
 }
 
+let warnedNoToken = false;
+/** For tests: lets the once-per-process warning be seen again. */
+export const resetNoTokenWarning = (): void => { warnedNoToken = false; };
+
 /**
  * Tell the admins who chose this kind and may see its area. Never throws. Returns how many phones it
  * went to (0 when off, nobody chose it, or anything failed).
@@ -157,11 +206,17 @@ export async function sendToAdminTokens(tokens: string[], note: { title: string;
 export async function notifyAdmins(kind: AdminPushKind, note: PushNote, deps?: PushDeps): Promise<number> {
   try {
     if (!adminPushOn()) return 0;
+    // Expo's enhanced push security needs this token; without it a leaked device token lets anyone send fake admin alerts.
+    if (!process.env['ADMIN_EXPO_ACCESS_TOKEN']?.trim()) {
+      if (!warnedNoToken) { warnedNoToken = true; console.warn('[admin-push] ADMIN_PUSH is on but ADMIN_EXPO_ACCESS_TOKEN is not set: nothing is sent'); }
+      return 0;
+    }
     if (!isAdminPushKind(kind)) { console.warn('[admin-push] unknown kind', { kind }); return 0; }
     if (!isAdminDashboardUrl(note.url)) { console.warn('[admin-push] refused: not a dashboard page', { kind }); return 0; }
     const title = lockScreenText(note.title, 80);
     const body = lockScreenText(note.body, 160);
     if (!title) return 0;
+    if (!(await cooledDown(kind))) return 0;
 
     const chosen = await prisma.adminNotificationSetting.findMany({
       where: { kind, on: true, ...(note.adminId ? { adminId: note.adminId } : {}) },

@@ -41,11 +41,12 @@ config.loadWorkspaceEnv();
 const { sendAlert } = config;
 
 /** The same news for the Wheelers Admin app (ADMIN_PUSH=on). Fixed words only; never throws, never waits long. */
-async function adminPush(kind, title, body, url) {
+function adminPush(kind, title, body, url) {
   if ((process.env.ADMIN_PUSH ?? '').trim().toLowerCase() !== 'on') return;
   try {
     const push = require('../apps/api-gateway/dist/admin/push.js');
-    await Promise.race([push.notifyAdmins(kind, { title, body, url }), new Promise((resolve) => setTimeout(resolve, 20_000))]);
+    // Not awaited: the Telegram alerts never wait for a phone.
+    void push.notifyAdmins(kind, { title, body, url }).catch(() => {});
   } catch {
     /* the Telegram alert already went */
   }

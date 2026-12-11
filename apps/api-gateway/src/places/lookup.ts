@@ -1,5 +1,5 @@
 import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-search';
-import { googlePlacePin, googleReady, googleReverse, googleSpotName, googleSuggest, isGoogleId, spotNamesGoogle, type GoogleSpot, type GoogleSuggestion } from './google-search';
+import { googlePlacePin, GoogleAsked, GoogleSkipped, googleReady, googleReverse, googleSpotName, googleSuggest, isGoogleId, spotNamesGoogle, type GoogleSpot, type GoogleSuggestion } from './google-search';
 
 export type { GoogleSuggestion };
 
@@ -217,18 +217,22 @@ export async function nameForSpot(lat: number, lng: number, who?: string): Promi
   // Google first (SPOT_NAMES=google, the default): its street, else the named place, then the area. Any trouble (slow,
   // refusing, over a cap, no Redis, no street) goes on with ours and TomTom as before.
   let g: GoogleSpot | null = null;
+  let googleTried = false; // Google was really asked for this spot (an answer, or a failure after the call)
   if (spotNamesGoogle()) {
     try {
       g = await googleSpotName(lat, lng, who);
+      googleTried = true;
       const head = g.street ?? g.place;
       if (head && g.area && head.toLowerCase() !== g.area.toLowerCase()) return `${head}, ${g.area}`;
     } catch (error) {
-      warn('Google did not name the spot', error);
+      if (error instanceof GoogleAsked) googleTried = true;
+      if (!(error instanceof GoogleSkipped)) warn('Google did not name the spot', error); // a cap is not a failure
     }
   }
   const [near, road] = await oursAsked;
-  // The road first, as Google's answers were read before (the street, else the named place there).
-  const first = road ?? near?.place?.name ?? null;
+  // The road first, as Google's answers were read before (the street, else the named place there); Google's street
+  // when ours has no road there.
+  const first = road ?? near?.place?.name ?? g?.street ?? null;
   // The place's own area first (it was filed under it), else the map's nearest area, else Google's.
   const area = near?.place?.area ?? near?.area?.name ?? g?.area ?? null;
   const label = [first, area].filter((part, i, all): part is string => Boolean(part) && all.findIndex((o) => o?.toLowerCase() === part?.toLowerCase()) === i);
@@ -245,7 +249,8 @@ export async function nameForSpot(lat: number, lng: number, who?: string): Promi
       warn('the backup did not name the spot', error);
     }
   }
-  if (googleReady()) {
+  // Not asked twice: when Google named the spot above, the old reverse call would only ask it again.
+  if (!googleTried && googleReady()) {
     try {
       const g = await googleReverse(lat, lng);
       const parts = [first ?? g?.street ?? null, area ?? g?.area ?? null]

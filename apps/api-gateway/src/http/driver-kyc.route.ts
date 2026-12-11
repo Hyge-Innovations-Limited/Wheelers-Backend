@@ -192,7 +192,7 @@ export async function handleDriverKycSubmitRoute(
     if (name?.ok) await driverPaperClient.saveName(driver.id, name.legalName);
 
     logActivity({ userId, eventType: 'driver_kyc_submitted', metadata: {} });
-    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers.', url: '/admin/dashboard/driver-papers' });
+    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers.', url: '/admin/dashboard/drivers' });
 
     sendJson(res, 200, { status: 'SUBMITTED' });
   } catch (error) {
@@ -276,7 +276,7 @@ export async function handleDriverKycResubmitRoute(
     }
 
     logActivity({ userId, eventType: 'driver_kyc_resubmitted', metadata: { fields } });
-    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers again.', url: '/admin/dashboard/driver-papers' });
+    notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers again.', url: '/admin/dashboard/drivers' });
 
     sendJson(res, 200, { status: 'SUBMITTED', resubmitted: fields });
   } catch (error) {

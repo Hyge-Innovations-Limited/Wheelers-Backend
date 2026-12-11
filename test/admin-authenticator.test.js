@@ -107,6 +107,7 @@ test.after(async () => {
   server.close();
   delete process.env.ADMIN_AUTHENTICATOR_REQUIRED;
   await prisma.adminActivity.deleteMany({ where: { adminId: { in: made } } }).catch(() => {});
+  await prisma.adminPushDevice.deleteMany({ where: { adminId: { in: made } } }).catch(() => {});
   await prisma.adminUser.deleteMany({ where: { id: { in: made } } }).catch(() => {});
   await prisma.$disconnect();
 });
@@ -258,6 +259,8 @@ test('change password: current and code; every other login signed out, this brow
   const t = await login(a);
   const token = (await call(null, 'POST', '/admin/login/code', { ticket: t.body.ticket, code: codeFor(secret) })).body.accessToken;
   await freeStep(a.id);
+  const phone = `ExponentPushToken[${randomUUID().replace(/-/g, '')}]`;
+  await prisma.adminPushDevice.create({ data: { adminId: a.id, expoPushToken: phone, platform: 'ios' } });
   assert.equal((await call(token, 'POST', '/admin/me/password', { current: 'nope-nope-nope', next: 'a-brand-new-password', code: codeFor(secret) })).status, 403);
   assert.equal((await call(token, 'POST', '/admin/me/password', { current: a.password, next: 'short', code: codeFor(secret) })).status, 400);
   assert.equal((await call(token, 'POST', '/admin/me/password', { current: a.password, next: 'a-brand-new-password' })).status, 400, 'the code too');
@@ -265,6 +268,7 @@ test('change password: current and code; every other login signed out, this brow
   await new Promise((r) => setTimeout(r, 1100));
   const changed = await call(token, 'POST', '/admin/me/password', { current: a.password, next: 'a-brand-new-password', code: codeFor(secret) });
   assert.equal(changed.status, 200);
+  assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: phone } })).enabled, false, 'a password change turns the push phones off');
   const old = await call(token, 'GET', '/admin/me');
   assert.equal(old.status, 401);
   assert.equal(old.body.code, 'SIGNED_OUT');
@@ -355,11 +359,13 @@ test('npm run admin:reset: lost phone and password, both sign out everywhere; a 
   const { secret } = await setUp(a);
   const t = await login(a);
   const token = (await call(null, 'POST', '/admin/login/code', { ticket: t.body.ticket, code: codeFor(secret) })).body.accessToken;
+  await prisma.adminPushDevice.create({ data: { adminId: a.id, expoPushToken: `ExponentPushToken[${randomUUID().replace(/-/g, '')}]`, platform: 'ios' } });
   await new Promise((r) => setTimeout(r, 1100));
   const script = path.join(__dirname, '..', 'scripts', 'admin-reset.mjs');
   assert.throws(() => execFileSync('node', [script, a.username, 'everything'], { stdio: 'pipe' }));
   const out = execFileSync('node', [script, a.username, 'both'], { encoding: 'utf8' });
   const temp = out.match(/one-time password\s+(\S+)/)[1];
+  assert.equal(await prisma.adminPushDevice.count({ where: { adminId: a.id, enabled: true } }), 0, 'a reset turns the push phones off');
   auth.forgetAdmin(a.id);
   assert.equal((await call(token, 'GET', '/admin/me')).status, 401, 'signed out');
   const row = await prisma.adminUser.findUnique({ where: { id: a.id } });

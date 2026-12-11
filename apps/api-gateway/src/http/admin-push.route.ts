@@ -22,6 +22,7 @@ import {
 
 interface Deps { jwtSecret: string; redis: RedisClient; pushDeps?: PushDeps }
 
+const TAKEOVER_PROTECTED_MS = 30 * 24 * 60 * 60 * 1000;
 const PATHS = new Set(['/admin/me/push-device', '/admin/me/notifications', '/admin/me/notifications/test']);
 
 /** At most `max` in `seconds` per key. Redis down: let it through (these are not guessable secrets). */
@@ -67,6 +68,12 @@ export async function handleAdminPushRoute(req: IncomingMessage, res: ServerResp
     const platform = getString(body, 'platform');
     if (platform !== 'ios' && platform !== 'android') { sendJson(res, 400, { error: 'platform must be ios or android.', code: 'BAD_PLATFORM' }); return true; }
     const deviceName = (getString(body, 'deviceName') ?? '').trim().slice(0, 80) || null;
+    // No silent takeover: a token another admin used in the last 30 days, and that is still on, is not moved.
+    const held = await prisma.adminPushDevice.findUnique({ where: { expoPushToken: token }, select: { adminId: true, enabled: true, lastSeenAt: true } });
+    if (held && held.adminId !== admin.id && held.enabled && Date.now() - held.lastSeenAt.getTime() < TAKEOVER_PROTECTED_MS) {
+      sendJson(res, 409, { error: 'That phone is signed in to another admin. They must sign out of it first.', code: 'TOKEN_IN_USE' });
+      return true;
+    }
     // One statement: the token moves to this admin if another had it.
     await prisma.adminPushDevice.upsert({
       where: { expoPushToken: token },
