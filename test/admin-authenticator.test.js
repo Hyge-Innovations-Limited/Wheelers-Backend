@@ -404,12 +404,14 @@ test('setup confirm: five codes per QR, then the QR is thrown away and the passw
   assert.equal(start.status, 200);
   const right = codeFor(start.body.secret);
   const bad = ['000000', '111111', '222222', '333333', '444444', '555555'].filter((c) => c !== right && c !== codeFor(start.body.secret, -1) && c !== codeFor(start.body.secret, 1));
-  for (let i = 0; i < 5; i++) assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: bad[i] })).status, 403);
-  const sixth = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: right });
-  assert.equal(sixth.status, 429, 'the sixth is never checked, not even the right code');
-  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpPending, null, 'the QR thrown away');
+  for (let i = 0; i < 4; i++) assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: bad[i] })).status, 403);
+  const fifth = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: bad[4] });
+  assert.equal(fifth.status, 429, 'the fifth wrong one ends it');
+  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpPending, null, 'the QR thrown away at the fifth, not waiting for a sixth');
+  store.clear(); // the 15 minutes over: the QR is still gone
   auth.forgetAdmin(a.id);
-  assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: right })).body.code, 'NO_PENDING');
+  const sixth = await call(token, 'POST', '/admin/me/authenticator/confirm', { code: right });
+  assert.equal(sixth.body.code, 'NO_PENDING', 'waiting the window out gives no new tries');
   // A new QR (the password again): five new codes.
   const again = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
   assert.equal(again.status, 200);
@@ -431,4 +433,22 @@ test('a code that cannot be checked (no key) is not a guess: the try is given ba
   assert.equal(row.totpFails, 0);
   assert.equal(row.totpBlockedUntil, null);
   assert.equal((await call(null, 'POST', '/admin/login/code', { ticket, code: codeFor(secret) })).status, 200, 'the key back: signs in, never stuck');
+});
+
+test('a confirm refused for too many tries throws away only the QR it read, never a newer one (adversary re-check)', async () => {
+  const a = await admin();
+  const token = (await login(a)).body.accessToken;
+  const first = await call(token, 'POST', '/admin/me/authenticator/start', { current: a.password });
+  assert.equal(first.status, 200);
+  // Over the limit (as from a burst), and a new QR started in between: the old QR's refusal must not wipe it.
+  store.set(`admin:confirm-tries:${a.id}`, '99');
+  auth.forgetAdmin(a.id);
+  // The route has read the old QR; a new one lands just before its write.
+  const newer = 'v1.newer.qr.value';
+  const orig = prisma.adminUser.updateMany.bind(prisma.adminUser);
+  prisma.adminUser.updateMany = async (args) => { prisma.adminUser.updateMany = orig; await prisma.adminUser.update({ where: { id: a.id }, data: { totpPending: newer } }); return orig(args); };
+  try {
+    assert.equal((await call(token, 'POST', '/admin/me/authenticator/confirm', { code: '123456' })).status, 429);
+  } finally { prisma.adminUser.updateMany = orig; }
+  assert.equal((await prisma.adminUser.findUnique({ where: { id: a.id } })).totpPending, newer, 'the newer QR kept');
 });

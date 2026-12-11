@@ -50,14 +50,19 @@ const CONFIRM_TRIES = 5;
  * Redis down: 'down' (the caller refuses where a guess could get through).
  */
 const TAKE_TRY = "local n = redis.call('INCR', KEYS[1]) if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end return n";
-async function takeTry(redis: RedisClient, key: string, max: number): Promise<'ok' | 'blocked' | 'down'> {
+/** The count after this try, or null when Redis cannot be reached. */
+async function countTry(redis: RedisClient, key: string): Promise<number | null> {
   try {
     const n = Number(await redis.send('EVAL', TAKE_TRY, '1', key, String(LIMIT_SECONDS)));
-    if (!Number.isFinite(n)) return 'down';
-    return n > max ? 'blocked' : 'ok';
+    return Number.isFinite(n) ? n : null;
   } catch {
-    return 'down';
+    return null;
   }
+}
+async function takeTry(redis: RedisClient, key: string, max: number): Promise<'ok' | 'blocked' | 'down'> {
+  const n = await countTry(redis, key);
+  if (n === null) return 'down';
+  return n > max ? 'blocked' : 'ok';
 }
 
 const TOO_MANY = { error: 'Too many tries. Try again in 15 minutes.', code: 'TOO_MANY_TRIES' };
@@ -220,14 +225,18 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
     // Five codes for one QR (adversary re-audit: without a limit, a login taken from a browser could
     // try every code against a setup left waiting). The fifth wrong one throws the QR away: a new
     // one needs the password again.
-    const tries = await takeTry(deps.redis, `admin:confirm-tries:${admin.id}`, CONFIRM_TRIES);
-    if (tries === 'down') {
+    // Only this QR is thrown away (adversary re-check: never a newer one the admin just started).
+    const throwAway = async () => {
+      await prisma.adminUser.updateMany({ where: { id: admin.id, totpEnabledAt: null, totpPending: admin.totpPending }, data: { totpPending: null } });
+      forgetAdmin(admin.id);
+    };
+    const tried = await countTry(deps.redis, `admin:confirm-tries:${admin.id}`);
+    if (tried === null) {
       sendJson(res, 503, BUSY);
       return true;
     }
-    if (tries === 'blocked') {
-      await prisma.adminUser.updateMany({ where: { id: admin.id, totpEnabledAt: null }, data: { totpPending: null } });
-      forgetAdmin(admin.id);
+    if (tried > CONFIRM_TRIES) {
+      await throwAway();
       sendJson(res, 429, { error: 'Too many wrong codes. Start again: scan a new QR code.', code: 'TOO_MANY_TRIES' });
       return true;
     }
@@ -235,6 +244,13 @@ export async function handleAdminAuthenticatorRoute(req: IncomingMessage, res: S
     const step = matchStep(secret, code);
     if (step === null) {
       recordAdminActivity({ adminId: admin.id, adminName: admin.name, kind: 'authenticator-failed', ip, detail: { why: 'code' } });
+      // The fifth wrong code throws the QR away at once (not only when a sixth comes in the same
+      // 15 minutes: waiting the window out would otherwise give five more, again and again).
+      if (tried >= CONFIRM_TRIES) {
+        await throwAway();
+        sendJson(res, 429, { error: 'Too many wrong codes. Start again: scan a new QR code.', code: 'TOO_MANY_TRIES' });
+        return true;
+      }
       sendJson(res, 403, { error: 'Wrong code. Type the 6 digits the app shows now.', code: 'WRONG_CODE' });
       return true;
     }
