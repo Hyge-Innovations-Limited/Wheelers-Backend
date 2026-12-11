@@ -144,55 +144,40 @@ async function turnOff(token: string): Promise<void> {
   await prisma.adminPushDevice.updateMany({ where: { expoPushToken: token }, data: { enabled: false } }).catch(() => undefined);
 }
 
-/**
- * From Expo's PUSH_TOO_MANY_EXPERIENCE_IDS answer: the tokens to turn off, every one outside the admin app's group.
- * The admin app's group is the one whose experience id is ADMIN_EXPO_EXPERIENCE_ID ('@owner/slug'); when that is not
- * set (or not among them), the group holding the newest-seen registered device. Never decided by order: when neither
- * says, nothing is turned off (empty) and the caller throws.
- */
-export async function oddTokens(body: unknown): Promise<string[]> {
+/** From Expo's PUSH_TOO_MANY_EXPERIENCE_IDS answer: the token groups, one per Expo project. Null when it is not that answer. */
+export function experienceGroups(body: unknown): Array<{ experience: string; tokens: string[] }> | null {
   const errors = (body as { errors?: Array<{ code?: string; details?: unknown }> } | null)?.errors;
   const err = errors?.find((e) => e?.code === 'PUSH_TOO_MANY_EXPERIENCE_IDS');
-  if (!err || typeof err.details !== 'object' || err.details === null) return [];
+  if (!err || typeof err.details !== 'object' || err.details === null) return null;
   const groups = Object.entries(err.details as Record<string, unknown>)
     .filter((entry): entry is [string, string[]] => Array.isArray(entry[1]))
     .map(([experience, tokens]) => ({ experience, tokens: tokens.filter((t): t is string => typeof t === 'string') }));
-  if (groups.length < 2) return [];
+  return groups.length >= 2 ? groups : null;
+}
+
+/**
+ * The tokens to turn off after PUSH_TOO_MANY_EXPERIENCE_IDS: those outside the group whose experience id is
+ * ADMIN_EXPO_EXPERIENCE_ID ('@owner/slug'). Only when that id is set and one group matches it. Otherwise none: a
+ * foreign or dev-build token registered by any admin must never silence the real admin phones (the groups are then
+ * each sent in their own request).
+ */
+export function oddTokens(body: unknown): string[] {
+  const groups = experienceGroups(body);
   const wanted = process.env['ADMIN_EXPO_EXPERIENCE_ID']?.trim();
-  let keep = wanted ? groups.find((g) => g.experience === wanted) : undefined;
-  if (!keep) {
-    const newest = await prisma.adminPushDevice.findFirst({
-      where: { expoPushToken: { in: groups.flatMap((g) => g.tokens) } },
-      orderBy: { lastSeenAt: 'desc' },
-      select: { expoPushToken: true },
-    });
-    keep = newest ? groups.find((g) => g.tokens.includes(newest.expoPushToken)) : undefined;
-  }
-  if (!keep) return [];
-  return groups.filter((g) => g !== keep).flatMap((g) => g.tokens);
+  if (!groups || !wanted) return [];
+  const keep = groups.find((g) => g.experience === wanted);
+  return keep ? groups.filter((g) => g !== keep).flatMap((g) => g.tokens) : [];
 }
 
 /** Sends to these admin tokens only: one Expo request per 100, never with any other app's tokens. Returns how many were accepted. */
 export async function sendToAdminTokens(tokens: string[], note: { title: string; body: string; url: string }, deps: PushDeps = realDeps()): Promise<number> {
   let accepted = 0;
-  for (let i = 0; i < tokens.length; i += CHUNK) {
-    const send = (tokensToSend: string[]) => post(deps, EXPO_SEND, tokensToSend.map((to) => ({
-      to, title: note.title, body: note.body, data: { url: note.url },
-      channelId: ADMIN_PUSH_CHANNEL, sound: 'default', priority: 'high',
-    })));
-    let part = tokens.slice(i, i + CHUNK);
-    let res = await send(part);
-    // Expo refuses a request mixing tokens of different projects (PUSH_TOO_MANY_EXPERIENCE_IDS): the odd ones go
-    // off and the rest are sent again, once. The biggest group is the admin app's.
-    if (res.status === 400) {
-      const odd = await oddTokens(await res.clone().json().catch(() => null));
-      if (odd.length > 0) {
-        for (const token of odd) await turnOff(token);
-        part = part.filter((token) => !odd.includes(token));
-        if (part.length === 0) continue;
-        res = await send(part);
-      }
-    }
+  const send = (tokensToSend: string[]) => post(deps, EXPO_SEND, tokensToSend.map((to) => ({
+    to, title: note.title, body: note.body, data: { url: note.url },
+    channelId: ADMIN_PUSH_CHANNEL, sound: 'default', priority: 'high',
+  })));
+  /** Reads Expo's tickets for one request's tokens. */
+  const settle = async (part: string[], res: Response): Promise<void> => {
     const payload = (await res.json().catch(() => null)) as { data?: Array<{ status?: string; id?: string; details?: { error?: string } }> } | null;
     if (!res.ok) throw new Error(`Expo push send failed with status ${res.status}`);
     const waiting = new Map<string, string>();
@@ -210,6 +195,29 @@ export async function sendToAdminTokens(tokens: string[], note: { title: string;
           if (receipts[id]?.status === 'error' && receipts[id]?.details?.error === 'DeviceNotRegistered') await turnOff(token);
         }
       }, RECEIPT_DELAY_MS);
+    }
+  };
+  for (let i = 0; i < tokens.length; i += CHUNK) {
+    const part = tokens.slice(i, i + CHUNK);
+    const res = await send(part);
+    // Expo refuses a request mixing tokens of different projects (PUSH_TOO_MANY_EXPERIENCE_IDS). With the admin app's
+    // project named (ADMIN_EXPO_EXPERIENCE_ID) the other projects' tokens go off and the rest are sent again, once.
+    // Without it nothing is turned off: each project's tokens are sent in a request of their own.
+    const groups = res.status === 400 ? experienceGroups(await res.clone().json().catch(() => null)) : null;
+    if (!groups) { await settle(part, res); continue; }
+    const odd = oddTokens(await res.clone().json().catch(() => null));
+    if (odd.length > 0) {
+      for (const token of odd) await turnOff(token);
+      const rest = part.filter((token) => !odd.includes(token));
+      if (rest.length > 0) await settle(rest, await send(rest));
+      continue;
+    }
+    const seen = new Set(groups.flatMap((g) => g.tokens));
+    const parts = [...groups.map((g) => g.tokens.filter((t) => part.includes(t))), part.filter((t) => !seen.has(t))].filter((g) => g.length > 0);
+    for (const group of parts) {
+      try { await settle(group, await send(group)); } catch (error) {
+        console.warn('[admin-push] one project\'s tokens not sent', { error: error instanceof Error ? error.message : String(error) });
+      }
     }
   }
   return accepted;

@@ -351,10 +351,10 @@ test('mismatch grows with the point\'s age: 300 m + 25 m/s of its age', async ()
 
 test('arrived and start on a cancelled or completed ride are refused, nothing published, nothing recorded; a live ride goes on as before', async () => {
   const d = await driver();
-  for (const status of ['CANCELLED', 'COMPLETED']) {
+  for (const status of ['CANCELLED', 'COMPLETED', 'DISPUTED']) {
     const r = await booked(d, { status });
     const pub = publisher();
-    await assert.rejects(handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, pub, {}, redis), /already ended/);
+    await assert.rejects(handleRideMessage('ride:arrived', { rideId: r.id, ...fix(north(10)) }, d.auth, pub, {}, redis), (e) => /already ended/.test(e.message) && e.code === 'RIDE_ENDED' && e.details.rideId === r.id);
     await assert.rejects(handleRideMessage('ride:start', { rideId: r.id, riderId: r.riderId, lockedFareNgn: 5000, ...fix(north(10)) }, d.auth, pub, {}, redis), /already ended/);
     await geoChecksIdle();
     assert.equal(pub.events.length, 0, `${status}: the rider is not told`);
@@ -379,4 +379,18 @@ test('Redis that never answers: the tap returns at once and the row still lands 
   const waited = Date.now() - started;
   assert.ok(waited >= 450 && waited < 2_000, `waited ${waited}`);
   assert.equal((await rows(r)).length, 1);
+});
+
+test('fixAgeMs: fixAt is stored as now minus the age; the mismatch allowance follows the gap between the fix time and the point time', async () => {
+  const d = await driver({ ...north(1_000), at: new Date(Date.now() - 5_000) }); const r = await booked(d);
+  const before = Date.now();
+  await arrive(d, r, fix(north(5), { fixAt: new Date(Date.now() + 3_600_000).toISOString(), fixAgeMs: 40_000 }));
+  const [row] = await rows(r);
+  // Fix 40 s old, point 5 s old: 35 s apart, 300 + 25 x 35 = 1175 m allowed; 995 m apart is fine.
+  assert.equal(row.result, 'near');
+  assert.ok(Math.abs(row.fixAt.getTime() - (before - 40_000)) < 3_000, 'fixAt = now - fixAgeMs, not the phone\'s fixAt');
+  // The same gap with a fix taken right now is only 5 s from the point: 425 m allowed, so a 995 m gap is a mismatch.
+  const d2 = await driver({ ...north(1_000), at: new Date(Date.now() - 5_000) }); const r2 = await booked(d2);
+  await arrive(d2, r2, fix(north(5), { fixAgeMs: 0 }));
+  assert.equal((await rows(r2))[0].result, 'mismatch');
 });

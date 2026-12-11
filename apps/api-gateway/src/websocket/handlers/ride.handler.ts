@@ -89,19 +89,20 @@ async function assertDriverOwnsRide(rideId: string, auth: { driverId?: string | 
 }
 
 /**
+ * Arrived and Start on a ride that is already over (cancelled, completed or disputed): refused with an `error` the
+ * app shows as an alert, and nothing is published, so the rider is never told "your driver is outside" after a cancel.
+ * The code RIDE_ENDED and the rideId (in `details`, which the app ignores) say which. Every live state goes on as before.
+ */
+const ENDED_RIDE_STATUSES: readonly string[] = ['CANCELLED', 'COMPLETED', 'DISPUTED'];
+function refuseEndedRide(ride: { id: string; status?: string | null }): void {
+  if (!ride.status || !ENDED_RIDE_STATUSES.includes(ride.status)) return;
+  throw Object.assign(new Error('This ride has already ended.'), { code: 'RIDE_ENDED', details: { rideId: ride.id } });
+}
+
+/**
  * A group trip moves seat by seat (each rider's own Arrived, code and drop-off; rides/group-trip.ts): never the TRIP
  * itself. An app older than group rides would otherwise start it with no code and end it as one ride.
  */
-/**
- * Arrived and Start on a ride that is already over (cancelled or completed): refused in the words the app already
- * shows for an `error` message, and nothing is published, so the rider is never told "your driver is outside" after a
- * cancel. Only these two states; every live state goes on as before.
- */
-const ENDED_RIDE_STATUSES: readonly string[] = ['CANCELLED', 'COMPLETED'];
-function refuseEndedRide(ride: { status?: string | null }): void {
-  if (ride.status && ENDED_RIDE_STATUSES.includes(ride.status)) throw new Error('This ride has already ended.');
-}
-
 function refuseGroupTrip(ride: { groupRole?: string | null }): void {
   if (ride.groupRole === 'TRIP') throw new Error('This is a group ride. Update the app to drive it.');
 }

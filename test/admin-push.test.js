@@ -543,14 +543,16 @@ test('cooldown: face-flag goes out once a minute; other kinds are not held; Redi
   try { assert.equal(await n(), 1, 'Redis down: sent anyway'); } finally { push.useAdminPushRedis((...a) => redis.send(...a)); }
 });
 
-test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: the admin app\'s group is kept (by experience id, else the newest-seen device); never by order', async () => {
-  const run = async (keepFirst) => {
+test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: no experience id set, nothing is turned off and each project is sent on its own; with it set, only the others go off', async () => {
+  const run = async ({ envId, newestInSmaller }) => {
     const o = await admin('OWNER');
-    const good = await setup(o, ['sos']);
-    const odd = tok();
-    await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: odd, platform: 'android', enabled: true } });
-    await prisma.adminPushDevice.update({ where: { expoPushToken: odd }, data: { lastSeenAt: new Date(Date.now() - 5 * 86_400_000) } });
-    const details = keepFirst ? { '@a/admin': [good, tok()], '@b/other': [odd] } : { '@b/other': [odd], '@a/admin': [good, tok()] };
+    const big = [await setup(o, ['sos']), tok()];
+    const small = tok();
+    await prisma.adminPushDevice.create({ data: { adminId: o.id, expoPushToken: small, platform: 'android', enabled: true } });
+    // The newest-seen device is in the smaller group (or in the bigger one).
+    const old = new Date(Date.now() - 5 * 86_400_000);
+    await prisma.adminPushDevice.update({ where: { expoPushToken: newestInSmaller ? big[0] : small }, data: { lastSeenAt: old } });
+    const details = { '@b/other': [small], '@a/admin': big };
     const before = globalThis.fetch;
     let first = true;
     globalThis.fetch = async (input, init) => {
@@ -563,22 +565,32 @@ test('Expo PUSH_TOO_MANY_EXPERIENCE_IDS: the admin app\'s group is kept (by expe
       }
       return before(input, init);
     };
+    if (envId) process.env.ADMIN_EXPO_EXPERIENCE_ID = envId;
     try {
-      assert.equal(await push.sendToAdminTokens([good, odd], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater), 1);
-      assert.equal(expoRequests().length, 2);
-      assert.deepEqual(expoRequests()[1].body.map((m) => m.to), [good], 'sent again without the odd one');
-      assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: odd } })).enabled, false, 'the odd one is off');
-      assert.equal((await prisma.adminPushDevice.findUnique({ where: { expoPushToken: good } })).enabled, true);
-    } finally { globalThis.fetch = before; requests = []; }
+      const n = await push.sendToAdminTokens([...big, small], { title: 't', body: 'b', url: '/admin/dashboard' }, noLater);
+      const enabled = async (t) => (await prisma.adminPushDevice.findUnique({ where: { expoPushToken: t } }))?.enabled;
+      return { n, sends: expoRequests().slice(1).map((r) => r.body.map((m) => m.to)), smallOn: await enabled(small), big0On: await enabled(big[0]), big };
+    } finally { globalThis.fetch = before; requests = []; delete process.env.ADMIN_EXPO_EXPERIENCE_ID; }
   };
-  await run(true);
-  await run(false);
-  process.env.ADMIN_EXPO_EXPERIENCE_ID = '@b/other';
-  try {
-    const out = await push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { '@a/admin': ['ExponentPushToken[aaaaaaaa]'], '@b/other': ['ExponentPushToken[bbbbbbbb]'] } }] });
-    assert.deepEqual(out, ['ExponentPushToken[aaaaaaaa]']);
-  } finally { delete process.env.ADMIN_EXPO_EXPERIENCE_ID; }
-  assert.deepEqual(await push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { x: ['ExponentPushToken[cccccccc]'], y: ['ExponentPushToken[dddddddd]'] } }] }), [], 'a tie turns nothing off');
+  // Env unset, the newest device in the smaller foreign group: nothing off, both groups sent.
+  const unset = await run({ envId: null, newestInSmaller: true });
+  assert.equal(unset.smallOn, true); assert.equal(unset.big0On, true);
+  assert.equal(unset.n, 3);
+  assert.deepEqual(unset.sends.map((x) => x.length).sort(), [1, 2], 'one request per project');
+  assert.ok(unset.sends.every((g) => g.every((t) => unset.big.includes(t)) || (g.length === 1 && !unset.big.includes(g[0]))), 'projects are never mixed');
+  // Env set to the big group, the newest device in the smaller (foreign) one: the foreign one goes off, the rest sent once.
+  const named = await run({ envId: '@a/admin', newestInSmaller: true });
+  assert.equal(named.smallOn, false); assert.equal(named.big0On, true);
+  assert.deepEqual(named.sends.map((x) => x.length), [2]);
+  assert.equal(named.n, 2);
+  // Env set to the smaller group (the admin app), the newest device in the bigger foreign one: the big one goes off.
+  const smallIsAdmin = await run({ envId: '@b/other', newestInSmaller: false });
+  assert.equal(smallIsAdmin.smallOn, true); assert.equal(smallIsAdmin.big0On, false);
+  assert.deepEqual(smallIsAdmin.sends.map((x) => x.length), [1]);
+  // Env set but matching no group: nothing off.
+  const nomatch = await run({ envId: '@c/none', newestInSmaller: true });
+  assert.equal(nomatch.smallOn, true); assert.equal(nomatch.big0On, true);
+  assert.deepEqual(push.oddTokens({ errors: [{ code: 'PUSH_TOO_MANY_EXPERIENCE_IDS', details: { x: ['ExponentPushToken[cccccccc]'], y: ['ExponentPushToken[dddddddd]'] } }] }), []);
 });
 
 test('a deactivated admin\'s phones are turned off', async () => {

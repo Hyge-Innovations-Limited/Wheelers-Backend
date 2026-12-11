@@ -20,11 +20,10 @@ export const GEO_RADIUS_M = 100;
 export const GEO_ACCURACY_CAP_M = 30;
 /** A fix this far from the driver's newest location point (the stream) does not add up. */
 export const GEO_MISMATCH_M = 300;
-/** ...plus how far a car goes while the point ages (25 m/s, about 90 km/h): the allowed gap is 300 m + 25 m/s x its age. */
+/** ...plus how far a car goes between the point's time and the fix's time (25 m/s, about 90 km/h): 300 m + 25 m/s x that gap. */
 export const GEO_MISMATCH_MPS = 25;
 /** The stream's point counts only while this fresh (its own recordedAt, not the driver's lastSeenAt: pongs refresh that). */
 export const GEO_STREAM_FRESH_MS = 60_000;
-/** A fix whose coordinates equal the pickup pin's exactly is a copied pin, not a GPS reading: recorded fake. */
 /** A fix's own time must be no more than this ahead of now, nor older than the second. */
 export const GEO_FIX_FUTURE_MS = 30_000;
 export const GEO_FIX_OLD_MS = 10 * 60_000;
@@ -78,9 +77,8 @@ export function judgeTap(
   const mocked = payload.mocked === true;
   const appFar = typeof payload.far === 'boolean' ? payload.far : null;
   const fixTime = typeof payload.fixAt === 'string' ? new Date(payload.fixAt) : null;
-  const fixAt = fixTime && Number.isFinite(fixTime.getTime()) ? fixTime : null;
+  const sentFixAt = fixTime && Number.isFinite(fixTime.getTime()) ? fixTime : null;
   const radiusM = geoRadiusM(accuracyM);
-  const base = { accuracyM, mocked, appFar, lat, lng, fixAt, radiusM };
 
   // A fix time given but not believable (ahead of now, or old) makes the fix unusable. No time given is allowed.
   // The phone's own word for the fix's age (fixAgeMs, on its own clock) beats fixAt, which is only right when the two
@@ -88,7 +86,10 @@ export function judgeTap(
   const ageMs = finite(payload.fixAgeMs) && payload.fixAgeMs >= 0 ? payload.fixAgeMs : null;
   const timeSane = ageMs !== null
     ? ageMs <= GEO_FIX_OLD_MS
-    : fixTime === null || (fixAt !== null && fixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - fixAt.getTime() <= GEO_FIX_OLD_MS);
+    : fixTime === null || (sentFixAt !== null && sentFixAt.getTime() - now <= GEO_FIX_FUTURE_MS && now - sentFixAt.getTime() <= GEO_FIX_OLD_MS);
+  // When the fix's age is known, its time is server now minus that age (the phone's clock is not trusted for the time).
+  const fixAt = ageMs !== null ? new Date(now - ageMs) : sentFixAt;
+  const base = { accuracyM, mocked, appFar, lat, lng, fixAt, radiusM };
   const usable = lat !== null && lng !== null && timeSane;
   const distanceM = usable ? metres(lat, lng, pickup.lat, pickup.lng) : null;
   const streamFresh = last?.at && now - last.at.getTime() <= GEO_STREAM_FRESH_MS ? last : null;
@@ -97,8 +98,9 @@ export function judgeTap(
   if (!sent) return { ...base, result: 'oldapp', distanceM: null, streamDistanceM: null };
   if (mocked) return { ...base, result: 'fake', distanceM, streamDistanceM };
   if (distanceM === null) return { ...base, result: 'nofix', distanceM, streamDistanceM };
-  const pointAgeS = streamFresh?.at ? Math.max(0, (now - streamFresh.at.getTime()) / 1000) : 0;
-  if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M + GEO_MISMATCH_MPS * pointAgeS) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
+  // The car can go 25 m/s between the point and the fix: the allowance grows with the gap between their two times.
+  const gapS = streamFresh?.at ? Math.abs((fixAt ? fixAt.getTime() : now) - streamFresh.at.getTime()) / 1000 : 0;
+  if (streamDistanceM !== null && streamDistanceM > GEO_MISMATCH_M + GEO_MISMATCH_MPS * gapS) return { ...base, result: 'mismatch', distanceM, streamDistanceM };
   if (lat === pickup.lat && lng === pickup.lng) return { ...base, result: 'fake', distanceM, streamDistanceM };
   return { ...base, result: distanceM > radiusM ? 'far' : 'near', distanceM, streamDistanceM };
 }
