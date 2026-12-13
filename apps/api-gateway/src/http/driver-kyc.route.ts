@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { driverClient, driverPaperClient, userClient } from '@wheleers/db';
 import { verifyLocalAccessToken } from '../auth/local';
 import { isRecord, getString } from '../utils/object';
@@ -26,43 +27,109 @@ function extractUserId(req: IncomingMessage, jwtSecret: string): string | null {
   }
 }
 
-/** One document to storage, named and typed by what its bytes are (a licence can be a PDF). */
-function uploadKycFile(deps: DriverKycDeps, driverId: string, type: string, base64: string): Promise<string> {
-  const bytes = Buffer.from(base64, 'base64');
+/**
+ * A photo in an application: its bytes as base64 (older apps send everything
+ * in one request), or a photo already stored through POST /drivers/kyc/photo
+ * (newer apps send one photo per request, so a phone with little memory never
+ * builds a 30 MB request).
+ */
+type KycPhoto = string | { key: string };
+
+/** One document to storage, named and typed by what its bytes are (a licence can be a PDF). One sent before is not stored again. */
+function uploadKycFile(deps: DriverKycDeps, driverId: string, type: string, photo: KycPhoto): Promise<string> {
+  if (typeof photo !== 'string') return Promise.resolve(photo.key);
+  const bytes = Buffer.from(photo, 'base64');
   return deps.kycStorage.upload({ driverId, type, imageBuffer: bytes, mimeType: sniffKycFileType(bytes) });
+}
+
+/** The parts of an application the app can send one photo at a time. */
+const PHOTO_PARTS = ['licence', 'selfie', 'vehicle'] as const;
+type PhotoPart = (typeof PHOTO_PARTS)[number];
+/**
+ * One photo or PDF as base64 (4/3 of the file) and the few fields around it: room for a 22 MB file, so a big
+ * licence PDF that the one-request Submit took (50 MB for everything) is not refused when sent on its own.
+ */
+export const KYC_PHOTO_BODY_MAX_BYTES = 30_000_000;
+/** A stored photo's id is its key and a signature: far under this; anything longer is refused unread. */
+const PHOTO_ID_MAX = 600;
+const MAX_VEHICLE_PHOTOS = 10;
+
+function photoSignature(secret: string, driverId: string, part: PhotoPart, key: string): string {
+  return createHmac('sha256', secret).update(`kyc-photo:${driverId}:${part}:${key}`).digest('base64url');
+}
+
+/** What the app keeps for a photo it sent: only this driver can use it, and only as this part. */
+export function photoIdFor(secret: string, driverId: string, part: PhotoPart, key: string): string {
+  return `${Buffer.from(key, 'utf8').toString('base64url')}.${photoSignature(secret, driverId, part, key)}`;
+}
+
+/** The stored key behind a photo id, when this server gave it to this driver for this part; else null. */
+export function keyOfPhotoId(secret: string, driverId: string, part: PhotoPart, id: unknown): string | null {
+  if (typeof id !== 'string' || id.length === 0 || id.length > PHOTO_ID_MAX) return null;
+  const dot = id.indexOf('.');
+  if (dot <= 0 || dot !== id.lastIndexOf('.')) return null;
+  const key = Buffer.from(id.slice(0, dot), 'base64url').toString('utf8');
+  if (!key.includes(`/${driverId}/`)) return null;
+  const given = Buffer.from(id.slice(dot + 1));
+  const wanted = Buffer.from(photoSignature(secret, driverId, part, key));
+  return given.length === wanted.length && timingSafeEqual(given, wanted) ? key : null;
 }
 
 type KycInput = {
   ninImage?: string;
-  licenceImage?: string;
-  selfieImage?: string;
+  licenceImage?: KycPhoto;
+  selfieImage?: KycPhoto;
   /** How the app took the selfie; anything else is not recorded. */
   selfieCheck?: 'passed' | 'skipped' | 'unavailable';
-  vehicleImages: string[];
+  vehicleImages: KycPhoto[];
   vehicle?: { vehicleMake: string; vehicleModel: string; vehiclePlate: string; vehicleYear: number };
   phone?: string;
+  /** A photo id was sent that this server did not give this driver (or it was cut): nothing is stored. */
+  badPhoto: boolean;
 };
 
-function readKycInput(body: Record<string, unknown>): KycInput {
+/** `photos`: how to read the ids of photos sent before (this driver's, signed by this server). */
+function readKycInput(body: Record<string, unknown>, photos: { secret: string; driverId: string }): KycInput {
   const vehicleMake = getString(body, 'vehicleMake');
   const vehicleModel = getString(body, 'vehicleModel');
   const vehiclePlate = getString(body, 'vehiclePlate');
   const vehicleYear = typeof body.vehicleYear === 'number' ? body.vehicleYear : undefined;
-  const vehicleImages = Array.isArray(body.vehicleImages)
-    ? body.vehicleImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
-    : [];
+  let badPhoto = false;
+  const sent = (part: PhotoPart, id: unknown): KycPhoto | undefined => {
+    if (id === undefined || id === null) return undefined;
+    const key = keyOfPhotoId(photos.secret, photos.driverId, part, id);
+    if (!key) {
+      badPhoto = true;
+      return undefined;
+    }
+    return { key };
+  };
+  // Ids from a newer app; base64 from an older one. Ten photos at most, cut before any is read.
+  const vehicleImages: KycPhoto[] = Array.isArray(body.vehiclePhotos)
+    ? body.vehiclePhotos.slice(0, MAX_VEHICLE_PHOTOS).map((id) => sent('vehicle', id)).filter((p): p is KycPhoto => p !== undefined)
+    : Array.isArray(body.vehicleImages)
+      ? body.vehicleImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
+      : [];
+  const licenceImage = getString(body, 'licenceImage') ?? sent('licence', body.licencePhoto);
+  const selfieImage = getString(body, 'selfieImage') ?? sent('selfie', body.selfiePhoto);
   return {
     ninImage: getString(body, 'ninImage') ?? undefined,
-    licenceImage: getString(body, 'licenceImage') ?? undefined,
-    selfieImage: getString(body, 'selfieImage') ?? undefined,
+    licenceImage,
+    selfieImage,
     selfieCheck: (['passed', 'skipped', 'unavailable'] as const).find((value) => value === body.selfieCheck),
     vehicleImages,
     vehicle: vehicleMake && vehicleModel && vehiclePlate && vehicleYear
       ? { vehicleMake, vehicleModel, vehiclePlate, vehicleYear }
       : undefined,
     phone: getString(body, 'phone') ?? undefined,
+    badPhoto,
   };
 }
+
+const BAD_PHOTO = {
+  error: 'A photo did not arrive. Send it again.',
+  code: 'BAD_PHOTO',
+} as const;
 
 /** Which of these items the request is missing. */
 function missingFields(input: KycInput, fields: readonly KycField[]): KycField[] {
@@ -85,7 +152,7 @@ async function uploadKycFields(deps: DriverKycDeps, driverId: string, input: Kyc
     has('licence') ? uploadKycFile(deps, driverId, 'licence', input.licenceImage!) : undefined,
     has('selfie') ? uploadKycFile(deps, driverId, 'selfie', input.selfieImage!) : undefined,
     has('vehiclePhotos')
-      ? Promise.all(input.vehicleImages.slice(0, 10).map((img, i) => uploadKycFile(deps, driverId, `vehicle-${i}`, img)))
+      ? Promise.all(input.vehicleImages.slice(0, MAX_VEHICLE_PHOTOS).map((img, i) => uploadKycFile(deps, driverId, `vehicle-${i}`, img)))
       : undefined,
   ]);
   return {
@@ -102,6 +169,63 @@ const ALREADY_APPROVED = {
   error: 'You are already verified. Nothing to send.',
   code: 'ALREADY_APPROVED',
 } as const;
+
+/**
+ * POST /drivers/kyc/photo
+ * One photo of the application, stored at once: { part: 'licence' | 'selfie' | 'vehicle', image: base64 }
+ * (a licence may be a PDF). Answers { photo }, an id the app sends with Submit or Send for review in
+ * place of the photo, so no request carries more than one photo. Refused for an approved driver.
+ */
+export async function handleDriverKycPhotoRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverKycDeps,
+): Promise<void> {
+  const userId = extractUserId(req, deps.jwtSecret);
+  if (!userId) {
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return;
+  }
+
+  const driver = await driverClient.findByUserId(userId);
+  if (!driver) {
+    sendJson(res, 404, { error: 'Driver record not found' });
+    return;
+  }
+  if (driver.kycStatus === 'APPROVED') {
+    sendJson(res, 409, ALREADY_APPROVED);
+    return;
+  }
+
+  let body: unknown;
+  try {
+    body = await readJsonBody(req, KYC_PHOTO_BODY_MAX_BYTES);
+  } catch (error) {
+    const tooBig = error instanceof Error && /too large/i.test(error.message);
+    sendJson(res, tooBig ? 413 : 400, tooBig
+      ? { error: 'That photo is too big. Take it again.', code: 'FILE_TOO_BIG' }
+      : { error: 'That photo did not arrive in one piece. Check your connection and send it again.', code: 'BAD_UPLOAD' });
+    return;
+  }
+  const part = isRecord(body) ? PHOTO_PARTS.find((p) => p === body.part) : undefined;
+  const image = isRecord(body) ? getString(body, 'image') : undefined;
+  if (!part || !image) {
+    sendJson(res, 400, { error: 'That photo did not arrive in one piece. Check your connection and send it again.', code: 'BAD_UPLOAD' });
+    return;
+  }
+
+  try {
+    const key = await uploadKycFile(deps, driver.id, part, image);
+    sendJson(res, 200, { photo: photoIdFor(deps.jwtSecret, driver.id, part, key) });
+  } catch (error) {
+    console.error('[driver-kyc] photo upload failed', {
+      driverId: driver.id,
+      part,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    sendJson(res, 500, { error: 'That photo was not saved. Please try again.' });
+  }
+}
 
 /**
  * POST /drivers/kyc/submit
@@ -138,7 +262,11 @@ export async function handleDriverKycSubmitRoute(
       return;
     }
 
-    const input = readKycInput(rawBody);
+    const input = readKycInput(rawBody, { secret: deps.jwtSecret, driverId: driver.id });
+    if (input.badPhoto) {
+      sendJson(res, 400, BAD_PHOTO);
+      return;
+    }
 
     // NIN: no longer asked for; older apps still send it, and it is kept.
     if (!input.licenceImage || !input.selfieImage) {
@@ -247,7 +375,11 @@ export async function handleDriverKycResubmitRoute(
       return;
     }
 
-    const input = readKycInput(rawBody);
+    const input = readKycInput(rawBody, { secret: deps.jwtSecret, driverId: driver.id });
+    if (input.badPhoto) {
+      sendJson(res, 400, BAD_PHOTO);
+      return;
+    }
     // The NIN is no longer asked for: an app that sends none is not held to it.
     // Sent back for the NIN alone, that app walks every other step and sends those.
     if (!input.ninImage && fields.includes('nin')) {

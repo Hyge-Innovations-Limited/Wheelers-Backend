@@ -40,6 +40,7 @@ const ACTIONS: [Method, RegExp, string][] = [
   ['POST', /^\/auth\/delete-account$/, 'Deleted their account'],
   ['*', /^\/auth\/(me|refresh|logout)$/, 'Opened the app'],
   ['POST', /^\/drivers\/kyc\/(submit|resubmit)$/, 'Sent their driver application'],
+  ['POST', /^\/drivers\/kyc\/photo$/, 'Sent a photo for their driver application'],
   ['*', /^\/drivers\/kyc\//, 'Checked their driver application'],
   ['*', /^\/kyc\//, 'Verified their identity'],
   ['*', /^\/group-rides\/face-check$/, 'Did the face check'],

@@ -77,6 +77,7 @@ import {
   handleGetDriverBidsRoute,
 } from "./http/driver.route";
 import {
+  handleDriverKycPhotoRoute,
   handleDriverKycSubmitRoute,
   handleDriverKycResubmitRoute,
   handleDriverKycStatusRoute,
@@ -1641,6 +1642,25 @@ async function bootstrap(): Promise<void> {
     }
 
     // ── Driver KYC routes ──────────────────────────────────────────────────
+
+    // One photo of the application at a time (Submit then sends only the ids).
+    if (url.pathname === "/drivers/kyc/photo") {
+      if (req.method !== "POST") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+
+      if (!driverKycStorage) {
+        sendJson(res, 503, { error: 'KYC storage not configured' });
+        return;
+      }
+
+      await handleDriverKycPhotoRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+        kycStorage: driverKycStorage,
+      });
+      return;
+    }
 
     if (url.pathname === "/drivers/kyc/submit") {
       if (req.method !== "POST") {
