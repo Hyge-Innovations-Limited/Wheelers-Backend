@@ -13,7 +13,7 @@ import {
   depositNeededFor,
   tripDetailsFromRequest,
 } from '@wheleers/config';
-import { PRICE_CHANGEABLE_STATUSES, cleanFreeText, driverClient, groupRideClient, prisma, referralClient, rideClient, driverBidClient, studioCaptureClient } from '@wheleers/db';
+import { PRICE_CHANGEABLE_STATUSES, cleanFreeText, driverClient, groupRideClient, prisma, rideClient, driverBidClient, studioCaptureClient } from '@wheleers/db';
 import {
   DisputeOpenedEvent,
   FeedbackLoggedEvent,
@@ -453,28 +453,9 @@ export async function handleRideMessage(
       };
     }
 
-    const useReferralCashback =
-      getBoolean(payload, 'useReferralCashback') ?? false;
-    const requestedReferralCashbackNgn = getNumber(
-      payload,
-      'requestedReferralCashbackNgn',
-    );
-    let referralCashbackAppliedNgn = 0;
-    let fareEstimateNgn = suggestedFareNgn;
-
-    if (useReferralCashback) {
-      const reservation = await referralClient.reserveRideCashback({
-        userId: auth.userId,
-        rideId,
-        fareNgn: suggestedFareNgn,
-        requestedAmountNgn: requestedReferralCashbackNgn,
-      });
-      referralCashbackAppliedNgn = reservation.reservedCashbackNgn;
-      fareEstimateNgn = Math.max(
-        0,
-        suggestedFareNgn - referralCashbackAppliedNgn,
-      );
-    }
+    // Referral credit is no longer taken when a ride is requested (Timi, 14 Dec 2026): ride credit pays part of a
+    // wallet ride when it is paid. useReferralCashback from an old app is read and ignored.
+    const fareEstimateNgn = suggestedFareNgn;
 
     const event = RideRequestedEvent.parse({
       eventType: 'RIDE_REQUESTED',
@@ -491,34 +472,13 @@ export async function handleRideMessage(
       suggestedFareNgn,
       minOfferNgn,
       ratePerKmNgn,
-      fareBeforeCashbackNgn:
-        referralCashbackAppliedNgn > 0
-          ? suggestedFareNgn
-          : undefined,
-      referralCashbackAppliedNgn:
-        referralCashbackAppliedNgn > 0 ? referralCashbackAppliedNgn : undefined,
       route: plannedRoute.geometry,
       channel: auth.client === 'mcp' ? 'MCP' : 'APP',
       tripDetails: tripDetailsFromRequest(payload['tripDetails']),
       timestamp,
     });
 
-    try {
-      await publisher.publishRideEvent(event);
-    } catch (error) {
-      if (referralCashbackAppliedNgn > 0) {
-        await referralClient.releaseRideCashback(rideId).catch((releaseError) => {
-          console.warn('[referrals] cashback release after publish failure failed', {
-            rideId,
-            error:
-              releaseError instanceof Error
-                ? releaseError.message
-                : String(releaseError),
-          });
-        });
-      }
-      throw error;
-    }
+    await publisher.publishRideEvent(event);
 
     // Auto-accept only with the rider's yes (asked once, at Find): autoAccept: true. An app
     // that sends false, or nothing (an older app), never has a driver booked for it.
@@ -557,8 +517,7 @@ export async function handleRideMessage(
         // a client-side timer started at mount would quietly reset.
         bidsCloseAt: new Date(Date.now() + RIDE.BID_TIMEOUT_SECONDS * 1000).toISOString(),
         fareEstimateNgn: event.fareEstimateNgn,
-        fareBeforeCashbackNgn: event.fareBeforeCashbackNgn,
-        referralCashbackAppliedNgn,
+        referralCashbackAppliedNgn: 0,
         pricingCurrency: 'NGN',
         // Why the price is up, for the line under it (null: nothing notable).
         priceReason: plannedRoute.priceReason ?? null,

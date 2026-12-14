@@ -6,29 +6,60 @@ import {
   ReferralStatus,
 } from '@prisma/client';
 import { prisma } from '../prisma';
+import { ensurePlatformWalletId } from './platform-wallet';
 
-const RIDE_QUALIFIED_REWARD_NGN = new Prisma.Decimal(1000);
-const NO_RIDE_EXPIRED_REWARD_NGN = new Prisma.Decimal(500);
-const CASHBACK_FREEZE_DAYS = 30;
-const REFERRAL_REWARD_DAYS = 30;
-const REFERRAL_CLOSE_DAYS = 60;
+import { createHash } from 'node:crypto';
+import { bookReferralSpendIn, creditBalanceOf, FEE_CREDIT_ENDS_AT, payFeesWithFeeCreditIn, RIDE_CREDIT_DAYS } from './referral-credit';
 
 /**
- * Referrals are recorded and followed (who joined with whose code, whether
- * they rode), but nobody is paid for them: no cashback for a friend's ride or
- * for one who never rode, and a new friend no longer unfreezes cashback.
- * REFERRAL_REWARDS=on turns the rewards below back on. Cashback already given
- * stays the person's to spend, and still freezes as before.
+ * Referral rewards (Timi, 14 Dec 2026; the terms: "Wheelers Referral Programme: Terms and Conditions" v1.5).
+ * ₦500 once per invited person, after their first ride (an invited driver: first trip) has ended and been paid:
+ *  - a rider who invited a rider: ₦500 ride credit (wallet rides only, ends 40 days after it is added);
+ *  - a driver who invited a driver: ₦500 cash in the wallet (withdrawable);
+ *  - a driver who invited a rider: ₦500 fee credit (pays their Wheelers fees first, never ends);
+ *  - a rider who invited a driver: nothing.
+ * A driver is paid for at most 25 a Lagos calendar month, both kinds together; the rest are recorded, not paid.
+ * REFERRAL_REWARDS=on turns the paying on; off, a friend who rides is still marked as having ridden.
+ * The old scheme (₦1,000 / ₦500 cashback, freezing and unlocking) is gone.
  */
 const rewardsOn = () => process.env['REFERRAL_REWARDS'] === 'on';
 
-/** The rules above, as plain numbers, for the admin Referrals page. */
-export const REFERRAL_RULES = {
-  rideRewardNgn: RIDE_QUALIFIED_REWARD_NGN.toNumber(),
-  noRideRewardNgn: NO_RIDE_EXPIRED_REWARD_NGN.toNumber(),
-  rideWithinDays: REFERRAL_REWARD_DAYS,
-  cashbackUnusedDays: CASHBACK_FREEZE_DAYS,
+export const REFERRAL_REWARD_NGN = 500;
+export const DRIVER_MONTHLY_REFERRAL_LIMIT = 25;
+/** Ride credit: the rider is told this many days before it ends. */
+/** The two short referral terms pages on the website (riders, drivers). */
+export const REFERRAL_TERMS_URLS = {
+  riders: 'https://www.wheelersng.com/referrals/riders',
+  drivers: 'https://www.wheelersng.com/referrals/drivers',
 } as const;
+
+export const RIDE_CREDIT_REMIND_DAYS = 3;
+/** Kept on new referrals for the columns; nothing ends a referral any more (a friend may ride any time). */
+const REFERRAL_REWARD_DAYS = 30;
+const REFERRAL_CLOSE_DAYS = 60;
+
+/** The rules above, as plain numbers, for the admin Referrals page and the apps. */
+export const REFERRAL_RULES = {
+  rewardNgn: REFERRAL_REWARD_NGN,
+  rideCreditDays: RIDE_CREDIT_DAYS,
+  driverMonthlyLimit: DRIVER_MONTHLY_REFERRAL_LIMIT,
+} as const;
+
+export type ReferralRewardKindName = 'RIDE_CREDIT' | 'DRIVER_CASH' | 'FEE_CREDIT' | 'OVER_LIMIT' | 'NONE';
+
+/** A reward just given, for telling the person who invited. */
+export interface GrantedReferralReward {
+  referralId: string;
+  referrerId: string;
+  referredUserId: string;
+  /** The invited person's first name, or null. */
+  referredFirstName: string | null;
+  role: 'RIDER' | 'DRIVER';
+  kind: ReferralRewardKindName;
+  amountNgn: number;
+  /** Ride credit: when it ends. */
+  endsAt: Date | null;
+}
 
 function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * 24 * 60 * 60 * 1000);
@@ -39,6 +70,121 @@ function decimalToNumber(value: Prisma.Decimal | null | undefined): number {
   return Number(value.toString());
 }
 
+/** The Lagos calendar month a moment falls in, "2026-12" (Lagos is UTC+1 all year). */
+export function lagosMonthKey(at: Date): string {
+  const lagos = new Date(at.getTime() + 60 * 60 * 1000);
+  return `${lagos.getUTCFullYear()}-${String(lagos.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** A phone number as one form whatever way it was written (+234…, 234…, 0…), hashed: what RetiredPhone keeps. */
+export function phoneHashOf(phone: string | null | undefined): string | null {
+  let digits = String(phone ?? '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) digits = `234${digits.slice(1)}`;
+  if (digits.length < 8) return null;
+  return createHash('sha256').update(`wheelers-phone:${digits}`).digest('hex');
+}
+
+const firstNameOf = (name: string | null | undefined): string | null => name?.trim().split(/\s+/)[0] || null;
+
+/**
+ * One referral completes, inside its own transaction: marked as having ridden, and (rewards on) what it earned is
+ * recorded and given. Answers the reward, or null when it had completed already or nothing is given.
+ */
+async function completeReferralIn(
+  tx: Prisma.TransactionClient,
+  input: { referralId: string; rideId: string; role: 'RIDER' | 'DRIVER'; endedAt: Date; now: Date },
+): Promise<GrantedReferralReward | null> {
+  const { now } = input;
+  // The claim: only a PENDING referral moves on, once, however many events and sweeps race for it.
+  const claimed = await tx.referral.updateMany({
+    where: { id: input.referralId, status: ReferralStatus.PENDING },
+    data: { status: ReferralStatus.QUALIFIED_RIDE, firstRideId: input.rideId, qualifiedAt: now, settledAt: now },
+  });
+  if (claimed.count === 0 || !rewardsOn()) return null;
+
+  const referral = await tx.referral.findUniqueOrThrow({
+    where: { id: input.referralId },
+    select: { id: true, referrerId: true, referredUserId: true, referredUser: { select: { name: true } } },
+  });
+  // Someone who is both a rider and an approved driver is rewarded as a driver.
+  const referrerIsDriver = (await tx.driver.count({ where: { userId: referral.referrerId, kycStatus: 'APPROVED' } })) > 0;
+  let kind: ReferralRewardKindName = referrerIsDriver
+    ? (input.role === 'DRIVER' ? 'DRIVER_CASH' : 'FEE_CREDIT')
+    : (input.role === 'RIDER' ? 'RIDE_CREDIT' : 'NONE');
+  const monthKey = lagosMonthKey(input.endedAt);
+  if (kind === 'DRIVER_CASH' || kind === 'FEE_CREDIT') {
+    // One referrer at a time, so two first rides ending together can never both be the 25th.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`referral-limit:${referral.referrerId}`}))`;
+    const paidThisMonth = await tx.referralReward.count({
+      where: { referrerId: referral.referrerId, monthKey, status: 'PAID', kind: { in: ['DRIVER_CASH', 'FEE_CREDIT'] } },
+    });
+    if (paidThisMonth >= DRIVER_MONTHLY_REFERRAL_LIMIT) kind = 'OVER_LIMIT';
+  }
+  const amountNgn = kind === 'RIDE_CREDIT' || kind === 'DRIVER_CASH' || kind === 'FEE_CREDIT' ? REFERRAL_REWARD_NGN : 0;
+
+  await tx.referralReward.create({
+    data: {
+      referralId: referral.id,
+      referrerId: referral.referrerId,
+      referredUserId: referral.referredUserId,
+      kind,
+      amountNgn,
+      monthKey,
+      qualifyingRideId: input.rideId,
+      qualifyingRole: input.role,
+    },
+  });
+
+  let endsAt: Date | null = null;
+  if (kind === 'RIDE_CREDIT') {
+    endsAt = addDays(now, RIDE_CREDIT_DAYS);
+    await tx.referralCashback.create({
+      data: {
+        userId: referral.referrerId, sourceReferralId: referral.id, type: ReferralCashbackType.RIDE_CREDIT,
+        amountNgn, remainingAmountNgn: amountNgn, status: ReferralCashbackStatus.AVAILABLE, freezesAt: endsAt,
+      },
+    });
+  } else if (kind === 'FEE_CREDIT') {
+    await tx.referralCashback.create({
+      data: {
+        userId: referral.referrerId, sourceReferralId: referral.id, type: ReferralCashbackType.FEE_CREDIT,
+        amountNgn, remainingAmountNgn: amountNgn, status: ReferralCashbackStatus.AVAILABLE, freezesAt: FEE_CREDIT_ENDS_AT,
+      },
+    });
+    // Owing Wheelers from cash trips? The new fee credit pays that first.
+    const wallet = await tx.wallet.findUnique({ where: { userId: referral.referrerId }, select: { balanceNgn: true } });
+    const owedNgn = wallet ? -decimalToNumber(wallet.balanceNgn) : 0;
+    if (owedNgn > 0) {
+      await payFeesWithFeeCreditIn(tx, { driverUserId: referral.referrerId, feesNgn: owedNgn, referenceId: `referral:${referral.id}`, now, metadata: { clearedOwed: true } });
+    }
+  } else if (kind === 'DRIVER_CASH') {
+    const wallet = await tx.wallet.upsert({
+      where: { userId: referral.referrerId },
+      create: { userId: referral.referrerId, balanceNgn: amountNgn },
+      update: { balanceNgn: { increment: amountNgn } },
+    });
+    await tx.transaction.create({
+      data: {
+        walletId: wallet.id, type: 'REFERRAL_CASH', direction: 'CREDIT', amountNgn,
+        balanceAfterNgn: wallet.balanceNgn, referenceId: `referral:${referral.id}`,
+        metadata: { referredUserId: referral.referredUserId } as Prisma.InputJsonValue,
+      },
+    });
+    await bookReferralSpendIn(tx, { type: 'REFERRAL_CASH', amountNgn, referenceId: `referral:${referral.id}`, metadata: { driverUserId: referral.referrerId } });
+  }
+
+  return {
+    referralId: referral.id,
+    referrerId: referral.referrerId,
+    referredUserId: referral.referredUserId,
+    referredFirstName: firstNameOf(referral.referredUser.name),
+    role: input.role,
+    kind,
+    amountNgn,
+    endsAt,
+  };
+}
+
 function normalizeReferralCode(code: string): string {
   return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
@@ -46,115 +192,12 @@ function normalizeReferralCode(code: string): string {
 export const CUSTOM_CODE_MIN = 4;
 export const CUSTOM_CODE_MAX = 12;
 
-function toNgnDecimal(value: number): Prisma.Decimal {
-  if (!Number.isFinite(value) || value <= 0) {
-    return new Prisma.Decimal(0);
-  }
-
-  return new Prisma.Decimal(Math.round(value * 100)).div(100);
-}
-
-async function sumAvailableCashbackNgn(
-  tx: Pick<typeof prisma, 'referralCashback'>,
-  userId: string,
-  now: Date,
-): Promise<Prisma.Decimal> {
-  const result = await tx.referralCashback.aggregate({
-    where: {
-      userId,
-      status: ReferralCashbackStatus.AVAILABLE,
-      remainingAmountNgn: { gt: new Prisma.Decimal(0) },
-      freezesAt: { gt: now },
-    },
-    _sum: { remainingAmountNgn: true },
-  });
-
-  return result._sum.remainingAmountNgn ?? new Prisma.Decimal(0);
-}
-
-async function createCashback(
-  tx: Prisma.TransactionClient,
-  input: {
-    userId: string;
-    sourceReferralId: string;
-    type: ReferralCashbackType;
-    amountNgn: Prisma.Decimal;
-    now: Date;
-  },
-) {
-  return tx.referralCashback.create({
-    data: {
-      userId: input.userId,
-      sourceReferralId: input.sourceReferralId,
-      type: input.type,
-      amountNgn: input.amountNgn,
-      remainingAmountNgn: input.amountNgn,
-      status: ReferralCashbackStatus.AVAILABLE,
-      freezesAt: addDays(input.now, CASHBACK_FREEZE_DAYS),
-    },
-  });
-}
-
-/**
- * A pending referral moves on: the friend rode in time, or did not. With
- * rewards on, the person whose code it was is given the cashback, once.
- * Answers whether it moved on now (false when it had already).
- */
-async function settleReferralWithReward(
-  tx: Prisma.TransactionClient,
-  input: {
-    referralId: string;
-    status: 'QUALIFIED_RIDE' | 'EXPIRED_NO_RIDE';
-    firstRideId?: string;
-    amountNgn: Prisma.Decimal;
-    type: ReferralCashbackType;
-    now: Date;
-  },
-): Promise<boolean> {
-  const referral = await tx.referral.findUnique({
-    where: { id: input.referralId },
-  });
-
-  if (!referral || referral.status !== ReferralStatus.PENDING) {
-    return false;
-  }
-
-  const alreadyRewarded = await tx.referralCashback.findFirst({
-    where: { sourceReferralId: referral.id },
-    select: { id: true },
-  });
-
-  if (rewardsOn() && !alreadyRewarded) {
-    await createCashback(tx, {
-      userId: referral.referrerId,
-      sourceReferralId: referral.id,
-      type: input.type,
-      amountNgn: input.amountNgn,
-      now: input.now,
-    });
-  }
-
-  await tx.referral.update({
-    where: { id: referral.id },
-    data: {
-      status: input.status,
-      firstRideId: input.firstRideId ?? referral.firstRideId,
-      qualifiedAt:
-        input.status === ReferralStatus.QUALIFIED_RIDE
-          ? input.now
-          : referral.qualifiedAt,
-      settledAt: input.now,
-    },
-  });
-
-  return true;
-}
-
 export const referralClient = {
   normalizeCode: normalizeReferralCode,
 
-  async findSummary(userId: string) {
-    const [code, referrals, cashbackGroups, settledUsages, reservedUsages] =
+  async findSummary(userId: string, now = new Date()) {
+    const monthKey = lagosMonthKey(now);
+    const [code, referrals, oldCashback, settledUsages, rideCredit, feeCreditNgn, rewardGroups, monthPaid, approvedDriver] =
       await Promise.all([
         prisma.referralCode.findUnique({ where: { userId } }),
         prisma.referral.groupBy({
@@ -162,47 +205,62 @@ export const referralClient = {
           where: { referrerId: userId },
           _count: { _all: true },
         }),
+        // The old scheme's cashback (gone: closed at launch); old apps still read these two numbers.
         prisma.referralCashback.groupBy({
           by: ['status'],
-          where: { userId },
+          where: { userId, type: { in: [ReferralCashbackType.RIDE_QUALIFIED, ReferralCashbackType.NO_RIDE_EXPIRED] } },
           _sum: { remainingAmountNgn: true },
+        }),
+        prisma.referralCashbackUsage.aggregate({
+          where: { status: ReferralCashbackUsageStatus.SETTLED, cashback: { userId } },
+          _sum: { amountNgn: true },
+        }),
+        this.rideCreditsOf(userId, now),
+        creditBalanceOf(prisma, userId, 'FEE_CREDIT', now),
+        prisma.referralReward.groupBy({
+          by: ['kind'],
+          where: { referrerId: userId, status: 'PAID' },
+          _sum: { amountNgn: true },
           _count: { _all: true },
         }),
-        prisma.referralCashbackUsage.aggregate({
-          where: {
-            status: ReferralCashbackUsageStatus.SETTLED,
-            cashback: { userId },
-          },
-          _sum: { amountNgn: true },
+        prisma.referralReward.count({
+          where: { referrerId: userId, monthKey, status: 'PAID', kind: { in: ['DRIVER_CASH', 'FEE_CREDIT'] } },
         }),
-        prisma.referralCashbackUsage.aggregate({
-          where: {
-            status: ReferralCashbackUsageStatus.RESERVED,
-            cashback: { userId },
-          },
-          _sum: { amountNgn: true },
-        }),
+        prisma.driver.count({ where: { userId, kycStatus: 'APPROVED' } }),
       ]);
 
     const referralCount = (status: ReferralStatus) =>
       referrals.find((group) => group.status === status)?._count._all ?? 0;
-    const cashbackAmount = (status: ReferralCashbackStatus) =>
-      decimalToNumber(
-        cashbackGroups.find((group) => group.status === status)?._sum
-          .remainingAmountNgn,
-      );
+    const oldAmount = (status: ReferralCashbackStatus) =>
+      decimalToNumber(oldCashback.find((group) => group.status === status)?._sum.remainingAmountNgn);
+    const earned = (kind: ReferralRewardKindName) =>
+      decimalToNumber(rewardGroups.find((group) => group.kind === kind)?._sum.amountNgn);
 
     return {
       // Null until the person has created their code: nobody is handed one.
       code: code?.code ?? null,
-      availableCashbackNgn: cashbackAmount(ReferralCashbackStatus.AVAILABLE),
-      frozenCashbackNgn: cashbackAmount(ReferralCashbackStatus.FROZEN),
-      reservedCashbackNgn: decimalToNumber(reservedUsages._sum.amountNgn),
+      availableCashbackNgn: oldAmount(ReferralCashbackStatus.AVAILABLE),
+      frozenCashbackNgn: oldAmount(ReferralCashbackStatus.FROZEN),
+      reservedCashbackNgn: 0,
       usedCashbackNgn: decimalToNumber(settledUsages._sum.amountNgn),
       pendingReferrals: referralCount(ReferralStatus.PENDING),
       qualifiedReferrals: referralCount(ReferralStatus.QUALIFIED_RIDE),
       expiredNoRideReferrals: referralCount(ReferralStatus.EXPIRED_NO_RIDE),
       closedReferrals: referralCount(ReferralStatus.CLOSED),
+      // Referral rewards (14 Dec 2026).
+      rewardsOn: rewardsOn(),
+      rewardNgn: REFERRAL_REWARD_NGN,
+      /** An approved driver: rewarded as a driver (cash for drivers, fee credit for riders, 25 a month). */
+      asDriver: approvedDriver > 0,
+      rideCreditNgn: rideCredit.totalNgn,
+      /** Each ₦500 of ride credit left, soonest to end first. */
+      rideCredits: rideCredit.credits,
+      rideCreditEarnedNgn: earned('RIDE_CREDIT'),
+      feeCreditNgn,
+      feeCreditEarnedNgn: earned('FEE_CREDIT'),
+      cashEarnedNgn: earned('DRIVER_CASH'),
+      monthCount: monthPaid,
+      monthLimit: DRIVER_MONTHLY_REFERRAL_LIMIT,
     };
   },
 
@@ -275,14 +333,22 @@ export const referralClient = {
         throw new Error('A referral code has already been applied.');
       }
 
-      const frozenCashback = !rewardsOn() ? null : await tx.referralCashback.findFirst({
+      // A referral is for a person new to Wheelers (the terms): never after their first ride or trip, and never on a
+      // number whose account was deleted before.
+      const ridden = await tx.ride.count({
         where: {
-          userId: referralCode.userId,
-          status: ReferralCashbackStatus.FROZEN,
-          remainingAmountNgn: { gt: new Prisma.Decimal(0) },
+          status: 'COMPLETED',
+          OR: [{ riderId: input.referredUserId }, { driver: { userId: input.referredUserId } }],
         },
-        orderBy: [{ frozenAt: 'asc' }, { createdAt: 'asc' }],
       });
+      if (ridden > 0) {
+        throw new Error('A referral code can only be added before your first ride.');
+      }
+      const person = await tx.user.findUnique({ where: { id: input.referredUserId }, select: { phone: true } });
+      const phoneHash = phoneHashOf(person?.phone);
+      if (phoneHash && (await tx.retiredPhone.count({ where: { phoneHash } })) > 0) {
+        throw new Error('Referral codes are for numbers new to Wheelers.');
+      }
 
       const referral = await tx.referral.create({
         data: {
@@ -292,39 +358,11 @@ export const referralClient = {
           appliedAt: now,
           expiresAt: addDays(now, REFERRAL_REWARD_DAYS),
           closesAt: addDays(now, REFERRAL_CLOSE_DAYS),
-          usedToUnlockCashbackId: frozenCashback?.id,
-          unlockedAmountNgn: frozenCashback?.remainingAmountNgn,
         },
       });
 
-      if (frozenCashback) {
-        await tx.referralCashback.update({
-          where: { id: frozenCashback.id },
-          data: {
-            status: ReferralCashbackStatus.AVAILABLE,
-            frozenAt: null,
-            freezesAt: addDays(now, CASHBACK_FREEZE_DAYS),
-          },
-        });
-
-        await tx.referralCashbackUnlock.create({
-          data: {
-            referralId: referral.id,
-            cashbackId: frozenCashback.id,
-            amountNgn: frozenCashback.remainingAmountNgn,
-          },
-        });
-      }
-
-      return {
-        referral,
-        unlockedCashback: frozenCashback
-          ? {
-              id: frozenCashback.id,
-              amountNgn: decimalToNumber(frozenCashback.remainingAmountNgn),
-            }
-          : null,
-      };
+      // Old apps read unlockedCashback: nothing unlocks any more.
+      return { referral, unlockedCashback: null };
     });
   },
 
@@ -334,6 +372,7 @@ export const referralClient = {
       orderBy: { appliedAt: 'desc' },
       take: limit,
       include: {
+        reward: { select: { kind: true, amountNgn: true, status: true } },
         referredUser: {
           select: {
             id: true,
@@ -365,294 +404,252 @@ export const referralClient = {
     });
   },
 
-  async previewRideCashback(input: {
-    userId: string;
-    fareNgn: number;
-    requestedAmountNgn?: number;
-    now?: Date;
-  }) {
-    const now = input.now ?? new Date();
-    const fareNgn = toNgnDecimal(input.fareNgn);
-    const requestedAmountNgn =
-      input.requestedAmountNgn === undefined
-        ? fareNgn
-        : toNgnDecimal(input.requestedAmountNgn);
-    const available = await sumAvailableCashbackNgn(prisma, input.userId, now);
-    const discount = Prisma.Decimal.min(fareNgn, requestedAmountNgn, available);
-
-    return {
-      availableCashbackNgn: decimalToNumber(available),
-      discountNgn: decimalToNumber(discount),
-      payableNgn: decimalToNumber(Prisma.Decimal.max(fareNgn.minus(discount), 0)),
-    };
+  /** Ride credit this person has now, each ₦500 with what is left of it and when it ends (soonest first). */
+  async rideCreditsOf(userId: string, now = new Date()) {
+    const rows = await prisma.referralCashback.findMany({
+      where: { userId, type: ReferralCashbackType.RIDE_CREDIT, status: ReferralCashbackStatus.AVAILABLE, remainingAmountNgn: { gt: 0 }, freezesAt: { gt: now } },
+      orderBy: [{ freezesAt: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, amountNgn: true, remainingAmountNgn: true, freezesAt: true, createdAt: true },
+    });
+    const credits = rows.map((row) => ({
+      id: row.id,
+      amountNgn: decimalToNumber(row.amountNgn),
+      remainingNgn: decimalToNumber(row.remainingAmountNgn),
+      endsAt: row.freezesAt.toISOString(),
+      addedAt: row.createdAt.toISOString(),
+    }));
+    const totalNgn = Math.round(credits.reduce((sum, c) => sum + c.remainingNgn, 0) * 100) / 100;
+    return { totalNgn, credits };
   },
 
-  async reserveRideCashback(input: {
-    userId: string;
-    rideId: string;
-    fareNgn: number;
-    requestedAmountNgn?: number;
-    now?: Date;
-  }) {
-    const now = input.now ?? new Date();
-    const fareNgn = toNgnDecimal(input.fareNgn);
-    const requestedAmountNgn =
-      input.requestedAmountNgn === undefined
-        ? fareNgn
-        : toNgnDecimal(input.requestedAmountNgn);
+  /** A driver's fee credit now (it never ends). */
+  feeCreditOf(userId: string, now = new Date()): Promise<number> {
+    return creditBalanceOf(prisma, userId, 'FEE_CREDIT', now);
+  },
 
-    if (fareNgn.lte(0) || requestedAmountNgn.lte(0)) {
-      return {
-        reservedCashbackNgn: 0,
-        payableNgn: decimalToNumber(fareNgn),
-        alreadyReserved: false,
-      };
+  /**
+   * A ride has ended: the referral of its rider (first ride as a rider) and of its driver (first trip as a driver)
+   * complete, if they were waiting for one. A wallet ride counts once it is paid (its hold charged); a cash ride once
+   * it has ended. Group rides do not count (the next ride does). Safe to call any number of times for any ride.
+   */
+  async rewardForRide(rideId: string, now = new Date()): Promise<GrantedReferralReward[]> {
+    const ride = await prisma.ride.findUnique({
+      where: { id: rideId },
+      select: {
+        id: true, status: true, riderId: true, paymentMethod: true, groupRole: true, groupTripId: true, completedAt: true,
+        driver: { select: { userId: true } },
+      },
+    });
+    if (!ride || ride.status !== 'COMPLETED' || ride.groupRole != null || ride.groupTripId != null) return [];
+    if (ride.paymentMethod === 'WALLET') {
+      const hold = await prisma.rideHold.findUnique({ where: { rideId }, select: { status: true } });
+      if (hold?.status !== 'CHARGED') return [];
     }
+    const endedAt = ride.completedAt ?? now;
+    const people: Array<{ userId: string; role: 'RIDER' | 'DRIVER' }> = [{ userId: ride.riderId, role: 'RIDER' }];
+    if (ride.driver?.userId && ride.driver.userId !== ride.riderId) people.push({ userId: ride.driver.userId, role: 'DRIVER' });
 
-    return prisma.$transaction(async (tx) => {
-      const existingUsages = await tx.referralCashbackUsage.findMany({
-        where: {
-          rideId: input.rideId,
-          status: {
-            in: [
-              ReferralCashbackUsageStatus.RESERVED,
-              ReferralCashbackUsageStatus.SETTLED,
-            ],
-          },
-        },
-        select: { amountNgn: true },
+    const granted: GrantedReferralReward[] = [];
+    for (const person of people) {
+      const referral = await prisma.referral.findUnique({
+        where: { referredUserId: person.userId },
+        select: { id: true, status: true, appliedAt: true },
       });
-
-      if (existingUsages.length > 0) {
-        const existingAmount = existingUsages.reduce(
-          (total, usage) => total.plus(usage.amountNgn),
-          new Prisma.Decimal(0),
+      // Only a ride that ended after the code was added completes it.
+      if (!referral || referral.status !== ReferralStatus.PENDING || endedAt < referral.appliedAt) continue;
+      try {
+        const reward = await prisma.$transaction((tx) =>
+          completeReferralIn(tx, { referralId: referral.id, rideId: ride.id, role: person.role, endedAt, now }),
         );
-        return {
-          reservedCashbackNgn: decimalToNumber(existingAmount),
-          payableNgn: decimalToNumber(Prisma.Decimal.max(fareNgn.minus(existingAmount), 0)),
-          alreadyReserved: true,
-        };
+        if (reward) granted.push(reward);
+      } catch (error) {
+        // Paid already by a race we lost (the reward's referral is unique): nothing more to do.
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue;
+        throw error;
       }
-
-      const cashbacks = await tx.referralCashback.findMany({
-        where: {
-          userId: input.userId,
-          status: ReferralCashbackStatus.AVAILABLE,
-          remainingAmountNgn: { gt: new Prisma.Decimal(0) },
-          freezesAt: { gt: now },
-        },
-        orderBy: [{ freezesAt: 'asc' }, { createdAt: 'asc' }],
-      });
-
-      let remainingToReserve = Prisma.Decimal.min(fareNgn, requestedAmountNgn);
-      let reservedCashbackNgn = new Prisma.Decimal(0);
-
-      for (const cashback of cashbacks) {
-        if (remainingToReserve.lte(0)) break;
-
-        const amountToUse = Prisma.Decimal.min(
-          cashback.remainingAmountNgn,
-          remainingToReserve,
-        );
-        if (amountToUse.lte(0)) continue;
-
-        const nextRemaining = cashback.remainingAmountNgn.minus(amountToUse);
-
-        await tx.referralCashbackUsage.create({
-          data: {
-            cashbackId: cashback.id,
-            rideId: input.rideId,
-            amountNgn: amountToUse,
-            status: ReferralCashbackUsageStatus.RESERVED,
-          },
-        });
-
-        await tx.referralCashback.update({
-          where: { id: cashback.id },
-          data: {
-            remainingAmountNgn: { decrement: amountToUse },
-            status: nextRemaining.lte(0)
-              ? ReferralCashbackStatus.USED
-              : ReferralCashbackStatus.AVAILABLE,
-            usedAt: nextRemaining.lte(0) ? now : cashback.usedAt,
-          },
-        });
-
-        reservedCashbackNgn = reservedCashbackNgn.plus(amountToUse);
-        remainingToReserve = remainingToReserve.minus(amountToUse);
-      }
-
-      return {
-        reservedCashbackNgn: decimalToNumber(reservedCashbackNgn),
-        payableNgn: decimalToNumber(Prisma.Decimal.max(fareNgn.minus(reservedCashbackNgn), 0)),
-        alreadyReserved: false,
-      };
-    });
+    }
+    return granted;
   },
 
-  async releaseRideCashback(rideId: string, now = new Date()) {
-    return prisma.$transaction(async (tx) => {
-      const usages = await tx.referralCashbackUsage.findMany({
-        where: {
-          rideId,
-          status: ReferralCashbackUsageStatus.RESERVED,
-        },
-        include: { cashback: true },
-      });
-
-      let releasedCashbackNgn = new Prisma.Decimal(0);
-
-      for (const usage of usages) {
-        await tx.referralCashback.update({
-          where: { id: usage.cashbackId },
-          data: {
-            remainingAmountNgn: { increment: usage.amountNgn },
-            status: ReferralCashbackStatus.AVAILABLE,
-            usedAt: null,
-          },
-        });
-        await tx.referralCashbackUsage.update({
-          where: { id: usage.id },
-          data: {
-            status: ReferralCashbackUsageStatus.RELEASED,
-            releasedAt: now,
-          },
-        });
-        releasedCashbackNgn = releasedCashbackNgn.plus(usage.amountNgn);
-      }
-
-      return {
-        releasedCount: usages.length,
-        releasedCashbackNgn: decimalToNumber(releasedCashbackNgn),
-      };
-    });
-  },
-
-  async settleRideCashback(rideId: string, now = new Date()) {
-    const result = await prisma.referralCashbackUsage.updateMany({
-      where: {
-        rideId,
-        status: ReferralCashbackUsageStatus.RESERVED,
-      },
-      data: {
-        status: ReferralCashbackUsageStatus.SETTLED,
-        settledAt: now,
-      },
-    });
-
-    return result.count;
-  },
-
-  async freezeExpiredCashbacks(now = new Date()) {
-    const result = await prisma.referralCashback.updateMany({
-      where: {
-        status: ReferralCashbackStatus.AVAILABLE,
-        remainingAmountNgn: { gt: new Prisma.Decimal(0) },
-        freezesAt: { lte: now },
-      },
-      data: {
-        status: ReferralCashbackStatus.FROZEN,
-        frozenAt: now,
-      },
-    });
-
-    return result.count;
-  },
-
-  async settleQualifiedRideRewards(now = new Date(), limit = 100) {
-    // Only friends who have ridden in their window, oldest first: with the 100
-    // oldest pending read instead, more than 100 friends yet to ride hid
-    // every one who had, until those expired.
-    const referrals = await prisma.$queryRaw<Array<{ id: string; rideId: string }>>`
-      SELECT r.id, first_ride.id AS "rideId"
+  /**
+   * The safety net, every few minutes: waiting referrals whose person has a paid, ended ride since the code was added
+   * (as a rider, or as the driver), oldest first. Anything a missed or early event left is completed here.
+   */
+  async rewardWaitingReferrals(now = new Date(), limit = 100): Promise<GrantedReferralReward[]> {
+    const rows = await prisma.$queryRaw<Array<{ rideId: string }>>`
+      SELECT first_ride.id AS "rideId"
       FROM "Referral" r
       CROSS JOIN LATERAL (
         SELECT ride.id FROM "Ride" ride
-        WHERE ride."riderId" = r."referredUserId"
+        WHERE (ride."riderId" = r."referredUserId"
+               OR ride."driverId" = (SELECT d.id FROM "Driver" d WHERE d."userId" = r."referredUserId" LIMIT 1))
           AND ride.status = 'COMPLETED'
           AND ride."completedAt" >= r."appliedAt"
-          AND ride."completedAt" <= r."expiresAt"
+          AND ride."groupRole" IS NULL AND ride."groupTripId" IS NULL
+          AND (ride."paymentMethod" <> 'WALLET'
+               OR EXISTS (SELECT 1 FROM "RideHold" h WHERE h."rideId" = ride.id AND h.status = 'CHARGED'))
         ORDER BY ride."completedAt" ASC
         LIMIT 1
       ) first_ride
       WHERE r.status = 'PENDING' AND r."appliedAt" <= ${now}
       ORDER BY r."appliedAt" ASC
       LIMIT ${limit}`;
-
-    let settledCount = 0;
-    for (const referral of referrals) {
-      const settled = await prisma.$transaction((tx) =>
-        settleReferralWithReward(tx, {
-          referralId: referral.id,
-          status: ReferralStatus.QUALIFIED_RIDE,
-          firstRideId: referral.rideId,
-          amountNgn: RIDE_QUALIFIED_REWARD_NGN,
-          type: ReferralCashbackType.RIDE_QUALIFIED,
-          now,
-        }),
-      );
-
-      if (settled) settledCount += 1;
+    const granted: GrantedReferralReward[] = [];
+    for (const row of rows) {
+      granted.push(...(await this.rewardForRide(row.rideId, now)));
     }
-
-    return settledCount;
+    return granted;
   },
 
-  async settleExpiredNoRideRewards(now = new Date(), limit = 100) {
-    const referrals = await prisma.referral.findMany({
-      where: {
-        status: ReferralStatus.PENDING,
-        expiresAt: { lte: now },
-      },
-      orderBy: { expiresAt: 'asc' },
-      take: limit,
+  /**
+   * Ride credit past its 40 days ends: what is left is removed for good (Timi: no hold, no unlock). The row keeps
+   * what it had left (remainingAmountNgn) so history can say "Ride credit ended"; nothing spends an ended row.
+   */
+  async expireRideCredits(now = new Date()): Promise<number> {
+    const result = await prisma.referralCashback.updateMany({
+      where: { type: ReferralCashbackType.RIDE_CREDIT, status: ReferralCashbackStatus.AVAILABLE, freezesAt: { lte: now } },
+      data: { status: ReferralCashbackStatus.EXPIRED },
     });
-
-    let settledCount = 0;
-    for (const referral of referrals) {
-      const qualifyingRide = await prisma.ride.findFirst({
-        where: {
-          riderId: referral.referredUserId,
-          status: 'COMPLETED',
-          completedAt: {
-            gte: referral.appliedAt,
-            lte: referral.expiresAt,
-          },
-        },
-        select: { id: true },
-      });
-
-      if (qualifyingRide) continue;
-
-      const settled = await prisma.$transaction((tx) =>
-        settleReferralWithReward(tx, {
-          referralId: referral.id,
-          status: ReferralStatus.EXPIRED_NO_RIDE,
-          amountNgn: NO_RIDE_EXPIRED_REWARD_NGN,
-          type: ReferralCashbackType.NO_RIDE_EXPIRED,
-          now,
-        }),
-      );
-
-      if (settled) settledCount += 1;
-    }
-
-    return settledCount;
-  },
-
-  async closeStaleReferrals(now = new Date()) {
-    const result = await prisma.referral.updateMany({
-      where: {
-        status: ReferralStatus.PENDING,
-        closesAt: { lte: now },
-      },
-      data: {
-        status: ReferralStatus.CLOSED,
-        settledAt: now,
-      },
-    });
-
     return result.count;
+  },
+
+  /**
+   * Ride credit ending within 3 days that the rider has not been told about: each is marked told (once) and answered,
+   * for the notice "₦500 ride credit ends on 14 Jan".
+   */
+  async claimRideCreditReminders(now = new Date(), limit = 200) {
+    const due = await prisma.referralCashback.findMany({
+      where: {
+        type: ReferralCashbackType.RIDE_CREDIT, status: ReferralCashbackStatus.AVAILABLE, remainingAmountNgn: { gt: 0 },
+        remindedAt: null, freezesAt: { gt: now, lte: addDays(now, RIDE_CREDIT_REMIND_DAYS) },
+      },
+      orderBy: { freezesAt: 'asc' },
+      take: limit,
+      select: { id: true, userId: true, remainingAmountNgn: true, freezesAt: true },
+    });
+    const claimed: Array<{ userId: string; remainingNgn: number; endsAt: Date }> = [];
+    for (const row of due) {
+      const mine = await prisma.referralCashback.updateMany({ where: { id: row.id, remindedAt: null }, data: { remindedAt: now } });
+      if (mine.count === 1) claimed.push({ userId: row.userId, remainingNgn: decimalToNumber(row.remainingAmountNgn), endsAt: row.freezesAt });
+    }
+    return claimed;
+  },
+
+  /**
+   * Ride credit and fee credit as history lines, newest first: added (with the friend's first name), used (on which
+   * ride, or what it cleared), ended (ride credit past its 40 days, or taken back). Never wallet transactions: credit
+   * sits beside the wallet, never in it.
+   */
+  async creditHistory(userId: string, limit = 50, now = new Date()) {
+    const rows = await prisma.referralCashback.findMany({
+      where: { userId, type: { in: [ReferralCashbackType.RIDE_CREDIT, ReferralCashbackType.FEE_CREDIT] } },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      select: {
+        id: true, type: true, amountNgn: true, remainingAmountNgn: true, status: true, freezesAt: true, createdAt: true,
+        sourceReferral: { select: { referredUser: { select: { name: true } } } },
+        usages: { where: { status: ReferralCashbackUsageStatus.SETTLED }, select: { amountNgn: true, rideId: true, settledAt: true, createdAt: true } },
+      },
+    });
+    const items: Array<{ kind: 'RIDE_CREDIT' | 'FEE_CREDIT'; event: 'added' | 'used' | 'ended'; amountNgn: number; at: string; friend: string | null; rideId: string | null }> = [];
+    for (const row of rows) {
+      const kind = row.type === ReferralCashbackType.FEE_CREDIT ? 'FEE_CREDIT' : 'RIDE_CREDIT';
+      const friend = firstNameOf(row.sourceReferral?.referredUser?.name);
+      items.push({ kind, event: 'added', amountNgn: decimalToNumber(row.amountNgn), at: row.createdAt.toISOString(), friend, rideId: null });
+      for (const usage of row.usages) {
+        const ref = usage.rideId ?? null;
+        items.push({ kind, event: 'used', amountNgn: decimalToNumber(usage.amountNgn), at: (usage.settledAt ?? usage.createdAt).toISOString(), friend: null, rideId: ref && !ref.startsWith('referral:') ? ref : null });
+      }
+      const left = decimalToNumber(row.remainingAmountNgn);
+      if (row.status === ReferralCashbackStatus.EXPIRED && left > 0) {
+        items.push({ kind, event: 'ended', amountNgn: left, at: (row.freezesAt < now ? row.freezesAt : now).toISOString(), friend: null, rideId: null });
+      }
+    }
+    return items.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+  },
+
+  /** Referral credit this person spent on one ride: ride credit (as its rider) and fee credit (as its driver). */
+  async creditUsedOnRide(userId: string, rideId: string) {
+    const rows = await prisma.referralCashbackUsage.groupBy({
+      by: ['cashbackId'],
+      where: { rideId, status: ReferralCashbackUsageStatus.SETTLED, cashback: { userId } },
+      _sum: { amountNgn: true },
+    });
+    if (!rows.length) return { rideCreditNgn: 0, feeCreditNgn: 0 };
+    const kinds = await prisma.referralCashback.findMany({ where: { id: { in: rows.map((r) => r.cashbackId) } }, select: { id: true, type: true } });
+    let rideCreditNgn = 0;
+    let feeCreditNgn = 0;
+    for (const row of rows) {
+      const amount = decimalToNumber(row._sum.amountNgn);
+      if (kinds.find((k) => k.id === row.cashbackId)?.type === ReferralCashbackType.FEE_CREDIT) feeCreditNgn += amount;
+      else rideCreditNgn += amount;
+    }
+    return { rideCreditNgn: Math.round(rideCreditNgn * 100) / 100, feeCreditNgn: Math.round(feeCreditNgn * 100) / 100 };
+  },
+
+  /** What a person's invitations earned: one row per completed referral, newest first. */
+  listRewards(referrerId: string, limit = 50) {
+    return prisma.referralReward.findMany({ where: { referrerId }, orderBy: { createdAt: 'desc' }, take: limit });
+  },
+
+  /**
+   * Take a reward back (admin; the first ride was refunded, charged back or fake). Ride credit and fee credit: what is
+   * unused is removed (what was spent stays spent). Cash: taken from the driver's wallet, below zero if it has to.
+   * Once: a reward already taken back answers false.
+   */
+  async reverseReward(input: { referralId: string; adminId: string; reason: string; now?: Date }): Promise<{ reversed: boolean; kind?: ReferralRewardKindName; takenNgn?: number }> {
+    const now = input.now ?? new Date();
+    return prisma.$transaction(async (tx) => {
+      const claimed = await tx.referralReward.updateMany({
+        where: { referralId: input.referralId, status: 'PAID' },
+        data: { status: 'REVERSED', reversedAt: now, reversedBy: input.adminId, reverseReason: input.reason.slice(0, 300) },
+      });
+      if (claimed.count === 0) return { reversed: false };
+      const reward = await tx.referralReward.findUniqueOrThrow({ where: { referralId: input.referralId } });
+      const kind = reward.kind as ReferralRewardKindName;
+      let takenNgn = 0;
+      if (kind === 'RIDE_CREDIT' || kind === 'FEE_CREDIT') {
+        const rows = await tx.$queryRaw<Array<{ id: string; remainingAmountNgn: Prisma.Decimal }>>`
+          SELECT id, "remainingAmountNgn" FROM "ReferralCashback"
+          WHERE "sourceReferralId" = ${input.referralId} AND status = 'AVAILABLE'
+          FOR UPDATE`;
+        for (const row of rows) {
+          takenNgn += decimalToNumber(row.remainingAmountNgn);
+          await tx.referralCashback.update({ where: { id: row.id }, data: { status: ReferralCashbackStatus.EXPIRED, freezesAt: now } });
+        }
+      } else if (kind === 'DRIVER_CASH') {
+        takenNgn = decimalToNumber(reward.amountNgn);
+        // The one other write allowed to take a wallet below zero (the cash was perhaps withdrawn already).
+        const wallet = await tx.wallet.upsert({
+          where: { userId: reward.referrerId },
+          create: { userId: reward.referrerId, balanceNgn: -takenNgn, mayOwe: true },
+          update: { balanceNgn: { decrement: takenNgn }, mayOwe: true },
+        });
+        await tx.transaction.create({
+          data: {
+            walletId: wallet.id, type: 'REFERRAL_CASH', direction: 'DEBIT', amountNgn: takenNgn,
+            balanceAfterNgn: wallet.balanceNgn, referenceId: `referral:${input.referralId}`,
+            metadata: { takenBack: true, adminId: input.adminId, reason: input.reason.slice(0, 300) } as Prisma.InputJsonValue,
+          },
+        });
+        const platformWalletId = await ensurePlatformWalletId(tx);
+        const platform = await tx.wallet.update({ where: { id: platformWalletId }, data: { balanceNgn: { increment: takenNgn } } });
+        await tx.transaction.create({
+          data: {
+            walletId: platformWalletId, type: 'REFERRAL_CASH', direction: 'CREDIT', amountNgn: takenNgn,
+            balanceAfterNgn: platform.balanceNgn, referenceId: `referral:${input.referralId}`,
+            metadata: { takenBack: true } as Prisma.InputJsonValue,
+          },
+        });
+      }
+      return { reversed: true, kind, takenNgn: Math.round(takenNgn * 100) / 100 };
+    });
+  },
+
+  /** On account deletion: the number is remembered (hashed), so an account on it again cannot be "new" for a code. */
+  async retirePhone(phone: string | null | undefined): Promise<void> {
+    const phoneHash = phoneHashOf(phone);
+    if (!phoneHash) return;
+    await prisma.retiredPhone.upsert({ where: { phoneHash }, create: { phoneHash }, update: {} });
   },
 };

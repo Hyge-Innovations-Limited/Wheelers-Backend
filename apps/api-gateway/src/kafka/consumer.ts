@@ -13,7 +13,7 @@ import { sendGroupCounterAsk } from '../whatsapp/group-live-chat';
 import { claimLateTelling, hasLateApp, lateOpenRide, releaseLateTelling } from '../rides/late-bids';
 import { sendDriverCounter, sendPageButton, sendWaitingAgreed, sendWaitingAsk, sendWaitingText } from '../whatsapp/waiting-deal-chat';
 import { waitingLineForRider } from '../rides/waiting';
-import { groupTripClient, referralClient, walletClient, virtualAccountClient, driverClient, userClient, driverBidClient, rideClient, complianceClient, tripCodeClient, scheduledRideClient, waitingClient, prisma, SEARCH_TIMED_OUT_REASON, PRICE_CHANGEABLE_STATUSES } from '@wheleers/db';
+import { groupTripClient, walletClient, virtualAccountClient, driverClient, userClient, driverBidClient, rideClient, complianceClient, tripCodeClient, scheduledRideClient, waitingClient, prisma, SEARCH_TIMED_OUT_REASON, PRICE_CHANGEABLE_STATUSES } from '@wheleers/db';
 import { forgetTripRouteQuote, quoteTripRoute, stampIsStale, stopFixedPriceEnabled } from '../rides/trip-route-quote';
 import { buildPricedRouteEvent, claimPublish, fundRouteHold, releasePublish, pendingRideOf, restoreRouteHold, routeBaseOf, sameBase, savePendingRoute, takePendingRoute } from '../rides/trip-route-pending';
 import {
@@ -111,6 +111,7 @@ import { ChatUnreachableError } from '../whatsapp/scheduled-template';
 import type { StellarService } from '../stellar/service';
 import { usdcText } from '../stellar/escrow/service';
 import { escrowClient } from '@wheleers/db';
+import { rewardReferralsAfterRide, rideCreditUsedFor } from '../referrals/rewards';
 import { createPageCatchup, deferUntilPageLeft, deliverCatchup, pendingCatchup } from '../whatsapp-flows/page-catchup';
 import type { CatchupItem } from '../whatsapp-flows/page-catchup';
 import type { RidePageChatEvent } from '../http/ride-page.route';
@@ -759,15 +760,8 @@ async function endTimedOutSearch(
 
   await driverBidClient.resolvePending(rideId, 'EXPIRED').catch(() => {});
 
-  // Same money cleanup as a cancellation: the fare hold and any reserved
-  // referral cashback must go back to the rider now that nobody accepted.
+  // Same money cleanup as a cancellation: the fare hold goes back to the rider now that nobody accepted.
   await walletClient.cancelRideHold(rideId).catch(() => {});
-  await referralClient.releaseRideCashback(rideId).catch((error) => {
-    console.warn('[gateway] referral cashback release after bid timeout failed', {
-      rideId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
 
   const waRider = await isWhatsappRider(deps.redisClient, riderId);
   if (quiet) {
@@ -2019,7 +2013,9 @@ export async function handleRideEvent(
   if (event.eventType === 'RIDE_COMPLETED') {
     // "3 of us, with my dog" was for this trip: the next one starts fresh.
     await clearSaidTripDetails(deps.redisClient, event.riderId);
-    const settledReferralUsages = await referralClient.settleRideCashback(event.rideId);
+    // Referral rewards: a first ride may complete someone's invitation (a wallet ride once it is paid: if
+    // wallet-service has not charged it yet, asked again shortly, and the 5-minute job is the last safety net).
+    rewardReferralsAfterRide(event.rideId);
     // An XLM ride: the XLM and the rate it was accepted at, for the receipt and the payment on Stellar.
     const xlmRide = event.paymentMethod === 'XLM' ? await rideClient.findById(event.rideId).catch(() => null) : null;
     // A tester's fare in the trip escrow (test USDC): released by its own job, never paid again below.
@@ -2040,6 +2036,8 @@ export async function handleRideEvent(
       : false;
     if (phone && deps.whatsappNotifier && firstReceipt) {
       {
+        // Ride credit paid part of a wallet ride: the receipt says what came from the wallet (read after the charge).
+        const rideCreditNgn = event.paymentMethod === 'WALLET' ? await rideCreditUsedFor(event.riderId, event.rideId) : 0;
         const riderWallet = await walletClient.findByUserId(event.riderId).catch(() => null);
         await sendRideCompletedNotification(
           deps.whatsappNotifier, phone, event.fareNgn, event.distanceKm,
@@ -2049,6 +2047,7 @@ export async function handleRideEvent(
           paidXlm,
           waiting,
           event.paymentMethod === 'CASH',
+          rideCreditNgn,
         ).catch(() => {});
         // ✅ the trip is done.
         await reactInChat(deps, event.riderId, phone, event.rideId, 'done').catch(() => undefined);
@@ -2076,7 +2075,7 @@ export async function handleRideEvent(
         distanceKm: event.distanceKm,
         durationSeconds: event.durationSeconds,
         completedAt: event.completedAt,
-        referralCashbackSettled: settledReferralUsages > 0,
+        referralCashbackSettled: false,
         ...(waiting ? { waitingMinutes: waiting.minutes, waitingFeeNgn: waiting.feeNgn, waitingPaid: waiting.paid } : {}),
         // "Before you go": three safety tips over the receipt.
         safetyTips: safetyTipsFor(event.rideId, 'after'),
@@ -2215,10 +2214,6 @@ export async function handleRideEvent(
       : undefined;
     const holdRelease = await walletClient.cancelRideHold(event.rideId, bailedDriverUserId).catch(() => null);
 
-    const releasedReferralCashback = await referralClient.releaseRideCashback(
-      event.rideId,
-    );
-
     // Notify rider
     // A search replaced by the rider's own newer request: clean up, say nothing — they asked for it.
     // A ride for later put back to wait (its rider was busy) is the same: nothing to say.
@@ -2277,8 +2272,7 @@ export async function handleRideEvent(
         rideId: event.rideId,
         reason: event.reason,
         cancelledBy: event.cancelledBy ?? 'rider',
-        referralCashbackReleasedNgn:
-          releasedReferralCashback.releasedCashbackNgn,
+        referralCashbackReleasedNgn: 0,
         refundedNgn: holdRelease?.holdAmountNgn ?? 0,
         ...(driverBailed ? { searchingAgain: true } : {}),
       });

@@ -268,8 +268,9 @@ import {
   handleApplyReferralCodeRoute,
   handleGetReferralSummaryRoute,
   handleListReferralCashbackRoute,
+  handleReferralCreditHistoryRoute,
+  handleReferralCreditUsedRoute,
   handleListReferralReferralsRoute,
-  handlePreviewReferralRideCashbackRoute,
   handleReferralLinkRoute,
   handleSetReferralCodeRoute,
 } from "./http/referral.route";
@@ -307,6 +308,7 @@ import { TripRecordingStorage } from "./storage/trip-recording-storage";
 import { handleTripRecordingRoute, sweepTripRecordings } from "./http/trip-recording.route";
 import { handleAdminChatRoute } from "./http/admin-chat.route";
 import { startReferralJobs } from "./referrals/jobs";
+import { configureReferralNotices } from "./referrals/rewards";
 import { handleInviteMatchRoute, handleReferralJoinRoute } from "./referrals/join-page";
 import { clientIp } from "./utils/client-ip";
 import { handlePasskeyRoute } from "./http/passkey.route";
@@ -1262,6 +1264,24 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    if (url.pathname === "/referrals/me/credit-used") {
+      if (req.method !== "GET") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handleReferralCreditUsedRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET });
+      return;
+    }
+
+    if (url.pathname === "/referrals/me/credit-history") {
+      if (req.method !== "GET") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handleReferralCreditHistoryRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET });
+      return;
+    }
+
     if (url.pathname === "/referrals/me/cashback") {
       if (req.method !== "GET") {
         sendMethodNotAllowed(res);
@@ -1269,18 +1289,6 @@ async function bootstrap(): Promise<void> {
       }
 
       await handleListReferralCashbackRoute(req, res, {
-        jwtSecret: gatewayEnv.JWT_SECRET,
-      });
-      return;
-    }
-
-    if (url.pathname === "/referrals/me/cashback/ride-preview") {
-      if (req.method !== "POST") {
-        sendMethodNotAllowed(res);
-        return;
-      }
-
-      await handlePreviewReferralRideCashbackRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
       });
       return;
@@ -3069,6 +3077,13 @@ async function bootstrap(): Promise<void> {
     shouldRun: leader.isLeader,
   });
 
+  // Referral rewards are told as a push and in-app; a chat-only rider in the chat (Meta settings set).
+  configureReferralNotices({
+    publisher,
+    whatsapp: gatewayEnv.META_ACCESS_TOKEN && gatewayEnv.META_PHONE_NUMBER_ID
+      ? { metaAccessToken: gatewayEnv.META_ACCESS_TOKEN, metaPhoneNumberId: gatewayEnv.META_PHONE_NUMBER_ID }
+      : undefined,
+  });
   const referralJobs = startReferralJobs(leader.isLeader);
   const stopStellarJob = stellar ? startStellarJob(stellar, leader.isLeader) : () => undefined;
   const stopEscrowJob = escrow ? startEscrowJob(escrow, leader.isLeader) : () => undefined;

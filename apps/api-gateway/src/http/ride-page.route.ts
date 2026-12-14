@@ -2,7 +2,7 @@ import { cashAllowedFor } from '../rides/cash-no-show';
 import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
 import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, referralClient, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { creditBalanceOf, driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
@@ -266,6 +266,11 @@ function amountIn(body: unknown): number {
   }
   // Whole naira: drivers are shown what the rider typed, not ₦2,000.4.
   return Math.round(amount);
+}
+
+/** Referral ride credit (14 Dec 2026): the pay sheet shows it coming off a wallet ride. 0 when it cannot be read. */
+async function rideCreditOf(userId: string): Promise<number> {
+  return creditBalanceOf(prisma, userId, 'RIDE_CREDIT').catch(() => 0);
 }
 
 async function balanceOf(userId: string): Promise<number> {
@@ -539,6 +544,8 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         xlm: await xlmFor(deps, userId),
         // Paying the driver in cash (Timi, 18 Nov 2026): the pay sheet offers it while this is true.
         cash: await cashAllowedFor(userId),
+        // Referral ride credit: it pays part of a wallet ride at the end (never a cash or XLM ride).
+        rideCreditNgn: await rideCreditOf(userId),
         minOfferNgn: validateRiderOffer(0, meta.suggestedFareNgn).minOfferNgn,
         // All the page says about offers: how many are waiting in the chat, and the way back to it.
         offerCount: bids.length,
@@ -1506,7 +1513,6 @@ async function handleScheduledCancel(req: IncomingMessage, res: ServerResponse, 
   const id = SCHEDULED_CANCEL.exec(url.pathname)?.[1] ?? '';
   const result = await scheduledRideClient.cancel(id, userId, 'rider_cancelled_schedule');
   if (result.count === 0) throw new PageError('This ride has already started or ended.', 404, 'SCHEDULED_GONE', { scheduled: await scheduledList(userId) });
-  await referralClient.releaseRideCashback(id).catch(() => undefined);
   await Promise.resolve()
     .then(() => deps.scheduling?.dispatcherQueue.remove(buildScheduledRideJobId(id)))
     .catch((error) => console.warn(`${TAG} scheduler job not removed`, { scheduledRideId: id, error: error instanceof Error ? error.message : String(error) }));

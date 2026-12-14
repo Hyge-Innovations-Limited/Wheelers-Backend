@@ -81,6 +81,8 @@ export function referralRefusal(reason: string): string {
   if (/own referral code/i.test(reason)) return `You cannot use your own referral code.\n\n${NEXT}`;
   if (/already been applied/i.test(reason)) return `A referral code is already on your account, so this one was not added.\n\n${NEXT}`;
   if (/not found/i.test(reason)) return `That referral code was not found. Check it and send it again.\n\n${NEXT}`;
+  if (/before your first ride/i.test(reason)) return `A referral code can only be added before your first ride.\n\n${NEXT}`;
+  if (/numbers new to Wheelers/i.test(reason)) return `Referral codes are for numbers new to Wheelers.\n\n${NEXT}`;
   return `That referral code could not be added right now. Please try again later.\n\n${NEXT}`;
 }
 

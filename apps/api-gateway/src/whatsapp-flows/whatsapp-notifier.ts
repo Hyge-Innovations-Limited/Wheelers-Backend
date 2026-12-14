@@ -762,8 +762,11 @@ async function sendRideCompletedNotification(
   waiting?: { minutes: number; feeNgn: number; paid: boolean } | null,
   /** Paid to the driver in cash (Timi, 18 Nov 2026): the wallet was not touched. */
   paidInCash?: boolean,
+  /** Referral ride credit that paid part of a wallet ride (14 Dec 2026): the wallet paid the rest. */
+  rideCreditNgn = 0,
 ): Promise<void> {
   const fees = calculateRideFees(fareNgn);
+  const credit = !paidXlm && !paidInCash ? Math.min(Math.max(0, rideCreditNgn), fees.totalNgn) : 0;
   const text = [
     `*You've arrived*`,
     ``,
@@ -771,7 +774,9 @@ async function sendRideCompletedNotification(
       ? `${distanceKm.toFixed(1)} km · *${/[A-Z]/.test(paidXlm) ? paidXlm : `${paidXlm} XLM`}* (₦${fees.totalNgn.toLocaleString()}) paid from your Stellar wallet`
       : paidInCash
         ? `${distanceKm.toFixed(1)} km · *pay your driver ₦${fees.totalNgn.toLocaleString()} in cash*`
-        : `${distanceKm.toFixed(1)} km · ₦${fees.totalNgn.toLocaleString()} paid from your wallet`,
+        : credit > 0
+          ? `${distanceKm.toFixed(1)} km · Trip fare ₦${fees.totalNgn.toLocaleString()}\nRide credit −₦${credit.toLocaleString()}\nFrom your wallet ₦${(fees.totalNgn - credit).toLocaleString()}`
+          : `${distanceKm.toFixed(1)} km · ₦${fees.totalNgn.toLocaleString()} paid from your wallet`,
     ...(waiting && waiting.feeNgn > 0
       ? [`Waiting time · ${waiting.minutes} min · ₦${waiting.feeNgn.toLocaleString()}${waiting.paid ? '' : paidInCash ? ' in cash' : ' (not paid)'}`]
       : []),

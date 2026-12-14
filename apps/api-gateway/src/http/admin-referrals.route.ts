@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { adminReferralsClient, isDay, lagosToday, periodDays, REFERRAL_RULES, REFERRAL_STATUSES } from '@wheleers/db';
 import type { ReferralStatusName } from '@wheleers/db';
+import { referralClient } from '@wheleers/db';
+import { clientIp, recordAdminActivity } from '../admin/activity';
 import { verifyAdminAuth } from './admin-auth.route';
-import { sendJson } from './utils';
+import { readJsonBody, sendJson } from './utils';
 
 /**
  * The admin Referrals page: who brought whom, whether the friend rode, and the
@@ -11,6 +13,7 @@ import { sendJson } from './utils';
  *   GET /admin/referrals?from=&to=&status=&q=&limit=&offset=
  *   GET /admin/referrals/codes?q=&sort=referred|newest|cashback&limit=&offset=   everyone with a code, all time
  *   GET /admin/referrals/people/:userId                                          one person: code, friends, cashback
+ *   POST /admin/referrals/:referralId/take-back { reason }                       owners: take back a reward (cheating)
  *
  * from and to are Lagos days, both included (default: the last 30 days), and
  * count referrals by the day the code was used. q is a name, phone number or
@@ -51,6 +54,8 @@ function filters(url: URL) {
 }
 
 export async function handleAdminReferralsRoute(req: IncomingMessage, res: ServerResponse, deps: Deps, url: URL): Promise<boolean> {
+  const takeBack = /^\/admin\/referrals\/([0-9a-f-]{36})\/take-back$/i.exec(url.pathname);
+  if (takeBack) return handleTakeBack(req, res, deps, url, takeBack[1]!);
   const person = /^\/admin\/referrals\/people\/([0-9a-f-]{36})$/i.exec(url.pathname);
   if (url.pathname !== '/admin/referrals' && url.pathname !== '/admin/referrals/codes' && !person) return false;
   if (req.method !== 'GET') {
@@ -108,6 +113,59 @@ export async function handleAdminReferralsRoute(req: IncomingMessage, res: Serve
     }
     console.error('[admin-referrals] could not load', { error: error instanceof Error ? error.message : String(error) });
     sendJson(res, 500, { error: 'Could not load referrals.' });
+  }
+  return true;
+}
+
+/**
+ * Takes back the reward a referral paid (the owner found cheating): credit
+ * not spent yet ends now, referral cash comes out of the wallet (below zero
+ * if it was withdrawn). Once only; a second try answers 409.
+ */
+async function handleTakeBack(req: IncomingMessage, res: ServerResponse, deps: Deps, url: URL, referralId: string): Promise<boolean> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return true;
+  }
+  const auth = await verifyAdminAuth(req, deps);
+  if (!auth) {
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return true;
+  }
+  if (auth.role !== 'OWNER') {
+    sendJson(res, 403, { error: 'Only an owner can take a reward back.' });
+    return true;
+  }
+  let reason = '';
+  try {
+    const body = (await readJsonBody(req, 4_096)) as { reason?: unknown } | null;
+    reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+  } catch {
+    sendJson(res, 400, { error: 'Send a reason.', code: 'BAD_REQUEST' });
+    return true;
+  }
+  if (reason.length < 3) {
+    sendJson(res, 400, { error: 'Say why, in a few words.', code: 'BAD_REQUEST' });
+    return true;
+  }
+  try {
+    const result = await referralClient.reverseReward({ referralId, adminId: auth.adminId ?? 'admin-key', reason });
+    if (!result.reversed) {
+      sendJson(res, 409, { error: 'There is no paid reward on this referral to take back.', code: 'NOT_PAID' });
+      return true;
+    }
+    recordAdminActivity({
+      adminId: auth.adminId,
+      adminName: auth.adminName,
+      kind: 'referral-take-back',
+      page: url.pathname,
+      detail: { referralId, kind: result.kind ?? null, takenNgn: result.takenNgn ?? 0, reason: reason.slice(0, 300) },
+      ip: clientIp(req),
+    });
+    sendJson(res, 200, { ok: true, kind: result.kind ?? null, takenNgn: result.takenNgn ?? 0 });
+  } catch (error) {
+    console.error('[admin-referrals] take back failed', { referralId, error: error instanceof Error ? error.message : String(error) });
+    sendJson(res, 500, { error: 'Could not take the reward back.' });
   }
   return true;
 }

@@ -4,6 +4,7 @@ import type { TransactionType } from '@prisma/client';
 import { calculateRideFees, pricingVersionOf, splitDeposit } from '@wheleers/config';
 import { PLATFORM_USER_ID, bookProviderFee, ensurePlatformWalletId } from './platform-wallet';
 import { takeFromBalance } from './wallet-balance';
+import { bookReferralSpendIn, payFeesWithFeeCreditIn, spendCreditIn } from './referral-credit';
 
 // The type of the transactional client Prisma passes into $transaction callbacks
 type TxClient = Prisma.TransactionClient;
@@ -27,12 +28,16 @@ interface RideHoldWithPayoutResult {
   driverTransaction: Awaited<ReturnType<typeof prisma.transaction.create>>;
   holdAmountNgn: number;
   platformFeeNgn: number;
+  /** Referral ride credit that paid part of the rider's fare (Wheelers paid it; the driver got the whole fare). */
+  rideCreditNgn?: number;
+  /** Referral fee credit that paid the driver's fees on this ride (credited back to the driver). */
+  feeCreditNgn?: number;
   applied: boolean;
 }
 
 /** walletClient.takeCashRideFees: taken now (applied), or why not. */
 export type CashRideFeesResult =
-  | { applied: true; driverUserId: string; driverWalletId: string; owedNgn: number; driverBalanceAfterNgn: number; driverPayoutNgn: number }
+  | { applied: true; driverUserId: string; driverWalletId: string; owedNgn: number; driverBalanceAfterNgn: number; driverPayoutNgn: number; feeCreditNgn: number }
   | { applied: false; reason: 'no_ride' | 'not_cash' | 'not_finished' | 'no_driver' | 'already_taken' };
 
 const ensurePlatformWallet = (): Promise<string> => ensurePlatformWalletId();
@@ -482,23 +487,34 @@ export const walletClient = {
         }
         // By the rules the ride was priced under: a ride agreed before the
         // pricing change still pays its driver what was agreed then.
-        const priced = await tx.ride.findUnique({ where: { id: rideId }, select: { pricingVersion: true } });
+        const priced = await tx.ride.findUnique({
+          where: { id: rideId },
+          select: { pricingVersion: true, paymentMethod: true, groupRole: true, groupTripId: true },
+        });
         const fees = calculateRideFees(effectiveFareNgn, pricingVersionOf(priced?.pricingVersion));
         const riderTotalNgn = fees.totalNgn;
         const platformFeeNgn = fees.platformTotalNgn;
         const driverPayoutNgn = fees.driverPayoutNgn;
 
-        // 3. Debit rider (their offer amount)
-        if (availableNgn < riderTotalNgn) {
+        // Referral ride credit (Timi, 14 Dec 2026): on a ride paid from the wallet (not a group ride), the rider's
+        // ride credit pays first, oldest first; Wheelers pays that part, so the driver is paid exactly as before.
+        const creditable = priced?.paymentMethod === 'WALLET' && priced.groupRole == null && priced.groupTripId == null;
+        const rideCreditNgn = creditable
+          ? await spendCreditIn(tx, { userId: unlockedRiderWallet.userId, kind: 'RIDE_CREDIT', maxNgn: riderTotalNgn, referenceId: rideId })
+          : 0;
+        const riderPaysNgn = Math.round((riderTotalNgn - rideCreditNgn) * 100) / 100;
+
+        // 3. Debit rider (their offer amount, less any ride credit)
+        if (availableNgn < riderPaysNgn) {
           throw new Error(
             `Insufficient balance on rider wallet ${hold.walletId} after unlocking: ` +
-            `has ${unlockedRiderWallet.balanceNgn} NGN, needs ${riderTotalNgn} NGN`,
+            `has ${unlockedRiderWallet.balanceNgn} NGN, needs ${riderPaysNgn} NGN`,
           );
         }
 
         const riderWallet = await tx.wallet.update({
           where: { id: hold.walletId },
-          data: { balanceNgn: { decrement: riderTotalNgn } },
+          data: { balanceNgn: { decrement: riderPaysNgn } },
         });
 
         const riderTransaction = await tx.transaction.create({
@@ -506,11 +522,13 @@ export const walletClient = {
             walletId: hold.walletId,
             type: 'RIDE_PAYMENT',
             direction: 'DEBIT',
-            amountNgn: riderTotalNgn,
+            amountNgn: riderPaysNgn,
             balanceAfterNgn: riderWallet.balanceNgn,
             referenceId: rideId,
+            ...(rideCreditNgn > 0 ? { metadata: { fareNgn: riderTotalNgn, rideCreditNgn } } : {}),
           },
         });
+        await bookReferralSpendIn(tx, { type: 'REFERRAL_RIDE_CREDIT', amountNgn: rideCreditNgn, referenceId: rideId, metadata: { riderUserId: unlockedRiderWallet.userId } });
 
         // 4. Credit driver (fare minus all deductions).
         // Upsert rather than update: a driver with no wallet row would otherwise
@@ -562,6 +580,9 @@ export const walletClient = {
           },
         });
 
+        // 5b. Referral fee credit pays the driver's fees on this trip (credited back; the fee lines above stand).
+        const feeCredit = await payFeesWithFeeCreditIn(tx, { driverUserId, feesNgn: platformFeeNgn, referenceId: rideId });
+
         // 6. Update driver earnings.
         // updateMany, not update: a missing Driver row is a stats problem, and
         // must not roll back a settlement that has already moved real money.
@@ -593,11 +614,14 @@ export const walletClient = {
 
         return {
           riderWallet,
-          driverWallet,
+          // After any fee credit, so the balance said to the driver is what they have.
+          driverWallet: feeCredit.paidNgn > 0 ? await tx.wallet.findUniqueOrThrow({ where: { id: driverWallet.id } }) : driverWallet,
           riderTransaction,
           driverTransaction,
           holdAmountNgn: Number(hold.amountNgn),
           platformFeeNgn: Number(platformFeeNgn),
+          rideCreditNgn,
+          feeCreditNgn: feeCredit.paidNgn,
           applied: true as const,
         };
       });
@@ -706,6 +730,9 @@ export const walletClient = {
           });
         }
 
+        // Referral fee credit pays these fees first (credited back, so what they owe shrinks or never appears).
+        const feeCredit = await payFeesWithFeeCreditIn(tx, { driverUserId, feesNgn: owedNgn, referenceId: rideId, metadata: { paidInCash: true } });
+
         // The driver earned the fare less the fees, in cash: the earnings stat counts it as a wallet ride's would.
         await tx.driver.updateMany({
           where: { userId: driverUserId },
@@ -729,8 +756,9 @@ export const walletClient = {
           driverUserId,
           driverWalletId: driverWallet.id,
           owedNgn,
-          driverBalanceAfterNgn: Number(driverWallet.balanceNgn),
+          driverBalanceAfterNgn: feeCredit.balanceAfterNgn ?? Number(driverWallet.balanceNgn),
           driverPayoutNgn: fees.driverPayoutNgn,
+          feeCreditNgn: feeCredit.paidNgn,
         };
       });
     } catch (error) {

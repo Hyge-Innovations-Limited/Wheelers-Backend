@@ -1,5 +1,6 @@
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
-import { referralClient, rideClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { REFERRAL_TERMS_URLS, referralClient, rideClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { shortDay } from '../referrals/rewards';
 import QRCode from 'qrcode';
 import { referralLinkText, referralShareLink, referralShareUrl } from '../whatsapp/referral';
 import { EVENTS_BUTTON, NO_EVENTS_REPLY, eventsLine, recentTrips, reversed, shortPlace, type PastTrip } from '../http/quick-actions';
@@ -573,6 +574,9 @@ async function applyReferral(typed: string, userId: string): Promise<FlowScreen>
     if (/own referral code/i.test(reason)) return referralScreen(code, 'That is your own code. Enter the code someone gave you.');
     if (/already been applied/i.test(reason)) return doneScreen('Referral code', 'A referral code is already on your account, so this one was not added.', false);
     if (/not found/i.test(reason)) return referralScreen(code, `"${code}" was not found. Check the code and try again.`);
+    // Referral rewards (14 Dec 2026): a code is for someone new, before their first ride.
+    if (/before your first ride/i.test(reason)) return doneScreen('Referral code', 'A referral code can only be added before your first ride.', false);
+    if (/numbers new to Wheelers/i.test(reason)) return doneScreen('Referral code', 'Referral codes are for numbers new to Wheelers.', false);
     return referralScreen(code, 'That code could not be added just now. Please try again.');
   }
   logActivity({ userId, eventType: 'referral_code_applied', source: 'whatsapp', metadata: { code, via: 'quick_actions' } });
@@ -634,8 +638,20 @@ async function shareMyCode(userId: string, code: string, _deps: QuickActionsFlow
     joined > 0 ? `${joined} ${joined === 1 ? 'person has' : 'people have'} joined with it.` : '',
     rode > 0 ? `${rode} ${rode === 1 ? 'has' : 'have'} taken a ride.` : '',
   ].filter(Boolean).join(' ');
+  // Referral rewards (14 Dec 2026): one line, the ride credit and when it ends, the short terms page. Same as the app.
+  const reward = summary?.rewardsOn
+    ? [
+        summary.asDriver
+          ? 'Invite a driver for ₦500 cash, or a rider for ₦500 fee credit, after their first ride.'
+          : 'Invite a friend and get ₦500 ride credit after their first ride.',
+        summary.rideCreditNgn > 0
+          ? `Ride credit: ${naira(summary.rideCreditNgn)}${summary.rideCredits[0] ? ` (${naira(summary.rideCredits[0].remainingNgn)} ends ${shortDay(new Date(summary.rideCredits[0].endsAt))})` : ''}`
+          : '',
+        `Terms: ${(summary.asDriver ? REFERRAL_TERMS_URLS.drivers : REFERRAL_TERMS_URLS.riders).replace(/^https:\/\/www\./, '')}`,
+      ].filter(Boolean).join('\n')
+    : '';
   // The bot's WhatsApp link with REF-TIMI typed (wa.me/234…?text=REF-TIMI): no spaces, so no %20.
-  const shown = doneScreen(`Your code is ${code}`, `Your link: ${referralLinkText(code)}${stats ? `\n\n${stats}` : ''}`, false);
+  const shown = doneScreen(`Your code is ${code}`, `Your link: ${referralLinkText(code)}${reward ? `\n\n${reward}` : ''}${stats ? `\n\n${stats}` : ''}`, false);
   // The QR of the link (a friend scans it) and Share (WhatsApp's own, with the forward message typed).
   if (!shareInForm()) return shown;
   const qr = await referralQrPng(referralShareLink(code));

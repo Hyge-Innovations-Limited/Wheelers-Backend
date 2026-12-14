@@ -46,12 +46,19 @@ function bounds(f: Pick<ReferralFilters, 'from' | 'to'>) {
 
 const lagosDay = (column: Prisma.Sql) => Prisma.sql`((${column} AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Lagos')::date`;
 
+/** The reward a referral earned (referral rewards, 14 Dec 2026), from the reward_* columns; null before it completed. */
+function rewardOf(r: Row) {
+  return r.reward_kind == null
+    ? null
+    : { kind: String(r.reward_kind), amountNgn: Number(r.reward_ngn ?? 0), status: String(r.reward_status), month: String(r.reward_month) };
+}
+
 export const adminReferralsClient = {
   async overview(f: ReferralFilters) {
     const { start, end } = bounds(f);
     const inPeriod = Prisma.sql`r."appliedAt" >= ${start} AND r."appliedAt" < ${end}`;
 
-    const [summary, rewards, wallet, codes, byDay, topReferrers] = await Promise.all([
+    const [summary, rewards, wallet, codes, byDay, topReferrers, given, spend, atLimit, shared] = await Promise.all([
       prisma.$queryRaw<Row[]>`
         SELECT count(*) AS referred,
           count(DISTINCT r."referrerId") AS referrers,
@@ -109,6 +116,44 @@ export const adminReferralsClient = {
         GROUP BY r."referrerId", u."name", u."phone", k."code"
         ORDER BY referred DESC, rode DESC, last_referred_at DESC
         LIMIT 20`,
+      // Referral rewards given in the period (by when they were given), by kind.
+      prisma.$queryRaw<Row[]>`
+        SELECT rw."kind"::text AS kind, count(*) FILTER (WHERE rw."status" = 'PAID') AS paid,
+          count(*) FILTER (WHERE rw."status" = 'REVERSED') AS reversed,
+          COALESCE(sum(rw."amountNgn") FILTER (WHERE rw."status" = 'PAID'), 0) AS paid_ngn
+        FROM "ReferralReward" rw
+        WHERE rw."createdAt" >= ${start} AND rw."createdAt" < ${end}
+        GROUP BY 1`,
+      // What referrals cost Wheelers in the period: the platform's debits for them.
+      prisma.$queryRaw<Row[]>`
+        SELECT t."type"::text AS type, COALESCE(sum(t."amountNgn"), 0) AS ngn
+        FROM "Transaction" t
+        JOIN "Wallet" w ON w."id" = t."walletId" AND w."userId" = '00000000-0000-0000-0000-000000000001'
+        WHERE t."direction" = 'DEBIT' AND t."type"::text IN ('REFERRAL_CASH', 'REFERRAL_FEE_CREDIT', 'REFERRAL_RIDE_CREDIT')
+          AND t."createdAt" >= ${start} AND t."createdAt" < ${end}
+        GROUP BY 1`,
+      // Drivers at the monthly limit this (Lagos) month.
+      prisma.$queryRaw<Row[]>`
+        SELECT rw."referrerId" AS user_id, u."name", count(*) FILTER (WHERE rw."status" = 'PAID' AND rw."kind" IN ('DRIVER_CASH', 'FEE_CREDIT')) AS paid,
+          count(*) FILTER (WHERE rw."kind" = 'OVER_LIMIT') AS over
+        FROM "ReferralReward" rw JOIN "User" u ON u."id" = rw."referrerId"
+        WHERE rw."monthKey" = to_char((now() AT TIME ZONE 'Africa/Lagos'), 'YYYY-MM')
+        GROUP BY 1, 2
+        HAVING count(*) FILTER (WHERE rw."status" = 'PAID' AND rw."kind" IN ('DRIVER_CASH', 'FEE_CREDIT')) >= 25
+        ORDER BY paid DESC LIMIT 50`,
+      // To look at: rewards paid where the inviter and the invited person withdrew to the same bank account.
+      prisma.$queryRaw<Row[]>`
+        SELECT rw."referralId" AS referral_id, rw."kind"::text AS kind, rw."amountNgn" AS ngn, rw."createdAt" AS at,
+          a."id" AS referrer_id, a."name" AS referrer_name, b."id" AS referred_id, b."name" AS referred_name
+        FROM "ReferralReward" rw
+        JOIN "User" a ON a."id" = rw."referrerId"
+        JOIN "User" b ON b."id" = rw."referredUserId"
+        WHERE rw."status" = 'PAID' AND rw."amountNgn" > 0
+          AND EXISTS (
+            SELECT 1 FROM "WithdrawalRequest" x JOIN "WithdrawalRequest" y ON y."bankAccountNumber" = x."bankAccountNumber"
+            WHERE x."userId" = rw."referrerId" AND y."userId" = rw."referredUserId"
+          )
+        ORDER BY rw."createdAt" DESC LIMIT 50`,
     ]);
 
     const s = plain(summary)[0] ?? {};
@@ -140,6 +185,20 @@ export const adminReferralsClient = {
         availableNgn: Number(w.available_ngn ?? 0),
         peopleWithCashback: Number(w.people_with_cashback ?? 0),
         frozenNgn: Number(w.frozen_ngn ?? 0),
+      },
+      rewards: {
+        byKind: plain(given).map((g) => ({ kind: String(g.kind), paid: Number(g.paid ?? 0), reversed: Number(g.reversed ?? 0), paidNgn: Number(g.paid_ngn ?? 0) })),
+        spentNgn: {
+          cash: Number(plain(spend).find((x) => x.type === 'REFERRAL_CASH')?.ngn ?? 0),
+          feeCredit: Number(plain(spend).find((x) => x.type === 'REFERRAL_FEE_CREDIT')?.ngn ?? 0),
+          rideCredit: Number(plain(spend).find((x) => x.type === 'REFERRAL_RIDE_CREDIT')?.ngn ?? 0),
+        },
+        driversAtLimit: plain(atLimit).map((d) => ({ userId: String(d.user_id), name: (d.name as string | null) ?? null, paid: Number(d.paid ?? 0), over: Number(d.over ?? 0) })),
+        sameBankAccount: plain(shared).map((x) => ({
+          referralId: String(x.referral_id), kind: String(x.kind), amountNgn: Number(x.ngn ?? 0), at: (x.at as Date).toISOString(),
+          referrer: { id: String(x.referrer_id), name: (x.referrer_name as string | null) ?? null },
+          referred: { id: String(x.referred_id), name: (x.referred_name as string | null) ?? null },
+        })),
       },
       byDay: plain(byDay).map((d) => ({ day: (d.day as Date).toISOString().slice(0, 10), referred: Number(d.referred), rode: Number(d.rode) })),
       topReferrers: plain(topReferrers).map((t) => ({
@@ -254,10 +313,12 @@ export const adminReferralsClient = {
           fr."id" AS first_ride_id, fr."tripNumber" AS first_ride_number, fr."completedAt" AS first_ride_at, fr."fareFinalNgn" AS first_ride_fare_ngn,
           (SELECT count(*) FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_trips,
           (SELECT max(x."completedAt") FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_last_trip_at,
-          c."amountNgn" AS cashback_ngn, c."status"::text AS cashback_status
+          c."amountNgn" AS cashback_ngn, c."status"::text AS cashback_status,
+          rw."kind"::text AS reward_kind, rw."amountNgn" AS reward_ngn, rw."status"::text AS reward_status, rw."monthKey" AS reward_month
         FROM "Referral" r
         JOIN "User" b ON b."id" = r."referredUserId"
         LEFT JOIN "Ride" fr ON fr."id" = r."firstRideId"
+        LEFT JOIN "ReferralReward" rw ON rw."referralId" = r."id"
         LEFT JOIN LATERAL (
           SELECT c."amountNgn", c."status" FROM "ReferralCashback" c WHERE c."sourceReferralId" = r."id" ORDER BY c."createdAt" LIMIT 1
         ) c ON true
@@ -298,6 +359,7 @@ export const adminReferralsClient = {
       friendTrips: Number(r.friend_trips ?? 0),
       friendLastTripAt: r.friend_last_trip_at ? (r.friend_last_trip_at as Date).toISOString() : null,
       cashback: r.cashback_ngn == null ? null : { amountNgn: Number(r.cashback_ngn), status: String(r.cashback_status) },
+      reward: rewardOf(r),
     }));
     const now = Date.now();
     const money = (v: Prisma.Decimal) => Number(v.toString());
@@ -379,11 +441,13 @@ export const adminReferralsClient = {
           b."id" AS referred_id, b."name" AS referred_name, b."phone" AS referred_phone,
           fr."id" AS first_ride_id, fr."tripNumber" AS first_ride_number, fr."completedAt" AS first_ride_at, fr."fareFinalNgn" AS first_ride_fare_ngn,
           (SELECT count(*) FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_trips,
-          c."amountNgn" AS cashback_ngn, c."status"::text AS cashback_status
+          c."amountNgn" AS cashback_ngn, c."status"::text AS cashback_status,
+          rw."kind"::text AS reward_kind, rw."amountNgn" AS reward_ngn, rw."status"::text AS reward_status, rw."monthKey" AS reward_month
         FROM "Referral" r
         JOIN "User" a ON a."id" = r."referrerId"
         JOIN "User" b ON b."id" = r."referredUserId"
         LEFT JOIN "Ride" fr ON fr."id" = r."firstRideId"
+        LEFT JOIN "ReferralReward" rw ON rw."referralId" = r."id"
         LEFT JOIN LATERAL (
           SELECT c."amountNgn", c."status" FROM "ReferralCashback" c WHERE c."sourceReferralId" = r."id" ORDER BY c."createdAt" LIMIT 1
         ) c ON true
@@ -410,6 +474,7 @@ export const adminReferralsClient = {
           : null,
         friendTrips: Number(r.friend_trips ?? 0),
         cashback: r.cashback_ngn == null ? null : { amountNgn: Number(r.cashback_ngn), status: String(r.cashback_status) },
+        reward: rewardOf(r),
       })),
     };
   },

@@ -3288,6 +3288,13 @@ test('QUICK ACTIONS FORM · a referral code is typed in its own box, not sent as
   assert.match(missing.data.error, /was not found/);
   assert.equal(missing.data.code, 'WHLZZZZZZ', 'what they typed is still in the box');
   assert.match((await form('data_exchange', { action: 'apply_referral', code: ownCode }, 'REFERRAL')).data.error, /your own code/);
+  // Referral rewards (14 Dec 2026): a code is only for someone new, before their first ride. This rider has ridden.
+  const refused = await form('data_exchange', { action: 'apply_referral', code: friendCode }, 'REFERRAL');
+  assert.equal(refused.screen, 'NOTE');
+  assert.match(refused.data.note, /before your first ride/);
+  // The same rider as if new: no trip of theirs finished.
+  const finished = await prisma.ride.findMany({ where: { riderId: at.user.id, status: 'COMPLETED' }, select: { id: true } });
+  await prisma.ride.updateMany({ where: { id: { in: finished.map((r) => r.id) } }, data: { status: 'CANCELLED' } });
 
   const added = await form('data_exchange', { action: 'apply_referral', code: ` ${friendCode.toLowerCase()} ` }, 'REFERRAL');
   assert.equal(added.screen, 'NOTE');

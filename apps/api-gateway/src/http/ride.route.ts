@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { randomUUID } from "crypto";
 import {
-  referralClient,
   scheduledRideClient,
   rideClient,
   tripCodeClient,
@@ -145,17 +144,6 @@ function decimalToNumber(value: unknown): number | null {
   }
 
   return null;
-}
-
-function resolveNetFareNgn(params: {
-  grossFareNgn: number;
-  discountNgn: number;
-}): number {
-  if (params.discountNgn <= 0 || params.grossFareNgn <= 0) {
-    return params.grossFareNgn;
-  }
-
-  return Math.max(0, params.grossFareNgn - params.discountNgn);
 }
 
 const SCHEDULE_MIN_AHEAD_MS = 10 * 60 * 1000;
@@ -347,28 +335,8 @@ export async function handleCreateScheduledRideRoute(
           destination,
         });
         const scheduledRideId = randomUUID();
-        const useReferralCashback =
-          getBoolean(rawBody, "useReferralCashback") ?? false;
-        const requestedReferralCashbackNgn = getNumber(
-          rawBody,
-          "requestedReferralCashbackNgn",
-        );
-        let referralCashbackAppliedNgn = 0;
-        let fareEstimateNgn = plannedRoute.suggestedFareNgn;
-
-        if (useReferralCashback) {
-          const reservation = await referralClient.reserveRideCashback({
-            userId: user.id,
-            rideId: scheduledRideId,
-            fareNgn: plannedRoute.suggestedFareNgn,
-            requestedAmountNgn: requestedReferralCashbackNgn,
-          });
-          referralCashbackAppliedNgn = reservation.reservedCashbackNgn;
-          fareEstimateNgn = resolveNetFareNgn({
-            grossFareNgn: plannedRoute.suggestedFareNgn,
-            discountNgn: referralCashbackAppliedNgn,
-          });
-        }
+        // Referral credit is no longer taken at booking (Timi, 14 Dec 2026): it pays part of a wallet ride when paid.
+        const fareEstimateNgn = plannedRoute.suggestedFareNgn;
 
         const scheduledRide = await scheduledRideClient
           .create({
@@ -387,24 +355,6 @@ export async function handleCreateScheduledRideRoute(
             plannedDurationSeconds: plannedRoute.durationSeconds,
             fareEstimateNgn,
             tripDetails: tripDetailsFromRequest(rawBody["tripDetails"]),
-          })
-          .catch(async (error) => {
-            if (referralCashbackAppliedNgn > 0) {
-              await referralClient.releaseRideCashback(scheduledRideId).catch(
-                (releaseError) =>
-                  console.warn(
-                    "[referrals] scheduled cashback release after create failure failed",
-                    {
-                      scheduledRideId,
-                      error:
-                        releaseError instanceof Error
-                          ? releaseError.message
-                          : String(releaseError),
-                    },
-                  ),
-              );
-            }
-            throw error;
           });
 
         const delayMs = Math.max(
@@ -435,7 +385,7 @@ export async function handleCreateScheduledRideRoute(
           statusCode: 201,
           body: {
             item: mapScheduledRideItem(scheduledRide),
-            referralCashbackAppliedNgn,
+            referralCashbackAppliedNgn: 0,
             fareBeforeCashbackNgn: plannedRoute.suggestedFareNgn,
           },
         };
@@ -509,9 +459,6 @@ export async function handleCancelScheduledRideRoute(
       return;
     }
 
-    const releasedReferralCashback =
-      await referralClient.releaseRideCashback(scheduledRideId);
-
     deps.dispatcherQueue
       .remove(buildScheduledRideJobId(scheduledRideId))
       .catch((err) =>
@@ -529,7 +476,7 @@ export async function handleCancelScheduledRideRoute(
     sendJson(res, 200, {
       cancelled: true,
       scheduledRideId,
-      referralCashbackReleasedNgn: releasedReferralCashback.releasedCashbackNgn,
+      referralCashbackReleasedNgn: 0,
     });
   } catch (error) {
     sendJson(res, 400, {

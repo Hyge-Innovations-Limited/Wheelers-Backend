@@ -3807,6 +3807,15 @@
     W.$('pay-title').textContent = cash ? 'Pay ' + price + ' in cash?' : 'Pay ' + price + ' from your wallet?';
     W.$('pay-sub').textContent = cash ? 'Pay your driver at the end. Nothing is held.' : 'Held now, paid at the end. Refunded if cancelled.';
     W.show(W.$('pay-secure'), !cash);
+    // Referral ride credit comes off a wallet ride at the end; cash and XLM leave it untouched.
+    var credit = Math.min(Math.max(0, Number(state && state.rideCreditNgn) || 0), payWith.offer.priceNgn);
+    W.show(W.$('pay-credit'), method === 'ngn' && credit > 0);
+    W.show(W.$('pay-credit-cash'), Boolean(state && state.cash) && method !== 'xlm' && credit > 0);
+    if (credit > 0) {
+      W.$('pc-fare').textContent = price;
+      W.$('pc-credit').textContent = '−' + W.naira(credit);
+      W.$('pc-wallet').textContent = W.naira(payWith.offer.priceNgn - credit);
+    }
     W.$('pay-go').textContent = method === 'xlm' ? 'Pay ' + xlmText(payWith.amountXlm) : cash ? 'Pay cash' : 'Pay ' + price;
   }
   W.$('pw-ngn').addEventListener('click', function () { pickMethod('ngn'); });

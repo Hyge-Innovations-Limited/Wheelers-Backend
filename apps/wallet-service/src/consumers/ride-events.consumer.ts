@@ -183,13 +183,16 @@ export function createRideEventsConsumer(params: {
                 driverUserId: taken.driverUserId,
                 fareNgn: event.fareNgn,
                 owedNgn: taken.owedNgn,
+                feeCreditNgn: taken.feeCreditNgn,
                 driverBalanceAfterNgn: taken.driverBalanceAfterNgn,
               });
-              if (taken.owedNgn > 0) {
+              // What actually left the wallet: the fees less any referral fee credit that paid them.
+              const takenNgn = Math.round((taken.owedNgn - (taken.feeCreditNgn ?? 0)) * 100) / 100;
+              if (takenNgn > 0) {
                 await walletEventsProducer.publishDebited({
                   walletId: taken.driverWalletId,
                   userId: taken.driverUserId,
-                  amountNgn: taken.owedNgn,
+                  amountNgn: takenNgn,
                   newBalanceNgn: taken.driverBalanceAfterNgn,
                   debitType: 'cash_ride_fee',
                   referenceId: event.rideId,
@@ -258,6 +261,8 @@ export function createRideEventsConsumer(params: {
             riderDebitedNgn: completionFees.totalNgn,
             driverCreditedNgn: completionFees.driverPayoutNgn,
             platformFeeNgn: result.platformFeeNgn,
+            rideCreditNgn: result.rideCreditNgn ?? 0,
+            feeCreditNgn: result.feeCreditNgn ?? 0,
             riderBalanceAfterNgn: Number(result.riderWallet.balanceNgn),
             riderLockedAfterNgn: Number(result.riderWallet.lockedNgn),
             driverBalanceAfterNgn: Number(result.driverWallet.balanceNgn),
@@ -274,7 +279,7 @@ export function createRideEventsConsumer(params: {
           await walletEventsProducer.publishDebited({
             walletId: result.riderWallet.id,
             userId: result.riderWallet.userId,
-            amountNgn: completionFees.totalNgn,
+            amountNgn: Math.round((completionFees.totalNgn - (result.rideCreditNgn ?? 0)) * 100) / 100,
             newBalanceNgn: Number(result.riderWallet.balanceNgn),
             debitType: 'ride_payment',
             referenceId: event.rideId,
@@ -284,7 +289,7 @@ export function createRideEventsConsumer(params: {
           await walletEventsProducer.publishCredited({
             walletId: result.driverWallet.id,
             userId: result.driverWallet.userId,
-            amountNgn: completionFees.driverPayoutNgn,
+            amountNgn: Math.round((completionFees.driverPayoutNgn + (result.feeCreditNgn ?? 0)) * 100) / 100,
             newBalanceNgn: Number(result.driverWallet.balanceNgn),
             creditType: 'driver_payout',
             referenceId: event.rideId,

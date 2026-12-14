@@ -1,4 +1,5 @@
 import { referralClient } from '@wheleers/db';
+import { endingNotice, tellRewards, tellUser } from './rewards';
 
 const DEFAULT_REFERRAL_JOB_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -16,6 +17,20 @@ function parseIntervalMs(): number {
     : DEFAULT_REFERRAL_JOB_INTERVAL_MS;
 }
 
+/**
+ * One run (referral rewards, Timi 14 Dec 2026): ride credit past its 40 days ends; riders whose credit ends within 3
+ * days are told (once); waiting invitations whose person has a paid, ended ride are completed and the inviter told
+ * (the safety net under the reward given when a ride ends).
+ */
+export async function runReferralJobs(now = new Date()) {
+  const expired = await referralClient.expireRideCredits(now);
+  const ending = await referralClient.claimRideCreditReminders(now);
+  for (const row of ending) await tellUser(row.userId, endingNotice(row), 'referral_credit_ending');
+  const granted = await referralClient.rewardWaitingReferrals(now);
+  if (granted.length) await tellRewards(granted, now);
+  return { expired, reminded: ending.length, rewarded: granted.length };
+}
+
 export function startReferralJobs(shouldRun?: () => Promise<boolean>): ReferralJobsHandle {
   let running = false;
   let stopped = false;
@@ -28,19 +43,9 @@ export function startReferralJobs(shouldRun?: () => Promise<boolean>): ReferralJ
     try {
       // With more than one gateway process, one of them settles; the rest skip.
       if (shouldRun && !(await shouldRun())) return;
-      const now = new Date();
-      const frozen = await referralClient.freezeExpiredCashbacks(now);
-      const qualified = await referralClient.settleQualifiedRideRewards(now);
-      const expired = await referralClient.settleExpiredNoRideRewards(now);
-      const closed = await referralClient.closeStaleReferrals(now);
-
-      if (frozen > 0 || qualified > 0 || expired > 0 || closed > 0) {
-        console.info('[referrals] jobs settled', {
-          frozenCashbacks: frozen,
-          qualifiedRideRewards: qualified,
-          expiredNoRideRewards: expired,
-          closedReferrals: closed,
-        });
+      const done = await runReferralJobs(new Date());
+      if (done.expired > 0 || done.reminded > 0 || done.rewarded > 0) {
+        console.info('[referrals] jobs settled', done);
       }
     } catch (error) {
       console.warn('[referrals] jobs failed', {

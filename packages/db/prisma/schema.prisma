@@ -712,6 +712,8 @@ model Referral {
   usedToUnlockCashback   ReferralCashback?        @relation("ReferralUnlockingReferral", fields: [usedToUnlockCashbackId], references: [id])
   cashbacks              ReferralCashback[]       @relation("ReferralSource")
   unlocks                ReferralCashbackUnlock[]
+  /// The reward this referral earned (referral rewards, Timi 14 Dec 2026): at most one, ever.
+  reward                 ReferralReward?
 
   @@index([referrerId, status, appliedAt])
   @@index([referredUserId, status])
@@ -727,9 +729,12 @@ model ReferralCashback {
   amountNgn          Decimal                  @db.Decimal(18, 2)
   remainingAmountNgn Decimal                  @db.Decimal(18, 2)
   status             ReferralCashbackStatus   @default(AVAILABLE)
+  /// RIDE_CREDIT: the end of its 40 days (what is left then is removed). FEE_CREDIT: far in the future (it never ends).
   freezesAt          DateTime
   frozenAt           DateTime?
   usedAt             DateTime?
+  /// RIDE_CREDIT: when the rider was told it ends in 3 days (told once).
+  remindedAt         DateTime?
   createdAt          DateTime                 @default(now())
   updatedAt          DateTime                 @updatedAt
   user               User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -755,6 +760,39 @@ model ReferralCashbackUsage {
 
   @@index([cashbackId])
   @@index([rideId, status])
+}
+
+/// Referral rewards (Timi, 14 Dec 2026): one row per referral that completed, and what it earned. referralId is unique,
+/// so a referral is paid once whatever retries. The 25-a-month driver limit counts PAID rows of DRIVER_CASH and
+/// FEE_CREDIT in a monthKey (Lagos calendar month of the qualifying ride's end).
+model ReferralReward {
+  id               String               @id @default(uuid())
+  referralId       String               @unique
+  referrerId       String
+  referredUserId   String
+  kind             ReferralRewardKind
+  amountNgn        Decimal              @db.Decimal(18, 2)
+  monthKey         String
+  qualifyingRideId String
+  /// RIDER: the invited person's first ride as a rider; DRIVER: their first trip as a driver.
+  qualifyingRole   String
+  status           ReferralRewardStatus @default(PAID)
+  createdAt        DateTime             @default(now())
+  reversedAt       DateTime?
+  reversedBy       String?
+  reverseReason    String?
+  referral         Referral             @relation(fields: [referralId], references: [id], onDelete: Cascade)
+
+  @@index([referrerId, monthKey, status])
+  @@index([referrerId, createdAt])
+  @@index([qualifyingRideId])
+}
+
+/// A phone number whose account was deleted, kept only as a hash: a code added by an account on that number again is
+/// refused (a referral is for a person new to Wheelers).
+model RetiredPhone {
+  phoneHash String   @id
+  createdAt DateTime @default(now())
 }
 
 model ReferralCashbackUnlock {
@@ -1101,6 +1139,15 @@ enum TransactionType {
   WAITING_FEE
   /// A cash ride: Wheelers' share of the fare, a DEBIT on the driver's wallet (it may go below zero), referenceId = the ride.
   CASH_RIDE_FEE
+  /// Referral cash: ₦500 to a driver for a driver they invited (CREDIT on the driver, DEBIT on the platform),
+  /// referenceId = referral:<referralId>; a take-back is the DEBIT on the driver.
+  REFERRAL_CASH
+  /// Fee credit paying a driver's fees: CREDIT on the driver equal to the fees it paid, DEBIT on the platform,
+  /// referenceId = the ride (or referral:<id> when it cleared what the driver owed).
+  REFERRAL_FEE_CREDIT
+  /// Ride credit paying part of a rider's fare: DEBIT on the platform, referenceId = the ride. The driver is paid
+  /// the whole fare.
+  REFERRAL_RIDE_CREDIT
 }
 
 enum WalletReservationKind {
@@ -1226,6 +1273,25 @@ enum ReferralStatus {
 enum ReferralCashbackType {
   RIDE_QUALIFIED
   NO_RIDE_EXPIRED
+  /// A rider's ₦500 for a rider they invited: wallet rides only, 40 days.
+  RIDE_CREDIT
+  /// A driver's ₦500 for a rider they invited: pays the driver's Wheelers fees, never ends.
+  FEE_CREDIT
+}
+
+enum ReferralRewardKind {
+  RIDE_CREDIT
+  DRIVER_CASH
+  FEE_CREDIT
+  /// A driver's 26th or later in the month: recorded, paid nothing.
+  OVER_LIMIT
+  /// A rider who invited a driver: recorded, paid nothing.
+  NONE
+}
+
+enum ReferralRewardStatus {
+  PAID
+  REVERSED
 }
 
 enum ReferralCashbackStatus {

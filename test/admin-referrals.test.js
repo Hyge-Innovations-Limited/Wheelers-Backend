@@ -122,7 +122,7 @@ test('a week of referrals counted by hand: friends, who rode, the cashback, the 
   assert.equal(body.cashback.earnedNgn, 1500);
   assert.equal(body.cashback.earnedForRidesNgn, 1000);
   assert.equal(body.cashback.earnedNoRideNgn, 500);
-  assert.equal(body.rules.rideRewardNgn, 1000);
+  assert.deepEqual(body.rules, { rewardNgn: 500, rideCreditDays: 40, driverMonthlyLimit: 25 });
 
   assert.equal(body.topReferrers[0].name, 'Ada Referrer');
   assert.equal(body.topReferrers[0].code, 'ADA2024');
@@ -184,7 +184,7 @@ test('one person: their code, who brought them, every friend and how far they go
   const one = body.friends.find((f) => f.friend.name === 'Friend One');
   assert.deepEqual([one.status, one.firstRide.fareNgn, one.friendTrips, one.cashback.amountNgn], ['QUALIFIED_RIDE', 3000, 2, 1000]);
   assert.deepEqual(body.cashback.map((c) => [c.type, c.amountNgn, c.forFriend.name]).sort(), [['NO_RIDE_EXPIRED', 500, 'Friend Two'], ['RIDE_QUALIFIED', 1000, 'Friend One']]);
-  assert.equal(body.rules.rideRewardNgn, 1000);
+  assert.deepEqual(body.rules, { rewardNgn: 500, rideCreditDays: 40, driverMonthlyLimit: 25 });
 
   const friend = (await get(`/admin/referrals/people/${ids.f1}`)).body;
   assert.deepEqual([friend.broughtBy.referrer.name, friend.broughtBy.code, friend.code], ['Ada Referrer', 'ADA2024', null]);

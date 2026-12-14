@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { userClient } from '@wheleers/db';
+import { prisma, referralClient, userClient } from '@wheleers/db';
 import { authenticateHttpUser, HttpAuthError } from './authenticate';
 import { createLocalAccessToken, verifyLocalAccessToken, TOKEN_TTL_SECONDS } from '../auth/local';
 import { readJsonBody, sendJson } from './utils';
@@ -212,6 +212,11 @@ export async function handleDeleteAccountRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
+
+    // The number is remembered, hashed, before it is wiped: an account on it again is not new for a referral code.
+    const before = await prisma.user.findUnique({ where: { id: user.id }, select: { phone: true } }).catch(() => null);
+    await referralClient.retirePhone(before?.phone).catch((error) =>
+      console.warn('[account] number not kept for referrals', { userId: user.id, error: error instanceof Error ? error.message : String(error) }));
 
     // Soft-delete: anonymize PII and disable everything
     await userClient.softDelete(user.id);

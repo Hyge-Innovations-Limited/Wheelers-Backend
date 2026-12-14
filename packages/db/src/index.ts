@@ -30,7 +30,10 @@ export { PLATFORM_USER_ID, ensurePlatformWalletId } from './clients/platform-wal
 export { walletSecurityClient } from './clients/wallet-security.client';
 export { groupRideClient }      from './clients/group-ride.client';
 export { complianceClient }     from './clients/compliance.client';
-export { referralClient, REFERRAL_RULES } from './clients/referral.client';
+export { referralClient, REFERRAL_RULES, REFERRAL_REWARD_NGN,
+  REFERRAL_TERMS_URLS, DRIVER_MONTHLY_REFERRAL_LIMIT, lagosMonthKey, phoneHashOf } from './clients/referral.client';
+export type { GrantedReferralReward, ReferralRewardKindName } from './clients/referral.client';
+export { creditBalanceOf, RIDE_CREDIT_DAYS } from './clients/referral-credit';
 export { adminReferralsClient, REFERRAL_STATUSES } from './clients/admin-referrals.client';
 export type { ReferralFilters, ReferralStatusName } from './clients/admin-referrals.client';
 export { chatClient }           from './clients/chat.client';

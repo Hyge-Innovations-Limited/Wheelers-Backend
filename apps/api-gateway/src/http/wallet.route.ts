@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import {
   payoutAmountOf,
+  referralClient,
   walletClient,
   withdrawalClient,
   virtualAccountClient,
@@ -392,6 +393,23 @@ function cashFields(balanceNgn: number) {
   return walletCashFields(balanceNgn);
 }
 
+/**
+ * Referral credit beside the wallet: a rider's ride credit (wallet rides only, each ₦500 with its end date) and a
+ * driver's fee credit (pays their Wheelers fees first). Zero when unreadable: the wallet still answers.
+ */
+async function referralCreditFields(userId: string) {
+  const [ride, feeCreditNgn] = await Promise.all([
+    referralClient.rideCreditsOf(userId).catch(() => ({ totalNgn: 0, credits: [] as Array<{ remainingNgn: number; endsAt: string }> })),
+    referralClient.feeCreditOf(userId).catch(() => 0),
+  ]);
+  return {
+    rideCreditNgn: ride.totalNgn,
+    rideCredits: ride.credits.map((c) => ({ remainingNgn: c.remainingNgn, endsAt: c.endsAt })),
+    rideCreditEndsAt: ride.credits[0]?.endsAt ?? null,
+    feeCreditNgn,
+  };
+}
+
 export async function handleWalletOverviewRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -400,6 +418,7 @@ export async function handleWalletOverviewRoute(
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
     const wallet = await walletClient.findByUserId(user.id);
+    const credit = await referralCreditFields(user.id);
 
     if (!wallet) {
       sendJson(res, 200, {
@@ -410,6 +429,8 @@ export async function handleWalletOverviewRoute(
         withdrawalFeeNgn: WITHDRAWAL_FEE_NGN,
         minWithdrawalNgn: MIN_WITHDRAWAL_REQUEST_NGN,
         ...cashFields(0),
+        spendableNgn: 0,
+        ...credit,
       });
       return;
     }
@@ -428,6 +449,10 @@ export async function handleWalletOverviewRoute(
       minWithdrawalNgn: MIN_WITHDRAWAL_REQUEST_NGN,
       payoutAccount: await payoutAccountFor(deps, user.id),
       ...cashFields(balanceNgn),
+      // Two balances (referral rewards, Timi 14 Dec 2026): the wallet's money (withdrawable as before) and the
+      // referral credit beside it, never added to it. balanceNgn stays what it was for older apps.
+      spendableNgn: balanceNgn,
+      ...credit,
     });
   } catch (error) {
     sendJson(res, 401, {

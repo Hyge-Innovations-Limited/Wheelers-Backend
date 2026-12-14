@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import IORedis from 'ioredis';
-import { ScheduledRideStatus, referralClient, rideClient, scheduledRideClient } from '@wheleers/db';
+import { ScheduledRideStatus, rideClient, scheduledRideClient } from '@wheleers/db';
 import { TOPICS } from '@wheleers/kafka-schemas';
 import { calculateSuggestedFare, readTripDetails, type RideEnv } from '@wheleers/config';
 import type { RideRequestedEvent } from '@wheleers/kafka-schemas';
@@ -64,7 +64,6 @@ async function giveUp(
     }
   }
   await scheduledRideClient.cancel(claimed.id, claimed.riderId, reason === 'window_closed' ? 'whatsapp_window_closed' : 'waited_too_long');
-  await referralClient.releaseRideCashback(claimed.id).catch(() => undefined);
   console.info('[ride-service:dispatcher] ride for later given up', { scheduledRideId: claimed.id, reason });
 }
 

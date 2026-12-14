@@ -441,6 +441,10 @@ a.rlink { display: inline-flex; align-items: center; text-decoration: none; }
 }
 .pay-option.on { border: 2px solid var(--ink); padding: 15px; box-shadow: var(--card-shadow); }
 .pay-option:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Referral ride credit on the pay sheet (as the app): what the wallet pays after the credit. */
+.pay-lines { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r-xl); font-size: 14px; }
+.pay-line { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pay-line.total { color: var(--ink); font-weight: 700; padding-top: 8px; border-top: 1px solid var(--line); }
 .pay-icon { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-family: var(--display); font-weight: 700; font-size: 18px; }
 .pay-icon.naira { background: var(--orange-soft); color: var(--orange-ink); }
 .pay-icon.xlm { background: var(--ink); color: var(--on-ink); }

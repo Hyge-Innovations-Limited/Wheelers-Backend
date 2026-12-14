@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { prisma, referralClient } from "@wheleers/db";
+import { prisma, referralClient, REFERRAL_TERMS_URLS } from "@wheleers/db";
 import { authenticateHttpUser } from "./authenticate";
 import { readJsonBody, sendJson } from "./utils";
 import { getNumber, getString, isRecord } from "../utils/object";
@@ -26,6 +26,8 @@ function appLinkOf(code: string | null | undefined, deps: ReferralRouteDeps): st
 
 /** A code from an invite link is added with nothing typed only to an account this new. */
 export const AUTO_REFERRAL_WITHIN_MS = 24 * 60 * 60 * 1000;
+
+/** The short referral terms pages (Timi, 14 Dec 2026): one line in the app and the chat, these for the details. */
 
 /** The most friends one list answers when the app asks for all of them. */
 export const REFERRAL_LIST_ALL = 500;
@@ -75,6 +77,14 @@ function mapReferralItem(
     settledAt: referral.settledAt?.toISOString() ?? null,
     usedToUnlockCashbackId: referral.usedToUnlockCashbackId ?? null,
     unlockedAmountNgn: decimalToNumber(referral.unlockedAmountNgn),
+    // What it earned (referral rewards): RIDE_CREDIT | DRIVER_CASH | FEE_CREDIT | OVER_LIMIT | NONE, PAID | REVERSED.
+    reward: referral.reward
+      ? {
+          kind: referral.reward.kind,
+          amountNgn: decimalToNumber(referral.reward.amountNgn) ?? 0,
+          status: referral.reward.status,
+        }
+      : null,
   };
 }
 
@@ -114,6 +124,9 @@ export async function handleGetReferralSummaryRoute(
       appLink: appLinkOf(summary.code, deps),
       // Whether someone else's code is already on this account: one per person.
       hasAppliedCode: await referralClient.hasAppliedCode(user.id),
+      // The short terms page for how this person is rewarded (a driver's, or a rider's), and both.
+      termsUrl: summary.asDriver ? REFERRAL_TERMS_URLS.drivers : REFERRAL_TERMS_URLS.riders,
+      termsUrls: REFERRAL_TERMS_URLS,
     });
   } catch (error) {
     sendJson(res, 400, {
@@ -282,39 +295,38 @@ export async function handleListReferralCashbackRoute(
   }
 }
 
-export async function handlePreviewReferralRideCashbackRoute(
+/** GET /referrals/me/credit-history: ride credit and fee credit lines (added, used, ended), newest first. */
+export async function handleReferralCreditHistoryRoute(
   req: IncomingMessage,
   res: ServerResponse,
   deps: ReferralRouteDeps,
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
-    const rawBody = await readJsonBody(req);
-    if (!isRecord(rawBody)) {
-      sendJson(res, 400, { error: "Body must be a JSON object" });
-      return;
-    }
-
-    const fareNgn = getNumber(rawBody, "fareNgn");
-    if (fareNgn === undefined || fareNgn <= 0) {
-      sendJson(res, 400, { error: "fareNgn must be greater than zero" });
-      return;
-    }
-
-    const requestedAmountNgn = getNumber(rawBody, "requestedAmountNgn");
-    const preview = await referralClient.previewRideCashback({
-      userId: user.id,
-      fareNgn,
-      requestedAmountNgn,
-    });
-
-    sendJson(res, 200, preview);
+    sendJson(res, 200, { items: await referralClient.creditHistory(user.id) });
   } catch (error) {
-    sendJson(res, 400, {
-      error:
-        error instanceof Error
-          ? error.message
-          : "Could not preview referral cashback.",
-    });
+    sendJson(res, 400, { error: error instanceof Error ? error.message : "Could not load credit history." });
+  }
+}
+
+/**
+ * GET /referrals/me/credit-used?rideId=: the referral credit this person spent on one ride (ride credit as its rider,
+ * fee credit as its driver), for the receipt's "Ride credit" and the payout's "Fee credit" line. Zero until it is paid.
+ */
+export async function handleReferralCreditUsedRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ReferralRouteDeps,
+): Promise<void> {
+  try {
+    const user = await authenticateHttpUser(req, deps.jwtSecret);
+    const rideId = new URL(req.url ?? "/", "http://local").searchParams.get("rideId") ?? "";
+    if (!/^[0-9a-fA-F-]{36}$/.test(rideId)) {
+      sendJson(res, 400, { error: "rideId is required" });
+      return;
+    }
+    sendJson(res, 200, await referralClient.creditUsedOnRide(user.id, rideId));
+  } catch (error) {
+    sendJson(res, 400, { error: error instanceof Error ? error.message : "Could not load credit used." });
   }
 }
