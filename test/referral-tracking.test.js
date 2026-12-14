@@ -74,6 +74,13 @@ test('a friend who rides is marked as having ridden; switched off, nobody is pai
   assert.equal(summary.rideCreditNgn, 0);
 });
 
+test('a ride that ended more than a week ago is left to the trip-ended event (the safety net looks back 7 days)', async () => {
+  const { referral, friend } = await referred(new Date(Date.now() - 20 * 86_400_000));
+  await completedRide(friend.id, new Date(Date.now() - 10 * 86_400_000));
+  await referralClient.rewardWaitingReferrals(new Date());
+  assert.equal((await prisma.referral.findUnique({ where: { id: referral.id } })).status, 'PENDING');
+});
+
 test('a friend who has not ridden keeps waiting: there is no deadline', async () => {
   const { owner, referral } = await referred(new Date(Date.now() - 90 * 86_400_000));
   await referralClient.rewardWaitingReferrals(new Date());
@@ -110,8 +117,8 @@ test('REFERRAL_REWARDS=on: the safety net gives ₦500 ride credit for a first r
 test('a friend who rode is found however many others are still waiting (it read only the oldest)', async () => {
   // Five friends yet to ride, all older than the one who rode, and room for five.
   for (let i = 0; i < 5; i += 1) await referred(new Date(Date.UTC(2001, 0, 1 + i)));
-  const { friend, referral } = await referred(new Date(Date.UTC(2002, 0, 1)));
-  await completedRide(friend.id, new Date(Date.UTC(2002, 0, 3)));
+  const { friend, referral } = await referred(new Date(Date.now() - 3 * 86_400_000));
+  await completedRide(friend.id, new Date(Date.now() - 86_400_000));
   await referralClient.rewardWaitingReferrals(new Date(), 5);
   assert.equal((await prisma.referral.findUnique({ where: { id: referral.id } })).status, 'QUALIFIED_RIDE');
 });

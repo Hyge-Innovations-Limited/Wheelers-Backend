@@ -526,6 +526,8 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
       const sameTrip = planned && planned.pickupAddress === meta.pickupAddress && planned.destAddress === meta.destinationAddress;
       const road = sameTrip ? (planned.route as { coordinates?: Array<{ lat: number; lng: number }> } | undefined)?.coordinates : undefined;
       const line = Array.isArray(road) ? road.filter((p) => typeof p?.lat === 'number' && typeof p?.lng === 'number') : [];
+      // Started now, read below: overlaps the other reads instead of adding to them.
+      const rideCredit = rideCreditOf(userId);
       return {
         phase: 'offers' as const, rideId, balanceNgn, route, offerNgn: meta.offerNgn,
         // The waiting screen: drivers the price went out to, and when the search closes.
@@ -545,7 +547,7 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         // Paying the driver in cash (Timi, 18 Nov 2026): the pay sheet offers it while this is true.
         cash: await cashAllowedFor(userId),
         // Referral ride credit: it pays part of a wallet ride at the end (never a cash or XLM ride).
-        rideCreditNgn: await rideCreditOf(userId),
+        rideCreditNgn: await rideCredit,
         minOfferNgn: validateRiderOffer(0, meta.suggestedFareNgn).minOfferNgn,
         // All the page says about offers: how many are waiting in the chat, and the way back to it.
         offerCount: bids.length,

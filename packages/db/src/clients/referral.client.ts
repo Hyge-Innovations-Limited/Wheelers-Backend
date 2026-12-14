@@ -33,6 +33,9 @@ export const REFERRAL_TERMS_URLS = {
   drivers: 'https://www.wheelersng.com/referrals/drivers',
 } as const;
 
+/** How far back the 5-minute safety net looks for ended rides (the trip-ended event pays at once). */
+const SAFETY_NET_DAYS = 7;
+
 export const RIDE_CREDIT_REMIND_DAYS = 3;
 /** Kept on new referrals for the columns; nothing ends a referral any more (a friend may ride any time). */
 const REFERRAL_REWARD_DAYS = 30;
@@ -472,27 +475,29 @@ export const referralClient = {
   },
 
   /**
-   * The safety net, every few minutes: waiting referrals whose person has a paid, ended ride since the code was added
-   * (as a rider, or as the driver), oldest first. Anything a missed or early event left is completed here.
+   * The safety net, every few minutes: rides that ended in the last week (as rider, or as the driver) of people whose
+   * referral is still waiting, each person's earliest such ride, oldest referral first. It starts from recent rides
+   * (indexed by when they ended), so it costs the same however many invitations never ride. The trip-ended event
+   * pays almost every reward at once; this catches what a missed or early event left.
    */
   async rewardWaitingReferrals(now = new Date(), limit = 100): Promise<GrantedReferralReward[]> {
+    const since = new Date(now.getTime() - SAFETY_NET_DAYS * 86_400_000);
     const rows = await prisma.$queryRaw<Array<{ rideId: string }>>`
-      SELECT first_ride.id AS "rideId"
-      FROM "Referral" r
-      CROSS JOIN LATERAL (
-        SELECT ride.id FROM "Ride" ride
-        WHERE (ride."riderId" = r."referredUserId"
-               OR ride."driverId" = (SELECT d.id FROM "Driver" d WHERE d."userId" = r."referredUserId" LIMIT 1))
-          AND ride.status = 'COMPLETED'
+      SELECT waiting."rideId" FROM (
+        SELECT DISTINCT ON (r.id) r.id AS "referralId", r."appliedAt", ride.id AS "rideId"
+        FROM "Ride" ride
+        LEFT JOIN "Driver" d ON d.id = ride."driverId"
+        JOIN "Referral" r ON r.status = 'PENDING'
+          AND (r."referredUserId" = ride."riderId" OR r."referredUserId" = d."userId")
+        WHERE ride.status = 'COMPLETED'
+          AND ride."completedAt" >= ${since} AND ride."completedAt" <= ${now}
           AND ride."completedAt" >= r."appliedAt"
           AND ride."groupRole" IS NULL AND ride."groupTripId" IS NULL
           AND (ride."paymentMethod" <> 'WALLET'
                OR EXISTS (SELECT 1 FROM "RideHold" h WHERE h."rideId" = ride.id AND h.status = 'CHARGED'))
-        ORDER BY ride."completedAt" ASC
-        LIMIT 1
-      ) first_ride
-      WHERE r.status = 'PENDING' AND r."appliedAt" <= ${now}
-      ORDER BY r."appliedAt" ASC
+        ORDER BY r.id, ride."completedAt" ASC
+      ) waiting
+      ORDER BY waiting."appliedAt" ASC
       LIMIT ${limit}`;
     const granted: GrantedReferralReward[] = [];
     for (const row of rows) {

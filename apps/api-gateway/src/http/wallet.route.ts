@@ -417,8 +417,8 @@ export async function handleWalletOverviewRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
-    const wallet = await walletClient.findByUserId(user.id);
-    const credit = await referralCreditFields(user.id);
+    // The referral credit is read alongside the wallet, not after it: this is opened on every app start.
+    const [wallet, credit] = await Promise.all([walletClient.findByUserId(user.id), referralCreditFields(user.id)]);
 
     if (!wallet) {
       sendJson(res, 200, {
