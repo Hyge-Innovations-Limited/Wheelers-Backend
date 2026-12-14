@@ -307,7 +307,7 @@ import { TripRecordingStorage } from "./storage/trip-recording-storage";
 import { handleTripRecordingRoute, sweepTripRecordings } from "./http/trip-recording.route";
 import { handleAdminChatRoute } from "./http/admin-chat.route";
 import { startReferralJobs } from "./referrals/jobs";
-import { handleReferralJoinRoute } from "./referrals/join-page";
+import { handleInviteMatchRoute, handleReferralJoinRoute } from "./referrals/join-page";
 import { clientIp } from "./utils/client-ip";
 import { handlePasskeyRoute } from "./http/passkey.route";
 
@@ -1211,7 +1211,16 @@ async function bootstrap(): Promise<void> {
 
     // The rider app's invite link: a page that opens the app with the code, or the store.
     if (url.pathname.startsWith("/join/") && req.method === "GET") {
-      handleReferralJoinRoute(req, res, url.pathname.slice("/join/".length));
+      await handleReferralJoinRoute(req, res, url.pathname.slice("/join/".length), {
+        redisClient: redisCommandClient,
+        secret: gatewayEnv.JWT_SECRET,
+      });
+      return;
+    }
+
+    // A new iPhone install: was an invite tapped from here in the last hour?
+    if (url.pathname === "/referrals/invite-match" && req.method === "GET") {
+      await handleInviteMatchRoute(req, res, { redisClient: redisCommandClient, secret: gatewayEnv.JWT_SECRET });
       return;
     }
 

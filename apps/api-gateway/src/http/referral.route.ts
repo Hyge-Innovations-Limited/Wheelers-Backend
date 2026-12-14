@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { referralClient } from "@wheleers/db";
+import { prisma, referralClient } from "@wheleers/db";
 import { authenticateHttpUser } from "./authenticate";
 import { readJsonBody, sendJson } from "./utils";
 import { getNumber, getString, isRecord } from "../utils/object";
@@ -23,6 +23,9 @@ function appLinkOf(code: string | null | undefined, deps: ReferralRouteDeps): st
     return null;
   }
 }
+
+/** A code from an invite link is added with nothing typed only to an account this new. */
+export const AUTO_REFERRAL_WITHIN_MS = 24 * 60 * 60 * 1000;
 
 /** The most friends one list answers when the app asks for all of them. */
 export const REFERRAL_LIST_ALL = 500;
@@ -194,6 +197,17 @@ export async function handleApplyReferralCodeRoute(
     // The Activity page shows the code they entered, worked or not.
     noteRequestDetail(res, referralClient.normalizeCode(code));
 
+    // { auto: true }: a code from an invite link the app adds with nothing typed (Timi, 14 Dec 2026).
+    // Only for an account made in the last day: an older one adds a code by typing it, as before.
+    const auto = rawBody["auto"] === true;
+    if (auto) {
+      const account = await prisma.user.findUnique({ where: { id: user.id }, select: { createdAt: true } });
+      if (!account || Date.now() - account.createdAt.getTime() > AUTO_REFERRAL_WITHIN_MS) {
+        sendJson(res, 400, { error: "This account is too old to add a referral code from a link." });
+        return;
+      }
+    }
+
     const result = await referralClient.applyCode({
       referredUserId: user.id,
       code,
@@ -202,7 +216,7 @@ export async function handleApplyReferralCodeRoute(
     logActivity({
       userId: user.id,
       eventType: "referral_code_applied",
-      metadata: { code },
+      metadata: auto ? { code, via: "link" } : { code },
     });
 
     sendJson(res, 201, {

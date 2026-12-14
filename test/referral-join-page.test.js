@@ -12,11 +12,25 @@ const { randomUUID } = require('node:crypto');
 const { prisma, referralClient } = require('@wheleers/db');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 const {
-  referralAppLink, joinCodeOf, openAppHref, handleReferralJoinRoute, PLAY_STORE_URL, APP_STORE_URL,
+  referralAppLink, joinCodeOf, openAppHref, handleReferralJoinRoute, handleInviteMatchRoute, playStoreUrl,
+  PLAY_STORE_URL, APP_STORE_URL, APP_STORE_APP_URL, inviteTapKey,
 } = require('../apps/api-gateway/dist/referrals/join-page.js');
 const {
-  handleGetReferralSummaryRoute, handleSetReferralCodeRoute, handleListReferralReferralsRoute,
+  handleGetReferralSummaryRoute, handleSetReferralCodeRoute, handleListReferralReferralsRoute, handleApplyReferralCodeRoute,
 } = require('../apps/api-gateway/dist/http/referral.route.js');
+
+/** Redis as the routes use it: get, set with a lifetime, del. */
+function fakeRedis() {
+  const map = new Map();
+  return {
+    map,
+    get: async (key) => (map.has(key) ? map.get(key).value : null),
+    set: async (key, value, ttl) => { map.set(key, { value, ttl }); },
+    del: async (key) => { map.delete(key); },
+  };
+}
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) WhatsApp';
+const ANDROID = 'Mozilla/5.0 (Linux; Android 14) Mobile';
 
 const SECRET = 'test-secret-for-the-referral-join-page';
 const BASE = 'https://app.wheelersng.com';
@@ -53,10 +67,12 @@ test('the invite link is app.wheelersng.com/join/CODE, tidied, whatever the base
   assert.equal(joinCodeOf(''), '');
 });
 
-test('Open Wheelers: an Android intent that falls back to Google Play, the app link elsewhere', () => {
+test('Open Wheelers: an Android intent that falls back to Google Play carrying the code, the app link elsewhere', () => {
+  assert.equal(playStoreUrl('TIMI'), `${PLAY_STORE_URL}&referrer=wheelers_ref%3DTIMI`);
+  assert.equal(playStoreUrl(''), PLAY_STORE_URL);
   const android = openAppHref('TIMI', true);
   assert.ok(android.startsWith('intent://join/TIMI#Intent;scheme=wheelersdriver;package=com.timmy133.wheelers.driver;'), android);
-  assert.ok(android.includes(`S.browser_fallback_url=${encodeURIComponent(PLAY_STORE_URL)}`));
+  assert.ok(android.includes(`S.browser_fallback_url=${encodeURIComponent(playStoreUrl('TIMI'))}`));
   assert.ok(android.endsWith(';end'));
   assert.equal(openAppHref('TIMI', false), 'wheelersdriver://join/TIMI');
 });
@@ -144,5 +160,80 @@ test('the list: the last 30 as before, everyone with ?all=1, first names only', 
     assert.equal((await get('?all=yes')).items.length, 30, 'only all=1 asks for everyone');
   } finally {
     list.close();
+  }
+});
+
+test('the page moves on by itself: Android to the app or Play, iPhone to the App Store app, a computer stays', async () => {
+  const server = await serve((req, res) => handleReferralJoinRoute(req, res, req.url.slice('/join/'.length)));
+  const page = async (ua) => (await fetch(`${server.url}/join/TIMI`, { headers: { 'user-agent': ua } })).text();
+  try {
+    const android = await page(ANDROID);
+    assert.ok(android.includes(`location.href=${JSON.stringify(openAppHref('TIMI', true))}`));
+    assert.ok(android.includes(`href="${playStoreUrl('TIMI').replace(/&/g, '&amp;')}"`), 'the Play button carries the code too');
+    assert.ok((await page(IPHONE)).includes(`location.href=${JSON.stringify(APP_STORE_APP_URL)}`));
+    assert.ok(!(await page('Mozilla/5.0 (Macintosh)')).includes('location.href='));
+  } finally {
+    server.close();
+  }
+});
+
+test('an iPhone tap is kept an hour under a hash of its address and answered once, to an iPhone asking', async () => {
+  const redis = fakeRedis();
+  const deps = { redisClient: redis, secret: SECRET };
+  const join = await serve((req, res) => handleReferralJoinRoute(req, res, req.url.slice('/join/'.length), deps));
+  const match = await serve((req, res) => handleInviteMatchRoute(req, res, deps));
+  const tap = (code, ua, ip) => fetch(`${join.url}/join/${code}`, { headers: { 'user-agent': ua, 'x-forwarded-for': ip } });
+  const ask = async (ip, os = 'ios') => (await (await fetch(`${match.url}/referrals/invite-match?os=${os}`, { headers: { 'x-forwarded-for': ip } })).json()).code;
+  try {
+    await tap('timi', IPHONE, '102.89.1.1');
+    const key = inviteTapKey('102.89.1.1', SECRET);
+    assert.equal(redis.map.get(key).value, 'TIMI');
+    assert.equal(redis.map.get(key).ttl, 3600);
+    assert.ok(![...redis.map.keys()].some((k) => k.includes('102.89')), 'the address itself is never stored');
+    assert.equal(await ask('102.89.1.2'), null, 'another address');
+    assert.equal(await ask('102.89.1.1', 'android'), null, 'not an iPhone asking');
+    assert.equal(await ask('102.89.1.1'), 'TIMI');
+    assert.equal(await ask('102.89.1.1'), null, 'once');
+
+    await tap('ADA1', ANDROID, '102.89.1.3');
+    assert.equal(redis.map.size, 0, 'Android taps are not kept: Play carries the code');
+    await tap('AB', IPHONE, '102.89.1.4');
+    assert.equal(redis.map.size, 0, 'not a code');
+
+    // Two different codes from one address in the hour (a shared network): nobody gets either.
+    await tap('TIMI', IPHONE, '102.89.1.5');
+    await tap('TIMI', IPHONE, '102.89.1.5');
+    assert.equal(await ask('102.89.1.5'), 'TIMI', 'the same code twice is still that code');
+    await tap('TIMI', IPHONE, '102.89.1.6');
+    await tap('ADA1', IPHONE, '102.89.1.6');
+    await tap('TIMI', IPHONE, '102.89.1.6');
+    assert.equal(await ask('102.89.1.6'), null);
+  } finally {
+    join.close();
+    match.close();
+  }
+});
+
+test('a code from a link is added with nothing typed only to an account made in the last day; typing is as before', async () => {
+  const referrer = await person('Link Referrer');
+  const { code } = await referralClient.setCustomCode(referrer.id, `A${Math.random().toString(36).slice(2, 9).toUpperCase()}`);
+  const fresh = await person('Fresh Rider');
+  const old = await person('Old Rider');
+  await prisma.user.update({ where: { id: old.id }, data: { createdAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) } });
+  const apply = await serve((req, res) => handleApplyReferralCodeRoute(req, res, { jwtSecret: SECRET }));
+  const send = (userId, body) => fetch(apply.url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${local.createLocalAccessToken(userId, SECRET, 3600)}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    const refused = await send(old.id, { code, auto: true });
+    assert.equal(refused.status, 400);
+    assert.equal(await prisma.referral.count({ where: { referredUserId: old.id } }), 0);
+    assert.equal((await send(fresh.id, { code, auto: true })).status, 201);
+    assert.equal((await prisma.referral.findUnique({ where: { referredUserId: fresh.id } })).referrerId, referrer.id);
+    assert.equal((await send(old.id, { code })).status, 201, 'typed, an older account still adds one');
+  } finally {
+    apply.close();
   }
 });
