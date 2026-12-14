@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { CURRENT_PRICING_VERSION, pricingVersionOf, type PricingVersion } from '@wheleers/config';
+import { CURRENT_PRICING_VERSION, currentPricingVersion, pricingVersionOf, type PricingVersion } from '@wheleers/config';
 import { driverPresence } from './driver-presence';
 import { prisma } from '../prisma';
 import type { RidePaymentMethod, RideStatus, RideStopStatus, RideStopType } from '@prisma/client';
@@ -351,7 +351,7 @@ export const rideClient = {
       // The rider's first price is kept for good; riderOfferNgn is overwritten by counter offers.
       const ride = await tx.ride.create({
         data: {
-          pricingVersion: CURRENT_PRICING_VERSION,
+          pricingVersion: currentPricingVersion(),
           ...rideData,
           ...(rideData.riderOfferNgn !== undefined ? { firstRiderOfferNgn: new Prisma.Decimal(rideData.riderOfferNgn) } : {}),
         },

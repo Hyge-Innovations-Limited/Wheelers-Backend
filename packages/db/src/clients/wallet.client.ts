@@ -574,6 +574,7 @@ export const walletClient = {
               whatsappFeeNgn: fees.whatsappFeeNgn,
               vatNgn: fees.vatNgn,
               stateLevyNgn: fees.stateLevyNgn,
+              rideBonusNgn: fees.rideBonusNgn,
               // Old name of the booking fee, for readers of older rows.
               serviceFeeNgn: fees.bookingFeeNgn,
             },
@@ -723,6 +724,7 @@ export const walletClient = {
                 whatsappFeeNgn: fees.whatsappFeeNgn,
                 vatNgn: fees.vatNgn,
                 stateLevyNgn: fees.stateLevyNgn,
+                rideBonusNgn: fees.rideBonusNgn,
                 serviceFeeNgn: fees.bookingFeeNgn,
                 driverWalletId: driverWallet.id,
               } as Prisma.InputJsonValue,

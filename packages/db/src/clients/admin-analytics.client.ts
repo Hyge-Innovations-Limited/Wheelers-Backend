@@ -1,4 +1,4 @@
-import { formatTripId, LAUNCH_ZONES, OUTSIDE_ZONES_LABEL, parseTripId, pricingVersionOf, type PricingVersion } from '@wheleers/config';
+import { formatTripId, LAUNCH_ZONES, OUTSIDE_ZONES_LABEL, parseTripId, pricingVersionOf, RIDE_BONUS_NGN, type PricingVersion } from '@wheleers/config';
 import { prisma } from '../prisma';
 import { PLATFORM_USER_ID } from './platform-wallet';
 
@@ -705,8 +705,10 @@ async function trips(f: AnalyticsFilters, status: TripStatusFilter, t: TableQuer
         negotiateSeconds: r.negotiate_secs == null ? null : Math.max(0, Math.round(Number(r.negotiate_secs))),
         messagesToBook: r.messages_to_book == null ? null : Number(r.messages_to_book),
         fareNgn: fare,
-        // Versions 4 and 5: the trip fare is the fare after the WhatsApp fee (VAT comes out of it). Earlier: after the booking fee, and (2, 3) its VAT.
-        tripFareNgn: pricingVersion >= 4
+        // Version 6: the fare less the ₦300 Ride bonus (the driver's). Versions 4 and 5: the fare after the WhatsApp fee (VAT comes out of it). Earlier: after the booking fee, and (2, 3) its VAT.
+        tripFareNgn: pricingVersion === 6
+          ? (fare != null ? num(fare - Math.min(RIDE_BONUS_NGN, Math.max(0, fare))) : null)
+          : pricingVersion >= 4
           ? (fare != null ? num(fare - (optNum(r.whatsapp_fee_ngn) ?? 0)) : null)
           : fare != null && serviceFee != null && vat != null ? num(fare - serviceFee - (pricingVersion !== 1 ? vat : 0)) : null,
         pricingVersion,

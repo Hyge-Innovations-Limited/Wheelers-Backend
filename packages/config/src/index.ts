@@ -69,7 +69,7 @@ export {
   validateRiderOffer,
   validateDriverOffer,
   calculateRideFees, splitPlatformTotal, driverShareNgn, driverRatePerKmNgn,
-  CURRENT_PRICING_VERSION, pricingVersionOf, WHATSAPP_FEE_NGN, MIN_OFFER_SHARE, MAX_COUNTER_SHARE, MARKET_RATE_PER_KM_NGN,
+  CURRENT_PRICING_VERSION, currentPricingVersion, RIDE_BONUS_NGN, pricingVersionOf, WHATSAPP_FEE_NGN, MIN_OFFER_SHARE, MAX_COUNTER_SHARE, MARKET_RATE_PER_KM_NGN,
   fareFromRatePerKmNgn, fareFromTripFareNgn, tripFareNgn, offerLimitsNgn, rateLimitsPerKmNgn,
   recommendedRatePerKmNgn, trafficFactorOn, demandFactorOn,
   getPricingSettings, setPricingSettings, normalizePricingSettings, DEFAULT_PRICING_SETTINGS, LIVE_PRICING_BASELINE, CEILING_ABOVE_NGN,

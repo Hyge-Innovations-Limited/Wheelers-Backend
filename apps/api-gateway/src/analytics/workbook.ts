@@ -234,7 +234,7 @@ async function tripsSheet(book: ExcelJS.Workbook, f: AnalyticsFilters, status: '
     { header: 'State levy', key: 'stateLevyNgn', format: NAIRA },
     { header: 'Platform total', key: 'platformTotalNgn', format: NAIRA },
     { header: 'Driver payout', key: 'driverPayoutNgn', format: NAIRA },
-    { header: 'Pricing', key: 'pricingVersion', format: WHOLE, width: 9, note: '1: 4% commission, VAT from the driver. 2: 10% commission, VAT added to the fare. 3: 5% commission and the ₦300 WhatsApp fee. 4 (from 3 Nov 2026): no booking fee; the ₦300 WhatsApp fee off the fare, then VAT, the levy and 5% commission from the rest. 5 (from 8 Dec 2026): as 4, with 3.5% commission.' },
+    { header: 'Pricing', key: 'pricingVersion', format: WHOLE, width: 9, note: '1: 4% commission, VAT from the driver. 2: 10% commission, VAT added to the fare. 3: 5% commission and the ₦300 WhatsApp fee. 4 (from 3 Nov 2026): no booking fee; the ₦300 WhatsApp fee off the fare, then VAT, the levy and 5% commission from the rest. 5 (from 8 Dec 2026): as 4, with 3.5% commission. 6 (Ride bonus switch): 5% commission and the ₦30 levy from the fare less ₦300; no VAT, no WhatsApp fee; the ₦300 is the driver\'s Ride bonus.' },
     { header: 'Split estimated', key: 'feeSplitEstimated', width: 15 },
     { header: 'Distance km', key: 'distanceKm', format: '#,##0.0' },
     { header: 'Trip minutes', key: 'minutes', format: WHOLE },

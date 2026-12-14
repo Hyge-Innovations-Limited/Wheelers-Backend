@@ -31,18 +31,29 @@ import { holidayOn } from './calendar';
 import { candidateFares, chooseFare, getPricingMlModel, steadyDraw } from './pricing-ml';
 import { PRICING_AREAS, pricingAreaOf, type PricingAreaKey } from './pricing-areas';
 
-export type PricingVersion = 1 | 2 | 3 | 4 | 5;
+export type PricingVersion = 1 | 2 | 3 | 4 | 5 | 6;
+/** The version with the Ride bonus switch off (and the fallback for an unknown version). */
 export const CURRENT_PRICING_VERSION: PricingVersion = 5;
 
 /**
+ * The version a ride requested now is stamped with: 6 (5% commission, no VAT
+ * or WhatsApp fee, the ₦300 back to the driver as a Ride bonus; Timi, 15 Dec
+ * 2026) with DRIVER_RIDE_BONUS=on, else 5. A ride keeps its stamp, so rides
+ * already under way when the switch moves settle as they were agreed.
+ */
+export function currentPricingVersion(): PricingVersion {
+  return (process.env.DRIVER_RIDE_BONUS ?? '').trim().toLowerCase() === 'on' ? 6 : CURRENT_PRICING_VERSION;
+}
+
+/**
  * A ride's pricing version as stored or sent (a number, a string, or
- * nothing): 1 to 5. A ride with none was priced before versions were
- * kept, the version 2 rules; anything unknown is today's.
+ * nothing): 1 to 6. A ride with none was priced before versions were
+ * kept, the version 2 rules; anything unknown is version 5.
  */
 export function pricingVersionOf(value: unknown): PricingVersion {
   if (value === null || value === undefined || value === '') return 2;
   const n = Number(value);
-  return n === 1 || n === 2 || n === 3 || n === 4 || n === 5 ? n : CURRENT_PRICING_VERSION;
+  return n === 1 || n === 2 || n === 3 || n === 4 || n === 5 || n === 6 ? n : CURRENT_PRICING_VERSION;
 }
 
 /** The recommended rate per km on a free road. */
@@ -89,13 +100,15 @@ export const SERVICE_FEE_NGN = BOOKING_FEE_NGN; // the booking fee's old name
  */
 export const COMMISSION_RATE = 0.035;
 export const PLATFORM_FEE_RATE = COMMISSION_RATE; // old name
-/** Versions 3 and 4 (21 Oct to 8 Dec 2026): 5% of the trip fare. */
+/** Versions 3 and 4 (21 Oct to 8 Dec 2026), and 6 (the Ride bonus): 5% of the trip fare. */
 const V3_COMMISSION_RATE = 0.05;
+/** Version 6: the ₦300 of every fare that is the driver's, shown to them as the Ride bonus. */
+export const RIDE_BONUS_NGN = 300;
 /** Version 2 (10 to 21 Oct 2026): 10% of the trip fare. */
 const V2_COMMISSION_RATE = 0.1;
 /** Version 3: a flat ₦300 from the driver on every ride, the WhatsApp fee. */
 export const WHATSAPP_FEE_NGN = 300;
-const commissionRateOf = (version: PricingVersion) => (version === 1 ? V1_COMMISSION_RATE : version === 2 ? V2_COMMISSION_RATE : version === 3 || version === 4 ? V3_COMMISSION_RATE : COMMISSION_RATE);
+const commissionRateOf = (version: PricingVersion) => (version === 1 ? V1_COMMISSION_RATE : version === 2 ? V2_COMMISSION_RATE : version === 3 || version === 4 || version === 6 ? V3_COMMISSION_RATE : COMMISSION_RATE);
 /** Versions 4 and 5 take a fare apart the same way (the WhatsApp fee off the fare, then VAT, the levy and commission from the rest); only the commission rate differs. */
 const feeOffTheFare = (version: PricingVersion) => version === 4 || version === 5;
 const whatsappFeeOf = (version: PricingVersion) => (version === 3 ? WHATSAPP_FEE_NGN : 0);
@@ -1741,6 +1754,8 @@ export type RideFeeBreakdown = {
   /** 7.5% of the trip fare, paid by the rider inside the fare. (Versions 1 and 4: taken from the driver's share.) */
   vatNgn: number;
   stateLevyNgn: number;
+  /** Version 6: the ₦300 of the fare that goes to the driver, shown as the Ride bonus. Other versions: 0. */
+  rideBonusNgn: number;
   /** Everything that is not the driver's: booking fee + commission + WhatsApp fee + VAT + levy. */
   platformTotalNgn: number;
   driverPayoutNgn: number;
@@ -1753,7 +1768,10 @@ export type RideFeeBreakdown = {
 };
 
 /**
- * fareNgn = the agreed fare: what the rider pays. Version 5 (now, from
+ * fareNgn = the agreed fare: what the rider pays. Version 6 (DRIVER_RIDE_BONUS=on,
+ * Timi 15 Dec 2026): the trip fare is the fare less ₦300; the driver gives up 5%
+ * of it and the ₦30 levy, and keeps the ₦300 as the Ride bonus. No VAT, no
+ * WhatsApp fee (₦3,300 → 3,000 − 150 − 30 + 300 = ₦3,120). Version 5 (from
  * 2026-12-08): as version 4 with 3.5% commission (₦3,300 → 3,000 − 225 − 30 −
  * 105 = ₦2,640). Version 4 (2026-11-03 to 12-08): no booking fee. The ₦300 WhatsApp fee comes off the fare; VAT
  * 7.5%, the ₦30 levy and 5% commission are all taken from what is left, and the
@@ -1765,9 +1783,9 @@ export type RideFeeBreakdown = {
  * 10% commission and no WhatsApp fee. Version 1 (before 2026-10-10): booking
  * fee off, then 4% commission, 7.5% VAT and the levy all from the driver's share.
  */
-export function calculateRideFees(fareNgn: number, version: PricingVersion = CURRENT_PRICING_VERSION): RideFeeBreakdown {
+export function calculateRideFees(fareNgn: number, version: PricingVersion = currentPricingVersion()): RideFeeBreakdown {
   const fare = round2(fareNgn);
-  const bookingFeeNgn = feeOffTheFare(version) ? 0 : Math.min(bookingFeeOf(version), Math.max(0, fare));
+  const bookingFeeNgn = feeOffTheFare(version) || version === 6 ? 0 : Math.min(bookingFeeOf(version), Math.max(0, fare));
   const afterFee = round2(fare - bookingFeeNgn);
 
   let share: number;
@@ -1775,6 +1793,7 @@ export function calculateRideFees(fareNgn: number, version: PricingVersion = CUR
   let vatNgn: number;
   let stateLevyNgn = LAGOS_STATE_FEE_NGN;
   let whatsappFeeNgn = whatsappFeeOf(version);
+  let rideBonusNgn = 0;
   /** What the driver's own deductions come out of. */
   let driverBase: number;
   /** The deductions that are the driver's, in the order they shrink on a fare too small to carry them. */
@@ -1786,6 +1805,15 @@ export function calculateRideFees(fareNgn: number, version: PricingVersion = CUR
     vatNgn = round2(share * VAT_RATE);
     driverBase = share;
     driverLines = round2(commissionNgn + vatNgn + stateLevyNgn);
+  } else if (version === 6) {
+    rideBonusNgn = Math.min(RIDE_BONUS_NGN, Math.max(0, fare));
+    share = round2(fare - rideBonusNgn);
+    vatNgn = 0;
+    whatsappFeeNgn = 0;
+    commissionNgn = round2(share * commissionRateOf(version));
+    // The bonus is the driver's too: the levy and commission may come out of it on a tiny fare, never more.
+    driverBase = fare;
+    driverLines = round2(commissionNgn + stateLevyNgn);
   } else if (feeOffTheFare(version)) {
     whatsappFeeNgn = Math.min(WHATSAPP_FEE_NGN, Math.max(0, fare));
     share = round2(fare - whatsappFeeNgn);
@@ -1813,7 +1841,9 @@ export function calculateRideFees(fareNgn: number, version: PricingVersion = CUR
 
   const driverPayoutNgn = version === 1
     ? Math.max(0, round2(share - commissionNgn - vatNgn - stateLevyNgn))
-    : feeOffTheFare(version)
+    : version === 6
+      ? Math.max(0, round2(share + rideBonusNgn - commissionNgn - stateLevyNgn))
+      : feeOffTheFare(version)
       ? Math.max(0, round2(share - vatNgn - stateLevyNgn - commissionNgn))
       : Math.max(0, round2(share - commissionNgn - whatsappFeeNgn - stateLevyNgn));
   const platformTotalNgn = round2(fare - driverPayoutNgn);
@@ -1826,6 +1856,7 @@ export function calculateRideFees(fareNgn: number, version: PricingVersion = CUR
     whatsappFeeNgn,
     vatNgn,
     stateLevyNgn,
+    rideBonusNgn,
     platformTotalNgn,
     driverPayoutNgn,
     totalNgn: fare,

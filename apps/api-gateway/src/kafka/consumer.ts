@@ -26,7 +26,7 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
-import { lateBidsEnabled, BOOKING_FEE_NGN, CURRENT_PRICING_VERSION, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
+import { lateBidsEnabled, BOOKING_FEE_NGN, currentPricingVersion, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildRideEstimatePricing } from '../pricing/ride-estimate';
 import { SocketRegistry } from '../websocket/registry';
@@ -1118,7 +1118,7 @@ export async function handleRideEvent(
       // (version 2: VAT and the booking fee are in the rider's fare), the
       // highest fare a driver may ask, and the same limits as rates per km.
       bookingFeeNgn: BOOKING_FEE_NGN,
-      pricingVersion: CURRENT_PRICING_VERSION,
+      pricingVersion: currentPricingVersion(),
       ...driverBidLimits(event.suggestedFareNgn ?? event.fareEstimateNgn, event.plannedDistanceKm),
       plannedDistanceKm: event.plannedDistanceKm,
       plannedDurationSeconds: event.plannedDurationSeconds,
@@ -1844,6 +1844,7 @@ export async function handleRideEvent(
       commissionNgn: matchFees.commissionNgn,
       whatsappFeeNgn: matchFees.whatsappFeeNgn,
       vatNgn: matchFees.vatNgn,
+      rideBonusNgn: matchFees.rideBonusNgn,
       // (Old names, for apps not yet updated: commission, booking fee.)
       platformFeeNgn: matchFees.platformFeeNgn,
       stateLevyNgn: matchFees.stateLevyNgn,
@@ -2105,6 +2106,7 @@ export async function handleRideEvent(
       commissionNgn: completionFees.commissionNgn,
       whatsappFeeNgn: completionFees.whatsappFeeNgn,
       vatNgn: completionFees.vatNgn,
+      rideBonusNgn: completionFees.rideBonusNgn,
       platformFeeNgn: completionFees.platformFeeNgn,
       stateLevyNgn: completionFees.stateLevyNgn,
       serviceFeeNgn: completionFees.serviceFeeNgn,
