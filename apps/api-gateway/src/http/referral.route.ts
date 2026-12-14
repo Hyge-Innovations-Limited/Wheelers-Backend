@@ -6,10 +6,26 @@ import { getNumber, getString, isRecord } from "../utils/object";
 import { logActivity } from "../analytics/log-activity";
 import { noteRequestDetail } from "../analytics/user-outcomes";
 import { referralChatMessage, referralLinkTarget, referralShareLink } from "../whatsapp/referral";
+import { referralAppLink } from "../referrals/join-page";
 
 interface ReferralRouteDeps {
   jwtSecret: string;
+  /** Where the invite page lives (APP_BASE_URL): the rider app's link is <origin>/join/CODE. */
+  appBaseUrl?: string;
 }
+
+/** The rider app's invite link, or null when there is no code or nowhere to point it. */
+function appLinkOf(code: string | null | undefined, deps: ReferralRouteDeps): string | null {
+  if (!code || !deps.appBaseUrl) return null;
+  try {
+    return referralAppLink(code, deps.appBaseUrl);
+  } catch {
+    return null;
+  }
+}
+
+/** The most friends one list answers when the app asks for all of them. */
+export const REFERRAL_LIST_ALL = 500;
 
 function decimalToNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -91,6 +107,8 @@ export async function handleGetReferralSummaryRoute(
       ...summary,
       shareLink: summary.code ? referralShareLink(summary.code) : null,
       shareMessage: summary.code ? referralChatMessage(summary.code) : null,
+      // The rider app shares this one: it opens the app, not WhatsApp. Apps from before it keep shareLink.
+      appLink: appLinkOf(summary.code, deps),
       // Whether someone else's code is already on this account: one per person.
       hasAppliedCode: await referralClient.hasAppliedCode(user.id),
     });
@@ -148,6 +166,7 @@ export async function handleSetReferralCodeRoute(
       code: saved.code,
       shareLink: referralShareLink(saved.code),
       shareMessage: referralChatMessage(saved.code),
+      appLink: appLinkOf(saved.code, deps),
     });
   } catch (error) {
     sendJson(res, 400, { error: error instanceof Error ? error.message : "Could not change your referral code." });
@@ -214,7 +233,9 @@ export async function handleListReferralReferralsRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
-    const items = await referralClient.listReferrals(user.id);
+    // ?all=1 (the rider app's Invite friends): everyone, newest first. Otherwise the last 30, as before.
+    const all = new URL(req.url ?? "/", "http://local").searchParams.get("all") === "1";
+    const items = await referralClient.listReferrals(user.id, all ? REFERRAL_LIST_ALL : undefined);
 
     sendJson(res, 200, {
       items: items.map(mapReferralItem),

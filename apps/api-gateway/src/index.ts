@@ -307,6 +307,7 @@ import { TripRecordingStorage } from "./storage/trip-recording-storage";
 import { handleTripRecordingRoute, sweepTripRecordings } from "./http/trip-recording.route";
 import { handleAdminChatRoute } from "./http/admin-chat.route";
 import { startReferralJobs } from "./referrals/jobs";
+import { handleReferralJoinRoute } from "./referrals/join-page";
 import { clientIp } from "./utils/client-ip";
 import { handlePasskeyRoute } from "./http/passkey.route";
 
@@ -1197,6 +1198,7 @@ async function bootstrap(): Promise<void> {
 
       await handleGetReferralSummaryRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
+        appBaseUrl: gatewayEnv.APP_BASE_URL,
       });
       return;
     }
@@ -1204,6 +1206,12 @@ async function bootstrap(): Promise<void> {
     // A referral link, tapped or scanned: on to the store or the chat.
     if (url.pathname.startsWith("/r/") && req.method === "GET") {
       handleReferralLinkRoute(req, res, url.pathname.slice("/r/".length));
+      return;
+    }
+
+    // The rider app's invite link: a page that opens the app with the code, or the store.
+    if (url.pathname.startsWith("/join/") && req.method === "GET") {
+      handleReferralJoinRoute(req, res, url.pathname.slice("/join/".length));
       return;
     }
 
@@ -1215,6 +1223,7 @@ async function bootstrap(): Promise<void> {
 
       await handleSetReferralCodeRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
+        appBaseUrl: gatewayEnv.APP_BASE_URL,
       });
       return;
     }
@@ -1239,6 +1248,7 @@ async function bootstrap(): Promise<void> {
 
       await handleListReferralReferralsRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
+        appBaseUrl: gatewayEnv.APP_BASE_URL,
       });
       return;
     }
