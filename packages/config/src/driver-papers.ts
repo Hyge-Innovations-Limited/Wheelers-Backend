@@ -55,12 +55,13 @@ export const DRIVER_PAPERS: readonly DriverPaper[] = [
 ];
 
 export const DRIVER_PAPER_NEEDS: readonly DriverPaperNeed[] = [
-  { key: 'hackney', label: 'Hackney permit', required: true, anyOf: ['hackneyPermit'] },
-  { key: 'vehicleLicence', label: 'Vehicle licence', required: true, anyOf: ['vehicleLicence'] },
+  // Only insurance and roadworthiness are needed (Timi, 14 Dec 2026); the rest are optional.
+  { key: 'hackney', label: 'Hackney permit', required: false, anyOf: ['hackneyPermit'] },
+  { key: 'vehicleLicence', label: 'Vehicle licence', required: false, anyOf: ['vehicleLicence'] },
   { key: 'roadworthy', label: 'Roadworthiness or VIO inspection', required: true, anyOf: ['roadworthiness', 'vioInspection'] },
   { key: 'insurance', label: 'Insurance', required: true, anyOf: ['insurance'] },
-  { key: 'ownership', label: 'Whose car it is', required: true, anyOf: ['proofOfOwnership', 'purchaseReceipt', 'ownerLetter'] },
-  { key: 'lagos', label: 'Lagos State vehicle paper', required: true, anyOf: ['lagosVehicle'] },
+  { key: 'ownership', label: 'Whose car it is', required: false, anyOf: ['proofOfOwnership', 'purchaseReceipt', 'ownerLetter'] },
+  { key: 'lagos', label: 'Lagos State vehicle paper', required: false, anyOf: ['lagosVehicle'] },
 ];
 
 export function driverPaper(type: string): DriverPaper | null {

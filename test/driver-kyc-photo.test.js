@@ -168,15 +168,26 @@ test("another driver's photo id, a licence id used as the selfie, or a changed i
   assert.equal(await submission(d.driverId), null);
 });
 
-test('more than ten car photo ids: the first ten are kept; fewer than seven: still asked for', async () => {
+test('more than ten car photo ids: the first ten are kept; front and back (two) are enough; one: still asked for', async () => {
   const d = await newDriver();
   const ids = await sentOneByOne(d, 12);
   const r = await call('POST', '/drivers/kyc/submit', { token: d.token, body: { ...ids, ...car } });
   assert.equal(r.status, 200);
   assert.equal((await submission(d.driverId)).vehicleImageKeys.length, 10);
 
+  const two = await newDriver();
+  const pair = await sentOneByOne(two, 2);
+  const ok = await call('POST', '/drivers/kyc/submit', { token: two.token, body: { ...pair, ...car } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual((await submission(two.driverId)).vehicleImageKeys, pair.vehiclePhotos.map((id) => kycRoute.keyOfPhotoId(JWT_SECRET, two.driverId, 'vehicle', id)), 'front then back, in the order sent');
+
+  const three = await newDriver();
+  const withSide = await sentOneByOne(three, 3);
+  assert.equal((await call('POST', '/drivers/kyc/submit', { token: three.token, body: { ...withSide, ...car } })).status, 200);
+  assert.equal((await submission(three.driverId)).vehicleImageKeys.length, 3);
+
   const few = await newDriver();
-  const short = await sentOneByOne(few, 6);
+  const short = await sentOneByOne(few, 1);
   const r2 = await call('POST', '/drivers/kyc/submit', { token: few.token, body: { ...short, ...car } });
   assert.equal(r2.status, 400);
   assert.equal(await kycOf(few.driverId), 'PENDING');

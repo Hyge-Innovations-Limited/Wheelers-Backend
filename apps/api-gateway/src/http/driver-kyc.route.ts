@@ -53,6 +53,8 @@ export const KYC_PHOTO_BODY_MAX_BYTES = 30_000_000;
 /** A stored photo's id is its key and a signature: far under this; anything longer is refused unread. */
 const PHOTO_ID_MAX = 600;
 const MAX_VEHICLE_PHOTOS = 10;
+/** Front and back of the car; a side view is optional (Timi, 14 Dec 2026; was 7). Old apps still send 7. */
+export const MIN_VEHICLE_PHOTOS = 2;
 
 function photoSignature(secret: string, driverId: string, part: PhotoPart, key: string): string {
   return createHmac('sha256', secret).update(`kyc-photo:${driverId}:${part}:${key}`).digest('base64url');
@@ -139,7 +141,7 @@ function missingFields(input: KycInput, fields: readonly KycField[]): KycField[]
       case 'licence': return !input.licenceImage;
       case 'selfie': return !input.selfieImage;
       case 'vehicle': return !input.vehicle;
-      case 'vehiclePhotos': return input.vehicleImages.length < 7;
+      case 'vehiclePhotos': return input.vehicleImages.length < MIN_VEHICLE_PHOTOS;
     }
   });
 }
@@ -279,8 +281,8 @@ export async function handleDriverKycSubmitRoute(
       return;
     }
 
-    if (input.vehicleImages.length < 7) {
-      sendJson(res, 400, { error: 'At least 7 vehicle photos are required' });
+    if (input.vehicleImages.length < MIN_VEHICLE_PHOTOS) {
+      sendJson(res, 400, { error: 'Take a photo of the front and the back of the car.' });
       return;
     }
 
