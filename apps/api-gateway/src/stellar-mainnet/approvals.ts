@@ -36,6 +36,13 @@ export interface ApprovalDeps {
 }
 
 const TTL_SECONDS = 120;
+/**
+ * Adding a passkey needs only a signed-in session, so a passkey of less than a day confirms no coins:
+ * someone holding a stolen session cannot add their own and move coins with it. Until it is a day old the
+ * wallet PIN confirms. (A stopgap until adding a passkey asks for the PIN or an existing passkey.)
+ */
+const PASSKEY_SETTLES_MS = 24 * 60 * 60_000;
+const settled = () => ({ createdAt: { lte: new Date(Date.now() - PASSKEY_SETTLES_MS) } });
 const key = (challengeId: string) => `stellar-mainnet:approve:${challengeId}`;
 export const intentHash = (intent: string) => createHash('sha256').update(intent).digest('hex');
 
@@ -46,7 +53,7 @@ export function createApprovals(deps: ApprovalDeps) {
   return {
     /** A challenge for this person and this move. `options` is null when they have no passkey (use the PIN). */
     async start(userId: string, intent: string): Promise<{ challengeId: string | null; options: unknown }> {
-      const passkeys = await prisma.passkey.findMany({ where: { userId }, select: { credentialId: true, transports: true } });
+      const passkeys = await prisma.passkey.findMany({ where: { userId, ...settled() }, select: { credentialId: true, transports: true } });
       if (passkeys.length === 0) return { challengeId: null, options: null };
       const options = await generateAuthenticationOptions({
         rpID: rpId(),
@@ -71,6 +78,9 @@ export function createApprovals(deps: ApprovalDeps) {
         const credentialId = approval.response['id'];
         const passkey = typeof credentialId === 'string' ? await prisma.passkey.findUnique({ where: { credentialId } }) : null;
         if (!passkey || passkey.userId !== userId) throw new ApprovalError('APPROVAL_REFUSED', 'That passkey is not on your account.');
+        if (passkey.createdAt.getTime() > Date.now() - PASSKEY_SETTLES_MS) {
+          throw new ApprovalError('PASSKEY_TOO_NEW', 'That passkey was added less than a day ago. Confirm with your wallet PIN.');
+        }
         const result = await verifyPasskey({
           response: approval.response as never,
           expectedChallenge: saved.challenge,
@@ -93,7 +103,7 @@ export function createApprovals(deps: ApprovalDeps) {
       }
       if (approval?.pin !== undefined) {
         // Someone with a passkey confirms with it: the PIN is only for those without one.
-        if ((await prisma.passkey.count({ where: { userId } })) > 0) {
+        if ((await prisma.passkey.count({ where: { userId, ...settled() } })) > 0) {
           throw new ApprovalError('PASSKEY_NEEDED', 'Confirm with your passkey.', 401);
         }
         try {

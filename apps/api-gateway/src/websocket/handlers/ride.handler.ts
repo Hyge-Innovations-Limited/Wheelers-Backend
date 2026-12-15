@@ -13,7 +13,7 @@ import {
   depositNeededFor,
   tripDetailsFromRequest,
 } from '@wheleers/config';
-import { PRICE_CHANGEABLE_STATUSES, cleanFreeText, driverClient, groupRideClient, prisma, rideClient, driverBidClient, studioCaptureClient } from '@wheleers/db';
+import { PRICE_CHANGEABLE_STATUSES, cleanFreeText, driverClient, groupRideClient, prisma, rideClient, driverBidClient, studioCaptureClient, stellarMainnetClient } from '@wheleers/db';
 import {
   DisputeOpenedEvent,
   FeedbackLoggedEvent,
@@ -668,8 +668,9 @@ export async function handleRideMessage(
     assertInServiceArea([destination, ...stops]);
     if (!redis) throw new Error('Route prices are not available right now.');
     // Each quote is a Maps call: only the rider, only while the trip runs, and a few a minute.
-    const { role } = await assertPartyToLiveRide(rideId, auth);
+    const { ride: quoted, role } = await assertPartyToLiveRide(rideId, auth);
     if (role !== 'rider') throw new Error('This ride is not yours.');
+    await refuseStellarRoute(quoted);
     if (await overLimit(redis, `ride-route-quote:${auth.userId}`, 10, 60)) throw new RouteChangeRefused('Too many price checks. Try again in a minute.', true);
     let quote: Awaited<ReturnType<typeof quoteTripRoute>>;
     try {
@@ -698,6 +699,7 @@ export async function handleRideMessage(
     // Whose ride this is comes from the ride itself. The payload's riderId / driverId never
     // decide it, and nothing in the payload can move money.
     const { ride, role } = await assertPartyToLiveRide(rideId, auth);
+    await refuseStellarRoute(ride);
     const riderId = ride.riderId;
     const driverId = ride.driverId ?? undefined;
     // Only used to draw the road for navigation; the fare of an unpriced change is ignored downstream.
@@ -1367,4 +1369,18 @@ export async function handleRideMessage(
   }
 
   return null;
+}
+
+/**
+ * A ride paid from the app's Stellar wallet pays at most the coins the rider confirmed at accept, so its
+ * route does not change (a longer trip would be driven unpaid). The same words the XLM ride already gets.
+ */
+async function refuseStellarRoute(ride: { id: string; paymentMethod?: string | null }): Promise<void> {
+  if (ride.paymentMethod !== 'XLM') return;
+  // Read even with STELLAR_MAINNET switched off since: a ride locked before it still pays at most the lock.
+  // Read without a catch: the database not answering refuses the change, it does not let it through.
+  const lock = await stellarMainnetClient.rideLock(ride.id);
+  if (lock && lock.status !== 'RELEASED') {
+    throw new RouteChangeRefused('Route changes are not available for this payment.');
+  }
 }

@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { authenticateHttpUser } from '../http/authenticate';
 import { readJsonBody, sendJson } from '../http/utils';
 import { isRecord } from '../utils/object';
+import type { RedisClient } from '../redis/client';
+import { overLimit } from '../trip-chat/limits';
 import { ApprovalError, approvalOf } from './approvals';
 import { BUY_OPTIONS, OPEN_WITH_XLM } from './config';
 import { WalletError, type MainnetWallet } from './service';
@@ -30,6 +32,8 @@ import { WalletError, type MainnetWallet } from './service';
 export interface MainnetRouteDeps {
   jwtSecret: string;
   wallet: MainnetWallet | null;
+  /** Each call reads Stellar: a few a minute per person, so one phone cannot spend the network's limits for everyone. */
+  redis?: RedisClient;
 }
 
 export async function handleMainnetRoute(req: IncomingMessage, res: ServerResponse, deps: MainnetRouteDeps, url: URL): Promise<boolean> {
@@ -48,6 +52,14 @@ export async function handleMainnetRoute(req: IncomingMessage, res: ServerRespon
     if (req.method === 'GET') sendJson(res, 200, { enabled: false });
     else sendJson(res, 403, { error: 'The Stellar wallet is not available yet.', code: 'NOT_AVAILABLE' });
     return true;
+  }
+
+  if (deps.redis) {
+    const reads = req.method === 'GET';
+    if (await overLimit(deps.redis, `stellar-wallet:${reads ? 'reads' : 'moves'}:${user.id}`, reads ? 60 : 30, 60)) {
+      sendJson(res, 429, { error: 'Too many tries. Try again in a minute.', code: 'TOO_MANY' });
+      return true;
+    }
   }
 
   try {

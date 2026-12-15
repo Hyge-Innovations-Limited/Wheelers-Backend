@@ -6,6 +6,7 @@ import { depositNeededFor, validateRiderOffer } from '@wheleers/config';
 import type { TripDetails } from '@wheleers/config';
 import { RideCancelledEvent, RideOfferAcceptedEvent, RideRequestedEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
+import { mainnetWallet } from '../stellar-mainnet/registry';
 import type { GatewayPublisher } from '../websocket/publisher';
 import {
   clearActiveRide,
@@ -515,6 +516,9 @@ async function confirmOnce(
     return { ok: false, code: 'HOLD_FAILED' };
   }
 
+  // Booked here (chat, ride page, auto-accept): coins locked on this ride in the app's Stellar wallet go back,
+  // or the trip's end would pay the driver from them as well.
+  await mainnetWallet()?.releaseRide(rideId, 'paid another way').catch(() => undefined);
   // Being published: a slow Kafka must not make this hold look stale to another accept.
   await notePublishing(deps.redisClient, rideId, bid.driverUserId);
   try {

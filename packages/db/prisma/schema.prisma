@@ -1133,6 +1133,8 @@ model StellarMove {
   rateNgn      Decimal?  @db.Decimal(18, 7)
   feeAmount    Decimal?  @db.Decimal(20, 7)
   driverUserId String?
+  /// Hashes of payments sent for this move before (not known to have landed): looked up before it is sent again.
+  priorHashes  String[]  @default([])
 
   @@index([userId, createdAt])
   @@index([status, createdAt])

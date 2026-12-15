@@ -794,11 +794,14 @@ async function bootstrap(): Promise<void> {
   // The Stellar wallet on the public network (15 Dec 2026): off unless STELLAR_MAINNET=testers|on. Apart from the testnet code above.
   const mainnetConfig = mainnetConfigFromEnv();
   const mainnetNetwork = mainnetConfig ? createMainnetHorizon(mainnetConfig.horizonUrl) : null;
-  const mainnetWallet = mainnetConfig && mainnetNetwork
+  const mainnetPrices = mainnetConfig && mainnetNetwork ? createMainnetPrices(mainnetNetwork) : null;
+  // Every gateway process keeps its own prices: a reading a minute, so a ride's price is never one reading.
+  const stopMainnetPrices = mainnetPrices ? mainnetPrices.keepWarm() : () => undefined;
+  const mainnetWallet = mainnetConfig && mainnetNetwork && mainnetPrices
     ? createMainnetWallet({
         config: mainnetConfig,
         network: mainnetNetwork,
-        prices: createMainnetPrices(mainnetNetwork),
+        prices: mainnetPrices,
         approvals: createApprovals({ redis: redisCommandClient }),
         redis: redisCommandClient,
       })
@@ -1442,7 +1445,7 @@ async function bootstrap(): Promise<void> {
     }
 
     if (url.pathname.startsWith("/stellar-wallet/")) {
-      const handled = await handleMainnetRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: mainnetWallet }, url);
+      const handled = await handleMainnetRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: mainnetWallet, redis: redisCommandClient }, url);
       if (handled) return;
     }
 
@@ -3222,6 +3225,7 @@ async function bootstrap(): Promise<void> {
     stopStellarJob();
     stopEscrowJob();
     stopMainnetJob();
+    stopMainnetPrices();
     stopHoldSweeper();
     stopBusynessJob();
     stopSurgeJob();

@@ -92,9 +92,12 @@ export function createMainnetHorizon(horizonUrl: string): MainnetNetwork {
         return { hash: result.hash, ledger: typeof result.ledger === 'number' ? result.ledger : null };
       } catch (error) {
         const data = (error as { response?: { status?: number; data?: { extras?: { result_codes?: { transaction?: string; operations?: string[] } } } } }).response;
-        if (!data || data.status === 504) throw new MainnetSubmitError(error instanceof Error ? error.message : 'Network error', ['timeout'], true);
-        const codes = [data.data?.extras?.result_codes?.transaction, ...(data.data?.extras?.result_codes?.operations ?? [])].filter((c): c is string => Boolean(c));
-        throw new MainnetSubmitError(`Stellar refused: ${codes.join(', ') || data.status}`, codes, false);
+        // Only Stellar's own answer (its result codes) says it was refused. No answer, a 5xx, a 429 or a proxy's error
+        // page says nothing about whether it landed: unknown, looked up afterwards, never treated as "nothing moved".
+        const txCode = data?.data?.extras?.result_codes?.transaction;
+        if (!data || !txCode) throw new MainnetSubmitError(error instanceof Error ? error.message : `Network error ${data?.status ?? ''}`.trim(), ['timeout'], true);
+        const codes = [txCode, ...(data.data?.extras?.result_codes?.operations ?? [])].filter((c): c is string => Boolean(c));
+        throw new MainnetSubmitError(`Stellar refused: ${codes.join(', ')}`, codes, false);
       }
     },
 

@@ -121,8 +121,25 @@ export const stellarMainnetClient = {
     return prisma.stellarMove.findUnique({ where: { reference } });
   },
 
-  markSubmitted(id: string, txHash: string) {
-    return prisma.stellarMove.update({ where: { id }, data: { status: 'SUBMITTED', txHash, submittedAt: new Date() } });
+  /**
+   * Whether this person has sent to this address with this memo before and it landed (the week after a PIN reset).
+   * The memo too: an exchange's one deposit address is everyone's, the memo says whose account.
+   */
+  async hasSentTo(userId: string, address: string, memo: string | null): Promise<boolean> {
+    const hit = await prisma.stellarMove.findFirst({
+      where: { userId, kind: 'SEND', status: 'CONFIRMED', counterparty: address, memo },
+      select: { id: true },
+    });
+    return hit !== null;
+  },
+
+  /** Sent with this hash: only from PENDING or HELD (a lock let go meanwhile is never sent). False when it was not. */
+  async markSubmitted(id: string, txHash: string): Promise<boolean> {
+    const done = await prisma.stellarMove.updateMany({
+      where: { id, status: { in: ['PENDING', 'HELD'] } },
+      data: { status: 'SUBMITTED', txHash, submittedAt: new Date() },
+    });
+    return done.count === 1;
   },
 
   markConfirmed(id: string, ledger: number | null, extra: { toAmount?: string | null } = {}) {
@@ -135,8 +152,9 @@ export const stellarMainnetClient = {
     });
   },
 
+  /** Never a move that landed or was let go: only from PENDING, HELD or SUBMITTED. */
   markFailed(id: string, error: string) {
-    return prisma.stellarMove.update({ where: { id }, data: { status: 'FAILED', error: error.slice(0, 500) } });
+    return prisma.stellarMove.updateMany({ where: { id, status: { in: ['PENDING', 'HELD', 'SUBMITTED'] } }, data: { status: 'FAILED', error: error.slice(0, 500) } });
   },
 
   /** Sent, and not yet known to have landed or failed. */
@@ -225,20 +243,26 @@ export const stellarMainnetClient = {
     return moved.count === 1 ? prisma.stellarMove.findUnique({ where: { reference } }) : null;
   },
 
-  /** Let a ride's lock go (cancelled, or paid another way). True when it was held. */
-  async releaseRide(rideId: string, why: string): Promise<boolean> {
+  /** Let a ride's lock go (cancelled, or paid another way). True when it was held. `driverUserId`: only that driver's lock. */
+  async releaseRide(rideId: string, why: string, driverUserId?: string): Promise<boolean> {
     const done = await prisma.stellarMove.updateMany({
-      where: { reference: `ride:${rideId}`, status: 'HELD' },
+      where: { reference: `ride:${rideId}`, status: 'HELD', ...(driverUserId ? { driverUserId } : {}) },
       data: { status: 'RELEASED', error: why.slice(0, 500) },
     });
     return done.count === 1;
   },
 
-  /** Back to HELD after a payment that did not go, so it is tried again. */
-  heldAgain(id: string, error: string) {
+  /**
+   * Back to HELD after a payment that did not go, so it is tried again. The hashes sent before are kept
+   * (priorHashes) and looked up before any new payment is made, so one that landed late is never paid again.
+   */
+  async heldAgain(id: string, error: string) {
+    const row = await prisma.stellarMove.findUnique({ where: { id } });
+    if (!row || !['SUBMITTED', 'HELD'].includes(row.status)) return { count: 0 };
+    const prior = [...new Set([...(row.priorHashes ?? []), ...(row.txHash ? [row.txHash] : [])])];
     return prisma.stellarMove.updateMany({
-      where: { id, status: { in: ['SUBMITTED', 'HELD'] } },
-      data: { status: 'HELD', txHash: null, submittedAt: null, error: error.slice(0, 500) },
+      where: { id, status: row.status },
+      data: { status: 'HELD', txHash: null, submittedAt: null, priorHashes: prior, error: error.slice(0, 500) },
     });
   },
 
