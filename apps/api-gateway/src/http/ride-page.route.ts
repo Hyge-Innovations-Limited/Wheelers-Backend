@@ -71,11 +71,11 @@ import { mainnetWallet } from '../stellar-mainnet/registry';
 async function stellarInAppFor(userId: string): Promise<boolean> {
   const wallet = mainnetWallet();
   if (!wallet) return false;
-  const [row, user] = await Promise.all([
-    stellarMainnetClient.accountForUser(userId).catch(() => null),
-    userClient.findById(userId).catch(() => null),
-  ]);
-  return Boolean(row?.trustedAt && user && wallet.allowed(user));
+  // Almost everyone has no Stellar account: one indexed read, and only then the person.
+  const row = await stellarMainnetClient.accountForUser(userId).catch(() => null);
+  if (!row?.trustedAt) return false;
+  const user = await userClient.findById(userId).catch(() => null);
+  return Boolean(user && wallet.allowed(user));
 }
 
 /** The two cancel routes carry a reason and a few words: nothing near the global body limit. */

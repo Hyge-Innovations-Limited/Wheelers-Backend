@@ -758,10 +758,11 @@ export function createMainnetWallet(deps: WalletDeps) {
       const [chain, fee] = await Promise.all([network.account(rider.publicKey), network.account(feeKeypair().publicKey())]);
       // Everything this rider has in the coin, less other rides' locks (this ride's own is in it).
       const free = await freeOf(rider.userId, chain, coin, rideId);
-      let total = ceil7(fareNgn / rateNgn);
-      let short = '';
+      // Never more than the rider confirmed at accept: a fare that rose after it is paid up to the lock.
+      let total = Math.min(ceil7(fareNgn / rateNgn), Number(again.amount));
+      let short = total < ceil7(fareNgn / rateNgn) ? `the fare rose to ${fmt(ceil7(fareNgn / rateNgn))} ${coin}; ${fmt(total)} was confirmed` : '';
       if (total > free) {
-        short = `the fare is ${fmt(total)} ${coin} and the rider has ${fmt(free)}`;
+        short = `${short ? `${short}; ` : ''}the fare is ${fmt(total)} ${coin} and the rider has ${fmt(free)}`;
         total = free;
       }
       const fees = calculateRideFees(fareNgn, (ride.pricingVersion ?? 5) as PricingVersion);

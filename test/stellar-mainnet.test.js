@@ -573,6 +573,17 @@ test('a ride paid in USDC: quoted at the market, confirmed, locked at accept; at
   assert.deepEqual(await t.s.wallet.rideCoin(t.ride.id), { coin: 'USDC', amount: '2.2758621', status: 'CONFIRMED', driverAmount: '2.1517241' });
 });
 
+test('a fare that rose after accept is never taken beyond what the rider confirmed', async () => {
+  const t = await rideSetup({ NGNC: 9000 });
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'NGNC' });
+  await t.s.wallet.lockRide({ riderId: t.rider.user.id, rideId: t.ride.id, driverUserId: t.driverSide.user.id, fareNgn: 3300, quoteId: q.quoteId, approval: { pin: PIN } });
+  await end(t, 4000);
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'paid');
+  assert.equal(t.s.chain.accounts.get(t.rider.pk).bal.get('NGNC'), 9000 - 3300, 'only the 3,300 confirmed');
+  const paid = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.equal(String(paid.amount), '3300');
+});
+
 test('NGNC pays 1:1; a cancel lets the lock go and nothing moves; a bail lets go only that driver\'s lock', async () => {
   const t = await rideSetup({ NGNC: 5000 });
   const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'NGNC' });
