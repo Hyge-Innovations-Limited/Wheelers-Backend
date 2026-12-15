@@ -45,13 +45,13 @@ interface PasskeyDeps {
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const LOGIN_TRIES_PER_MINUTE = 20;
 
-const rpId = () => (process.env['PASSKEY_RP_ID'] ?? 'wheelersng.com').trim();
+export const rpId = () => (process.env['PASSKEY_RP_ID'] ?? 'wheelersng.com').trim();
 /**
  * Where a signed answer may come from: the website, and each Android build by
  * its signing key ("android:apk-key-hash:<base64url SHA-256>"). iPhones sign
  * as the website itself.
  */
-const origins = () =>
+export const origins = () =>
   (process.env['PASSKEY_ORIGINS'] ?? `https://${rpId()}`)
     .split(',')
     .map((origin) => origin.trim())

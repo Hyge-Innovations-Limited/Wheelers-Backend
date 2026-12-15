@@ -180,6 +180,12 @@ import { startHoldSweeper } from "./payments/hold-sweeper";
 import { createRateProvider } from "./stellar/rates";
 import { buildEscrow, startEscrowJob } from "./stellar/escrow/service";
 import { handleStellarRoute } from "./stellar/routes";
+import { mainnetConfigFromEnv } from "./stellar-mainnet/config";
+import { createMainnetHorizon } from "./stellar-mainnet/network";
+import { createMainnetPrices } from "./stellar-mainnet/prices";
+import { createApprovals } from "./stellar-mainnet/approvals";
+import { createMainnetWallet, startMainnetJob } from "./stellar-mainnet/service";
+import { handleMainnetRoute } from "./stellar-mainnet/routes";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
 import {
@@ -784,6 +790,19 @@ async function bootstrap(): Promise<void> {
     : null;
   // The trip escrow (grant deliverable 1): its settings wrong, it is off and says so; nothing else waits on it.
   const escrow = buildEscrow(stellarConfig, (publicKey) => createHorizonNetwork(stellarConfig!).fund(publicKey));
+  // The Stellar wallet on the public network (15 Dec 2026): off unless STELLAR_MAINNET=testers|on. Apart from the testnet code above.
+  const mainnetConfig = mainnetConfigFromEnv();
+  const mainnetNetwork = mainnetConfig ? createMainnetHorizon(mainnetConfig.horizonUrl) : null;
+  const mainnetWallet = mainnetConfig && mainnetNetwork
+    ? createMainnetWallet({
+        config: mainnetConfig,
+        network: mainnetNetwork,
+        prices: createMainnetPrices(mainnetNetwork),
+        approvals: createApprovals({ redis: redisCommandClient }),
+        redis: redisCommandClient,
+      })
+    : null;
+  if (mainnetConfig) console.info("[stellar-mainnet] on", { mode: mainnetConfig.mode, testers: mainnetConfig.testers.size, horizon: mainnetConfig.horizonUrl });
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
@@ -1414,6 +1433,11 @@ async function bootstrap(): Promise<void> {
 
     if (url.pathname.startsWith("/stellar/") || url.pathname === "/admin/stellar" || url.pathname.startsWith("/admin/stellar/")) {
       const handled = await handleStellarRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? '', stellar, escrow }, url);
+      if (handled) return;
+    }
+
+    if (url.pathname.startsWith("/stellar-wallet/")) {
+      const handled = await handleMainnetRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: mainnetWallet }, url);
       if (handled) return;
     }
 
@@ -3087,6 +3111,7 @@ async function bootstrap(): Promise<void> {
   const referralJobs = startReferralJobs(leader.isLeader);
   const stopStellarJob = stellar ? startStellarJob(stellar, leader.isLeader) : () => undefined;
   const stopEscrowJob = escrow ? startEscrowJob(escrow, leader.isLeader) : () => undefined;
+  const stopMainnetJob = mainnetWallet ? startMainnetJob(mainnetWallet, leader.isLeader) : () => undefined;
   const stopHoldSweeper = startHoldSweeper(leader.isLeader);
   const stopBusynessJob = startBusynessJob(redisCommandClient, leader.isLeader);
   const stopSurgeJob = startSurgeJob(redisCommandClient, leader.isLeader);
@@ -3191,6 +3216,7 @@ async function bootstrap(): Promise<void> {
     tripChat.stop();
     stopStellarJob();
     stopEscrowJob();
+    stopMainnetJob();
     stopHoldSweeper();
     stopBusynessJob();
     stopSurgeJob();

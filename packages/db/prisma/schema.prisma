@@ -1069,6 +1069,70 @@ model StellarTransfer {
   @@index([userId, createdAt])
 }
 
+/// A rider's or driver's own account on the Stellar PUBLIC network (Timi, 15
+/// Dec 2026): they fund it themselves (3 XLM opens it), Wheelers keeps the key
+/// (derived from STELLAR_MAINNET_SEED and the number below, never stored) and
+/// signs only what the person confirms. Apart from the testnet StellarAccount.
+model MainnetAccount {
+  id              String    @id @default(uuid())
+  userId          String    @unique
+  publicKey       String    @unique
+  /// SEP-0005 path m/44'/148'/index'. 0 is Wheelers' own fee account, so people start at 1.
+  derivationIndex Int       @unique @default(autoincrement())
+  createdAt       DateTime  @default(now())
+  /// When Stellar first showed the account (someone sent it XLM).
+  openedAt        DateTime?
+  /// When its USDC and NGNC trustlines were in place.
+  trustedAt       DateTime?
+  /// Horizon paging token of the last payment read into the history.
+  paymentsCursor  String?
+  lastCheckedAt   DateTime?
+  /// Last time the person looked or moved money: the watcher reads these first.
+  lastActiveAt    DateTime  @default(now())
+  /// A driver offered rides paid on Stellar. Off until they turn it on.
+  takeRides       Boolean   @default(false)
+
+  @@index([openedAt, trustedAt])
+  @@index([lastActiveAt])
+}
+
+/// One money move on a MainnetAccount: a deposit seen on Stellar, a send, a
+/// swap, the trustlines, a ride paid or earned. The reference makes each once.
+model StellarMove {
+  id           String    @id @default(uuid())
+  userId       String
+  publicKey    String
+  /// DEPOSIT, SEND, SWAP, TRUST, RIDE_PAY, RIDE_EARN
+  kind         String
+  /// PENDING, SUBMITTED, CONFIRMED, FAILED
+  status       String    @default("PENDING")
+  reference    String    @unique
+  /// XLM, USDC or NGNC: what left (or, for a deposit, what came in).
+  asset        String
+  amount       Decimal   @db.Decimal(20, 7)
+  /// A swap: what came back.
+  toAsset      String?
+  toAmount     Decimal?  @db.Decimal(20, 7)
+  /// The other address (sender of a deposit, receiver of a send).
+  counterparty String?
+  memo         String?
+  /// Its value in US dollars when it was made, for the $500 a day.
+  amountUsd    Decimal   @db.Decimal(18, 2) @default(0)
+  rideId       String?
+  txHash       String?   @unique
+  /// A deposit: Horizon's operation id, so one payment is never counted twice.
+  operationId  String?   @unique
+  ledger       Int?
+  error        String?
+  createdAt    DateTime  @default(now())
+  submittedAt  DateTime?
+  confirmedAt  DateTime?
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([rideId])
+}
+
 // ─── Enums ───────────────────────────────────────────────────────
 
 enum PrivacyConsent {

@@ -47,6 +47,7 @@ export { adminChatClient } from './clients/admin-chat.client';
 export type { ChatItem, ChatWho, ChatSource } from './clients/admin-chat.client';
 export { escrowClient, escrowTripKey, ESCROW_OPEN, type EscrowTripRow } from './clients/escrow.client';
 export { stellarClient }        from './clients/stellar.client';
+export { stellarMainnetClient, type StellarMoveKind, type StellarMoveStatus } from './clients/stellar-mainnet.client';
 export { tripActivityClient }   from './clients/trip-activity.client';
 export type { TripActivity }     from './clients/trip-activity.client';
 export type { StellarTransferKind, StellarTransferStatus } from './clients/stellar.client';
