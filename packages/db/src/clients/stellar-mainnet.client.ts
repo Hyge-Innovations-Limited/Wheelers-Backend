@@ -8,9 +8,11 @@ import { prisma } from '../prisma';
  */
 
 export type StellarMoveKind = 'DEPOSIT' | 'SEND' | 'SWAP' | 'TRUST' | 'RIDE_PAY' | 'RIDE_EARN';
-export type StellarMoveStatus = 'PENDING' | 'SUBMITTED' | 'CONFIRMED' | 'FAILED';
+export type StellarMoveStatus = 'PENDING' | 'SUBMITTED' | 'CONFIRMED' | 'FAILED' | 'HELD' | 'RELEASED';
 /** Moves that leave the account and count towards the daily limit. */
 const COUNTED: StellarMoveKind[] = ['SEND', 'SWAP', 'RIDE_PAY'];
+/** A move that never went: not counted. */
+const NOT_GONE: StellarMoveStatus[] = ['FAILED', 'RELEASED'];
 
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
@@ -177,13 +179,111 @@ export const stellarMainnetClient = {
     return (await prisma.stellarMove.count({ where: { txHash, OR: [{ userId }, { kind: 'RIDE_PAY' }] } })) > 0;
   },
 
-  /** US dollars that left this account since `since` (not failed): sends, swaps, rides. */
+  /** US dollars that left this account since `since` (not failed, not let go): sends, swaps, rides. */
   async usdOutSince(userId: string, since: Date): Promise<number> {
     const sum = await prisma.stellarMove.aggregate({
-      where: { userId, kind: { in: COUNTED }, status: { not: 'FAILED' }, createdAt: { gte: since } },
+      where: { userId, kind: { in: COUNTED }, status: { notIn: NOT_GONE }, createdAt: { gte: since } },
       _sum: { amountUsd: true },
     });
     return Number(sum._sum.amountUsd ?? 0);
+  },
+
+  /* ── rides paid on Stellar ── */
+
+  /** A ride's payment: locked at accept (HELD), paid at the end, let go on cancel. One per ride. */
+  rideLock(rideId: string) {
+    return prisma.stellarMove.findUnique({ where: { reference: `ride:${rideId}` } });
+  },
+
+  /**
+   * Lock the rider's coins for a ride (HELD). Accepting again on the same ride (a driver who did not
+   * take it, another offer) moves the one lock to the new driver, coin and fare; a lock already paid
+   * or being paid is never touched. Null when that is so.
+   */
+  async holdForRide(data: {
+    rideId: string; userId: string; publicKey: string; driverUserId: string; asset: string; amount: string;
+    fareNgn: number; rateNgn: number; amountUsd: number;
+  }) {
+    const reference = `ride:${data.rideId}`;
+    const fields = {
+      userId: data.userId, publicKey: data.publicKey, driverUserId: data.driverUserId, asset: data.asset,
+      amount: new Prisma.Decimal(data.amount), fareNgn: new Prisma.Decimal(data.fareNgn.toFixed(2)),
+      rateNgn: new Prisma.Decimal(data.rateNgn.toFixed(7)), amountUsd: new Prisma.Decimal(data.amountUsd.toFixed(2)),
+    };
+    try {
+      return await prisma.stellarMove.create({
+        data: { ...fields, kind: 'RIDE_PAY', status: 'HELD', reference, rideId: data.rideId },
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+    }
+    // One there already: taken over only while it is still a lock (or was let go), and only by the same rider.
+    const moved = await prisma.stellarMove.updateMany({
+      where: { reference, userId: data.userId, status: { in: ['HELD', 'RELEASED'] } },
+      data: { ...fields, status: 'HELD', error: null, createdAt: new Date() },
+    });
+    return moved.count === 1 ? prisma.stellarMove.findUnique({ where: { reference } }) : null;
+  },
+
+  /** Let a ride's lock go (cancelled, or paid another way). True when it was held. */
+  async releaseRide(rideId: string, why: string): Promise<boolean> {
+    const done = await prisma.stellarMove.updateMany({
+      where: { reference: `ride:${rideId}`, status: 'HELD' },
+      data: { status: 'RELEASED', error: why.slice(0, 500) },
+    });
+    return done.count === 1;
+  },
+
+  /** Back to HELD after a payment that did not go, so it is tried again. */
+  heldAgain(id: string, error: string) {
+    return prisma.stellarMove.updateMany({
+      where: { id, status: { in: ['SUBMITTED', 'HELD'] } },
+      data: { status: 'HELD', txHash: null, submittedAt: null, error: error.slice(0, 500) },
+    });
+  },
+
+  /** The fee split, written just before the payment is sent. */
+  setRideSplit(id: string, split: { amount: string; feeAmount: string; fareNgn: number; driverUserId: string }) {
+    return prisma.stellarMove.update({
+      where: { id },
+      data: {
+        amount: new Prisma.Decimal(split.amount), feeAmount: new Prisma.Decimal(split.feeAmount),
+        fareNgn: new Prisma.Decimal(split.fareNgn.toFixed(2)), driverUserId: split.driverUserId,
+      },
+    });
+  },
+
+  /** What is locked for rides, per coin (a lock being paid still is, until it lands). */
+  async heldForRides(userId: string, exceptRideId?: string): Promise<Record<string, number>> {
+    const rows = await prisma.stellarMove.groupBy({
+      by: ['asset'],
+      where: { userId, kind: 'RIDE_PAY', status: { in: ['HELD', 'PENDING', 'SUBMITTED'] }, ...(exceptRideId ? { NOT: { rideId: exceptRideId } } : {}) },
+      _sum: { amount: true },
+    });
+    return Object.fromEntries(rows.map((r) => [r.asset, Number(r._sum.amount ?? 0)]));
+  },
+
+  /** Locks the job looks at: still held a while after they were made. */
+  heldRides(olderThan: Date, limit = 50) {
+    return prisma.stellarMove.findMany({
+      where: { kind: 'RIDE_PAY', status: 'HELD', createdAt: { lte: olderThan } },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+  },
+
+  /** The driver's side of a ride paid on Stellar, once per ride. */
+  recordRideEarn(data: { rideId: string; userId: string; publicKey: string; asset: string; amount: string; counterparty: string; memo: string | null; ledger: number | null; fareNgn: number }) {
+    return prisma.stellarMove.upsert({
+      where: { reference: `ride-earn:${data.rideId}` },
+      update: {},
+      create: {
+        userId: data.userId, publicKey: data.publicKey, kind: 'RIDE_EARN', status: 'CONFIRMED', reference: `ride-earn:${data.rideId}`,
+        rideId: data.rideId, asset: data.asset, amount: new Prisma.Decimal(data.amount), counterparty: data.counterparty,
+        fareNgn: new Prisma.Decimal(data.fareNgn.toFixed(2)), ledger: data.ledger, confirmedAt: new Date(), memo: data.memo,
+        // No txHash: the rider's RIDE_PAY carries it (unique); the driver's watcher skips it as a ride payment.
+      },
+    });
   },
 
   history(userId: string, limit = 30) {

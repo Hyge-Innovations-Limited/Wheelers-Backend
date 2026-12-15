@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Account, Asset, Keypair, Memo, Operation, StrKey, TransactionBuilder, type Transaction } from '@stellar/stellar-sdk';
-import { stellarMainnetClient, walletSecurityClient } from '@wheleers/db';
+import { driverClient, rideClient, stellarMainnetClient, userClient, walletSecurityClient } from '@wheleers/db';
+import { calculateRideFees, formatTripId, type PricingVersion } from '@wheleers/config';
 import { keypairAt } from '../stellar/keys';
 import type { RedisClient } from '../redis/client';
 import type { Approval, Approvals } from './approvals';
@@ -47,6 +48,15 @@ const RECHECK_MS = 4_000;
 const LOST_AFTER_MS = 3 * 60_000;
 
 const floor7 = (n: number) => Math.floor(n * 1e7 + 1e-6) / 1e7;
+const ceil7 = (n: number) => Math.ceil(n * 1e7 - 1e-6) / 1e7;
+/** A ride's price, held while the rider confirms and the accept goes. */
+const RIDE_QUOTE_TTL_SECONDS = 120;
+/** A ride payment that keeps failing is left for a person after this many goes. */
+const RIDE_PAY_TRIES = 5;
+/** Coins a ride can be paid in. */
+export const RIDE_COINS = ['USDC', 'NGNC'] as const;
+export type RideCoin = (typeof RIDE_COINS)[number];
+const isRideCoin = (v: unknown): v is RideCoin => v === 'USDC' || v === 'NGNC';
 export const fmt = (n: number) => (floor7(Math.max(0, n)).toFixed(7).replace(/\.?0+$/, '') || '0');
 
 /** An amount as Stellar takes it: positive, at most 7 decimals. */
@@ -93,6 +103,10 @@ export function stateOf(chain: ChainAccount | null): { state: AccountState; need
   const needed = (2 + chain.subentries + missing) * BASE_RESERVE_XLM + 0.01;
   if (xlm < needed) return { state: 'short', needXlm: Math.ceil((needed - xlm) * 100) / 100 };
   return { state: 'opening', needXlm: 0 };
+}
+
+interface SavedRideQuote {
+  userId: string; rideId: string; driverUserId: string; fareNgn: number; coin: RideCoin; amount: string; rateNgn: number; usd: number;
 }
 
 interface SavedQuote {
@@ -263,13 +277,14 @@ export function createMainnetWallet(deps: WalletDeps) {
     return { dailyUsd: config.dailyLimitUsd, usedUsd: Math.round(used * 100) / 100, leftUsd: Math.max(0, Math.floor((config.dailyLimitUsd - used) * 100) / 100) };
   }
 
-  function balancesOf(chain: ChainAccount | null, p: MainnetPrices | null) {
+  function balancesOf(chain: ChainAccount | null, p: MainnetPrices | null, held: Record<string, number> = {}) {
     return COIN_CODES.map((coin) => {
       const amount = balanceOf(chain, coin)?.amount ?? 0;
       return {
         coin,
         amount: fmt(amount),
-        spendable: fmt(spendableOf(chain, coin)),
+        spendable: fmt(spendableOf(chain, coin) - (held[coin] ?? 0)),
+        heldForRide: fmt(held[coin] ?? 0),
         ngn: p ? Math.round(ngnOf(coin, amount, p)) : null,
         trusted: coin === 'XLM' ? Boolean(chain) : Boolean(chain?.trusts.includes(coin)),
       };
@@ -290,8 +305,8 @@ export function createMainnetWallet(deps: WalletDeps) {
     await stellarMainnetClient.touch(user.id);
     const chain = await refresh(row, options);
     const { state, needXlm } = stateOf(chain);
-    const balances = balancesOf(chain, p);
-    const [limit, history] = await Promise.all([limitFor(user.id), stellarMainnetClient.history(user.id, 30)]);
+    const [limit, history, held] = await Promise.all([limitFor(user.id), stellarMainnetClient.history(user.id, 30), stellarMainnetClient.heldForRides(user.id)]);
+    const balances = balancesOf(chain, p, held);
     return {
       ...base,
       account: {
@@ -327,6 +342,13 @@ export function createMainnetWallet(deps: WalletDeps) {
     if (usd > limit.leftUsd + 0.005) {
       throw new WalletError('DAILY_LIMIT', `You can move $${limit.leftUsd.toFixed(2)} more today (of $${config.dailyLimitUsd} a day).`, 409);
     }
+  }
+
+  /** What can leave now, less what is locked for a ride. */
+  async function freeOf(userId: string, chain: ChainAccount | null, coin: CoinCode, exceptRideId?: string): Promise<number> {
+    if (coin === 'XLM') return spendableOf(chain, coin);
+    const held = await stellarMainnetClient.heldForRides(userId, exceptRideId);
+    return floor7(Math.max(0, spendableOf(chain, coin) - (held[coin] ?? 0)));
   }
 
   async function needPrices(): Promise<MainnetPrices> {
@@ -368,7 +390,7 @@ export function createMainnetWallet(deps: WalletDeps) {
     const amount = parseAmount(input.amount);
     const chain = await network.account(row.publicKey);
     needOpen(chain, [from, to]);
-    const spendable = spendableOf(chain, from);
+    const spendable = await freeOf(user.id, chain, from);
     if (Number(amount) > spendable) {
       throw new WalletError('TOO_MUCH', from === 'XLM'
         ? `You can swap up to ${fmt(spendable)} XLM (3 XLM stays for Stellar).`
@@ -414,7 +436,7 @@ export function createMainnetWallet(deps: WalletDeps) {
     return withLock(row.publicKey, async () => {
       const chain = await network.account(row.publicKey);
       needOpen(chain, [quote.from, quote.to]);
-      if (Number(quote.amount) > spendableOf(chain, quote.from)) throw new WalletError('TOO_MUCH', 'Not enough in your wallet for this any more.', 409);
+      if (Number(quote.amount) > await freeOf(user.id, chain, quote.from)) throw new WalletError('TOO_MUCH', 'Not enough in your wallet for this any more.', 409);
       await checkLimit(user.id, quote.usd);
       const move = await stellarMainnetClient.createMove({
         userId: user.id, publicKey: row.publicKey, kind: 'SWAP', reference, asset: quote.from, amount: quote.amount,
@@ -465,7 +487,7 @@ export function createMainnetWallet(deps: WalletDeps) {
     if (s.destination === row.publicKey) throw new WalletError('SAME_ADDRESS', 'That is your own address.');
     const chain = await network.account(row.publicKey);
     needOpen(chain, [s.asset]);
-    const spendable = spendableOf(chain, s.asset);
+    const spendable = await freeOf(user.id, chain, s.asset);
     if (Number(s.amount) > spendable) {
       throw new WalletError('TOO_MUCH', s.asset === 'XLM'
         ? `You can send up to ${fmt(spendable)} XLM (3 XLM stays for Stellar).`
@@ -539,6 +561,11 @@ export function createMainnetWallet(deps: WalletDeps) {
       const { s } = await checkSend(user, input);
       return approvals.start(user.id, s.intent);
     }
+    if (input.kind === 'ride') {
+      await openAccount(user);
+      if (!(await savedRideQuote(user.id, input.quoteId))) throw new WalletError('QUOTE_EXPIRED', 'That price ran out. Try again.', 409);
+      return approvals.start(user.id, `ride|${input.quoteId as string}`);
+    }
     throw new WalletError('BAD_REQUEST', 'Nothing to confirm.');
   }
 
@@ -548,6 +575,265 @@ export function createMainnetWallet(deps: WalletDeps) {
     if (on && !row.trustedAt) throw new WalletError('NOT_OPEN', 'Your Stellar wallet needs to be open first.', 409);
     await stellarMainnetClient.setTakeRides(user.id, on);
     return { takeRides: on };
+  }
+
+  /* ── rides ───────────────────────────────────────────────────────────── */
+
+  const feeKeypair = () => keypair(0);
+
+  /** Whether this driver takes rides paid in this coin: their own open account, the switch on, allowed while testing. */
+  async function driverTakes(driverUserId: string, coin: RideCoin): Promise<{ publicKey: string } | null> {
+    const [row, user] = await Promise.all([
+      stellarMainnetClient.accountForUser(driverUserId),
+      userClient.findById(driverUserId).catch(() => null),
+    ]);
+    if (!row || !row.takeRides || !row.trustedAt || !user || !allowed(user)) return null;
+    const chain = await network.account(row.publicKey);
+    return chain?.trusts.includes(coin) ? { publicKey: row.publicKey } : null;
+  }
+
+  /** The daily limit, not counting this ride's own lock (accepting again re-locks it). */
+  async function checkRideLimit(userId: string, rideId: string, usd: number) {
+    const existing = await stellarMainnetClient.rideLock(rideId);
+    const already = existing && existing.userId === userId && existing.status === 'HELD' ? Number(existing.amountUsd) : 0;
+    await checkLimit(userId, usd - already);
+  }
+
+  /**
+   * The pay sheet's Stellar row: this ride with this driver, in USDC or NGNC. The fare stays in naira:
+   * NGNC pays it 1:1, USDC at the market price now, held for 2 minutes while the rider confirms.
+   */
+  async function quoteRide(user: { id: string; phone?: string | null }, input: { rideId?: unknown; driverId?: unknown; fareNgn?: unknown; coin?: unknown }) {
+    const row = await openAccount(user);
+    if (!isRideCoin(input.coin)) throw new WalletError('BAD_COIN', 'Pick USDC or NGNC.');
+    const coin = input.coin;
+    const rideId = typeof input.rideId === 'string' ? input.rideId : '';
+    const driverId = typeof input.driverId === 'string' ? input.driverId : '';
+    const fareNgn = typeof input.fareNgn === 'number' ? input.fareNgn : Number(input.fareNgn);
+    if (!rideId || !driverId || !Number.isFinite(fareNgn) || fareNgn <= 0 || fareNgn > 5_000_000) throw new WalletError('BAD_REQUEST', 'Update the app and try again.');
+    const ride = await rideClient.findById(rideId).catch(() => null);
+    if (!ride || ride.riderId !== user.id || !['REQUESTED', 'MATCHING'].includes(ride.status) || ride.groupRole) {
+      throw new WalletError('RIDE_GONE', 'This search has ended.', 409);
+    }
+    const driver = await driverClient.findById(driverId).catch(() => null);
+    if (!driver) throw new WalletError('DRIVER_GONE', 'That driver is no longer available.', 409);
+    const [chain, takes, fee] = await Promise.all([
+      network.account(row.publicKey),
+      driverTakes(driver.userId, coin),
+      network.account(feeKeypair().publicKey()),
+    ]);
+    if (!takes) throw new WalletError('DRIVER_NO_STELLAR', `This driver doesn't take ${coin}.`, 409);
+    if (!fee?.trusts.includes(coin)) throw new WalletError('NOT_AVAILABLE', 'Stellar rides are not available right now.', 503);
+    needOpen(chain, [coin]);
+    const p = await needPrices();
+    const rateNgn = coin === 'NGNC' ? 1 : p.ngnPerUsd;
+    const amount = fmt(ceil7(fareNgn / rateNgn));
+    const free = await freeOf(user.id, chain, coin, rideId);
+    if (Number(amount) > free) {
+      throw new WalletError('TOO_MUCH', `This ride is ${amount} ${coin}. You have ${fmt(free)} ${coin}.`, 409);
+    }
+    const usd = usdOf(coin, Number(amount), p);
+    await checkRideLimit(user.id, rideId, usd);
+    const quoteId = randomUUID();
+    const saved: SavedRideQuote = { userId: user.id, rideId, driverUserId: driver.userId, fareNgn, coin, amount, rateNgn, usd };
+    await redis.set(`stellar-mainnet:ride-quote:${quoteId}`, JSON.stringify(saved), RIDE_QUOTE_TTL_SECONDS);
+    return {
+      quoteId, rideId, coin, amount, fareNgn,
+      rateNgn: Math.round(rateNgn * 100) / 100,
+      usd: Math.round(usd * 100) / 100,
+      wheelersFee: 0,
+      expiresAt: new Date(now().getTime() + RIDE_QUOTE_TTL_SECONDS * 1000).toISOString(),
+      intent: `ride|${quoteId}`,
+    };
+  }
+
+  async function savedRideQuote(userId: string, quoteId: unknown): Promise<SavedRideQuote | null> {
+    if (typeof quoteId !== 'string' || !/^[0-9a-f-]{36}$/.test(quoteId)) return null;
+    const raw = await redis.get(`stellar-mainnet:ride-quote:${quoteId}`).catch(() => null);
+    const quote = raw ? JSON.parse(raw) as SavedRideQuote : null;
+    return quote && quote.userId === userId ? quote : null;
+  }
+
+  /**
+   * The accept: the rider's confirmed quote locks the coins for this ride and driver (HELD). Nothing moves
+   * until the trip ends. Throws WalletError when it cannot (the accept is then refused, nothing held).
+   */
+  async function lockRide(input: { riderId: string; rideId: string; driverUserId: string; fareNgn: number; quoteId: unknown; approval?: Approval | null }) {
+    const user = await userClient.findById(input.riderId).catch(() => null);
+    if (!user || !allowed(user)) throw new WalletError('NOT_AVAILABLE', 'The Stellar wallet is not available yet.', 403);
+    const row = await openAccount(user);
+    const quote = await savedRideQuote(user.id, input.quoteId);
+    if (!quote) {
+      // Asked again after it went through (the reply was lost): the lock already made for exactly this.
+      const lock = await stellarMainnetClient.rideLock(input.rideId);
+      if (lock && lock.userId === user.id && lock.status === 'HELD' && lock.driverUserId === input.driverUserId
+        && Math.abs(Number(lock.fareNgn) - input.fareNgn) < 0.5) return lock;
+      throw new WalletError('QUOTE_EXPIRED', 'That price ran out. Try again.', 409);
+    }
+    if (quote.rideId !== input.rideId || quote.driverUserId !== input.driverUserId || Math.abs(quote.fareNgn - input.fareNgn) >= 0.5) {
+      throw new WalletError('OFFER_CHANGED', 'That offer has changed. Check the price and try again.', 409);
+    }
+    await approvals.check(user.id, `ride|${input.quoteId}`, input.approval);
+    await redis.del(`stellar-mainnet:ride-quote:${input.quoteId}`).catch(() => undefined);
+    return withLock(row.publicKey, async () => {
+      const chain = await network.account(row.publicKey);
+      needOpen(chain, [quote.coin]);
+      if (Number(quote.amount) > await freeOf(user.id, chain, quote.coin, quote.rideId)) {
+        throw new WalletError('TOO_MUCH', `Not enough ${quote.coin} in your wallet for this ride any more.`, 409);
+      }
+      await checkRideLimit(user.id, quote.rideId, quote.usd);
+      const lock = await stellarMainnetClient.holdForRide({
+        rideId: quote.rideId, userId: user.id, publicKey: row.publicKey, driverUserId: quote.driverUserId,
+        asset: quote.coin, amount: quote.amount, fareNgn: quote.fareNgn, rateNgn: quote.rateNgn, amountUsd: quote.usd,
+      });
+      if (!lock) throw new WalletError('RIDE_PAID', 'This ride is already paid.', 409);
+      return lock;
+    });
+  }
+
+  /** Cancelled, or paid another way: the lock goes and nothing moves. `driverUserId`: only that driver's lock (a driver who bailed). */
+  async function releaseRide(rideId: string, why: string, driverUserId?: string): Promise<boolean> {
+    if (driverUserId) {
+      const lock = await stellarMainnetClient.rideLock(rideId);
+      if (!lock || lock.driverUserId !== driverUserId) return false;
+    }
+    return stellarMainnetClient.releaseRide(rideId, why);
+  }
+
+  async function rideTried(rideId: string, error: string, moveId: string): Promise<void> {
+    const key = `stellar-mainnet:ride-tries:${rideId}`;
+    const tries = Number(await redis.get(key).catch(() => null) ?? 0) + 1;
+    await redis.set(key, String(tries), 7 * 24 * 60 * 60).catch(() => undefined);
+    console.warn('[stellar-mainnet] ride payment did not go', { rideId, tries, error });
+    if (tries >= RIDE_PAY_TRIES) {
+      console.error('[stellar-mainnet] CRITICAL: ride payment left for a person', { rideId, error });
+      await stellarMainnetClient.markFailed(moveId, `not paid after ${tries} tries: ${error}`);
+    } else {
+      await stellarMainnetClient.heldAgain(moveId, error);
+    }
+  }
+
+  async function rideEarned(lock: { id: string; rideId: string | null; publicKey: string; asset: string; amount: unknown; feeAmount: unknown; driverUserId: string | null; fareNgn: unknown; memo: string | null }, ledger: number | null) {
+    if (!lock.rideId || !lock.driverUserId) return;
+    const driverRow = await stellarMainnetClient.accountForUser(lock.driverUserId);
+    if (!driverRow) return;
+    await stellarMainnetClient.recordRideEarn({
+      rideId: lock.rideId, userId: lock.driverUserId, publicKey: driverRow.publicKey, asset: lock.asset,
+      amount: fmt(Number(lock.amount) - Number(lock.feeAmount ?? 0)), counterparty: lock.publicKey,
+      memo: lock.memo, ledger, fareNgn: Number(lock.fareNgn ?? 0),
+    });
+  }
+
+  /**
+   * The trip ended: one transaction from the rider's account, the driver's share to the driver and
+   * Wheelers' fee to the fee account, at the rate locked at accept, memo the trip ID. Once: a lock that
+   * is not HELD is left as it is. A payment that does not go is tried again by the job.
+   */
+  async function payRide(rideId: string): Promise<string> {
+    const lock = await stellarMainnetClient.rideLock(rideId);
+    if (!lock || lock.status !== 'HELD' || !isRideCoin(lock.asset)) return lock?.status ?? 'none';
+    const coin = lock.asset;
+    const ride = await rideClient.findById(rideId).catch(() => null);
+    if (!ride || ride.status !== 'COMPLETED' || !ride.driverId) return 'not-ended';
+    const rider = await stellarMainnetClient.accountByPublicKey(lock.publicKey);
+    const driver = await driverClient.findById(ride.driverId).catch(() => null);
+    if (!rider || !driver) return 'not-ready';
+    const fareNgn = Number(ride.fareFinalNgn ?? ride.agreedFareNgn ?? lock.fareNgn ?? 0);
+    const rateNgn = Number(lock.rateNgn ?? 0);
+    if (!(fareNgn > 0) || !(rateNgn > 0)) return 'not-ready';
+    return withLock(rider.publicKey, async () => {
+      const again = await stellarMainnetClient.rideLock(rideId);
+      if (!again || again.status !== 'HELD') return again?.status ?? 'none';
+      const driverTo = await driverTakes(driver.userId, coin).catch(() => null)
+        ?? await (async () => {
+          // The switch went off during the trip: the trip was agreed on Stellar, so it is still paid there.
+          const r = await stellarMainnetClient.accountForUser(driver.userId);
+          const c = r ? await network.account(r.publicKey) : null;
+          return r && c?.trusts.includes(coin) ? { publicKey: r.publicKey } : null;
+        })();
+      if (!driverTo) {
+        await rideTried(rideId, `the driver's account cannot take ${coin}`, again.id);
+        return 'driver-cannot-take';
+      }
+      const [chain, fee] = await Promise.all([network.account(rider.publicKey), network.account(feeKeypair().publicKey())]);
+      // Everything this rider has in the coin, less other rides' locks (this ride's own is in it).
+      const free = await freeOf(rider.userId, chain, coin, rideId);
+      let total = ceil7(fareNgn / rateNgn);
+      let short = '';
+      if (total > free) {
+        short = `the fare is ${fmt(total)} ${coin} and the rider has ${fmt(free)}`;
+        total = free;
+      }
+      const fees = calculateRideFees(fareNgn, (ride.pricingVersion ?? 5) as PricingVersion);
+      const driverPart = Math.min(total, floor7(fees.driverPayoutNgn / rateNgn));
+      let feePart = floor7(total - driverPart);
+      if (feePart > 0 && !fee?.trusts.includes(coin)) {
+        short = `${short ? `${short}; ` : ''}Wheelers' fee account cannot take ${coin}, fee not taken`;
+        feePart = 0;
+      }
+      if (!(driverPart > 0)) {
+        await rideTried(rideId, short || 'nothing to pay', again.id);
+        return 'nothing';
+      }
+      const trip = formatTripId(await rideClient.tripNumberOf(rideId).catch(() => null));
+      const memo = (trip ?? rideId).slice(0, 28);
+      await stellarMainnetClient.setRideSplit(again.id, { amount: fmt(driverPart + feePart), feeAmount: fmt(feePart), fareNgn, driverUserId: driver.userId });
+      const b = builder(rider.publicKey, chain!)
+        .addOperation(Operation.payment({ destination: driverTo.publicKey, asset: COINS[coin], amount: fmt(driverPart) }));
+      if (feePart > 0) b.addOperation(Operation.payment({ destination: feeKeypair().publicKey(), asset: COINS[coin], amount: fmt(feePart) }));
+      b.addMemo(Memo.text(memo));
+      const tx = b.build();
+      tx.sign(keypair(rider.derivationIndex));
+      const hash = tx.hash().toString('hex');
+      await stellarMainnetClient.markSubmitted(again.id, hash);
+      try {
+        const result = await network.submit(tx);
+        await stellarMainnetClient.markConfirmed(again.id, result.ledger);
+        if (short) console.warn('[stellar-mainnet] ride paid short', { rideId, short });
+        await rideEarned({ ...again, amount: driverPart + feePart, feeAmount: feePart, driverUserId: driver.userId, fareNgn, memo }, result.ledger);
+        return 'paid';
+      } catch (error) {
+        if (error instanceof MainnetSubmitError && error.timedOut) return 'sent';
+        await rideTried(rideId, error instanceof Error ? error.message : String(error), again.id);
+        return 'not-paid';
+      }
+    });
+  }
+
+  /** Locks the trip events missed: an ended trip is paid, a cancelled or long-stuck search lets go. */
+  async function settleRides(): Promise<number> {
+    let done = 0;
+    for (const lock of await stellarMainnetClient.heldRides(new Date(now().getTime() - 30_000))) {
+      if (!lock.rideId) continue;
+      const ride = await rideClient.findById(lock.rideId).catch(() => undefined);
+      if (ride === undefined) continue;
+      const age = now().getTime() - lock.createdAt.getTime();
+      if (!ride || ride.status === 'CANCELLED' && age > 30 * 60_000) {
+        if (await releaseRide(lock.rideId, ride ? 'cancelled' : 'no such ride')) done += 1;
+      } else if (ride.status === 'CANCELLED') {
+        // A search that timed out can still be booked (a late offer); the rider's own cancel is final.
+        if (ride.cancelledBy === 'rider' && await releaseRide(lock.rideId, 'cancelled')) done += 1;
+      } else if (ride.status === 'COMPLETED') {
+        if (ride.paymentMethod !== 'XLM') {
+          if (await releaseRide(lock.rideId, 'paid another way')) done += 1;
+        } else if (await payRide(lock.rideId).catch(() => 'error') === 'paid') done += 1;
+      } else if (['REQUESTED', 'MATCHING'].includes(ride.status) && age > 30 * 60_000) {
+        if (await releaseRide(lock.rideId, 'no driver was booked')) done += 1;
+      } else if (!['REQUESTED', 'MATCHING'].includes(ride.status) && ride.paymentMethod !== 'XLM') {
+        if (await releaseRide(lock.rideId, 'paid another way')) done += 1;
+      }
+    }
+    return done;
+  }
+
+  /** What a ride paid on Stellar is, for receipts and the driver's sheet. Null for any other ride. */
+  async function rideCoin(rideId: string): Promise<{ coin: RideCoin; amount: string; driverAmount: string | null; status: string } | null> {
+    const lock = await stellarMainnetClient.rideLock(rideId).catch(() => null);
+    if (!lock || !isRideCoin(lock.asset) || lock.status === 'RELEASED') return null;
+    return {
+      coin: lock.asset, amount: fmt(Number(lock.amount)), status: lock.status,
+      driverAmount: lock.feeAmount === null ? null : fmt(Number(lock.amount) - Number(lock.feeAmount)),
+    };
   }
 
   /* ── the job ─────────────────────────────────────────────────────────── */
@@ -563,20 +849,36 @@ export function createMainnetWallet(deps: WalletDeps) {
         const got = m.kind === 'SWAP' ? await network.delivered(m.txHash).catch(() => null) : null;
         await stellarMainnetClient.markConfirmed(m.id, seen.ledger, { toAmount: got });
         if (m.kind === 'TRUST') await stellarMainnetClient.markTrusted(m.publicKey);
+        if (m.kind === 'RIDE_PAY') await rideEarned(m, seen.ledger);
         settled += 1;
       } else if (seen && !seen.successful) {
-        await stellarMainnetClient.markFailed(m.id, 'failed on the network');
+        // A ride's payment is owed all the same: tried again, never just failed.
+        if (m.kind === 'RIDE_PAY' && m.rideId) await rideTried(m.rideId, 'failed on the network', m.id);
+        else await stellarMainnetClient.markFailed(m.id, 'failed on the network');
         settled += 1;
       } else if (m.submittedAt && now().getTime() - m.submittedAt.getTime() > LOST_AFTER_MS) {
-        await stellarMainnetClient.markFailed(m.id, 'never reached the network');
+        if (m.kind === 'RIDE_PAY' && m.rideId) await rideTried(m.rideId, 'never reached the network', m.id);
+        else await stellarMainnetClient.markFailed(m.id, 'never reached the network');
         settled += 1;
       }
     }
     return settled;
   }
 
+  /** Wheelers' fee account (number 0): once it has XLM, its USDC and NGNC trustlines, so rides can pay their fee. */
+  async function readyFeeAccount(): Promise<boolean> {
+    const publicKey = feeKeypair().publicKey();
+    const chain = await network.account(publicKey);
+    if (!chain) return false;
+    if (stateOf(chain).state !== 'opening') return stateOf(chain).state === 'open';
+    return addTrustlines({ userId: 'wheelers-fee-account', publicKey, derivationIndex: 0 }, chain);
+  }
+
   /** One pass: accounts waiting to open or in use lately, a few at a time (the public Horizon allows ~1 call a second). */
   async function watch(limit = 20): Promise<number> {
+    await readyFeeAccount().catch((error) => {
+      if (!(error instanceof WalletError && error.code === 'BUSY')) console.warn('[stellar-mainnet] fee account', { error: error instanceof Error ? error.message : String(error) });
+    });
     let looked = 0;
     for (const row of await stellarMainnetClient.accountsToWatch(limit, now())) {
       await refresh(row, { force: true }).catch((error) => {
@@ -601,6 +903,12 @@ export function createMainnetWallet(deps: WalletDeps) {
     settleSent,
     watch,
     refresh,
+    quoteRide,
+    lockRide,
+    releaseRide,
+    payRide,
+    settleRides,
+    rideCoin,
     feeAccountPublicKey: () => keypair(0).publicKey(),
   };
 }
@@ -616,6 +924,7 @@ export function startMainnetJob(wallet: MainnetWallet, shouldRun: () => Promise<
     void (async () => {
       if (!(await shouldRun().catch(() => false))) return;
       await wallet.settleSent().catch((error) => console.warn('[stellar-mainnet] settle failed', { error: error instanceof Error ? error.message : String(error) }));
+      await wallet.settleRides().catch((error) => console.warn('[stellar-mainnet] ride settle failed', { error: error instanceof Error ? error.message : String(error) }));
       await wallet.watch().catch((error) => console.warn('[stellar-mainnet] watch failed', { error: error instanceof Error ? error.message : String(error) }));
     })().finally(() => {
       busy = false;

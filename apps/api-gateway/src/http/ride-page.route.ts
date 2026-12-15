@@ -2,7 +2,7 @@ import { cashAllowedFor } from '../rides/cash-no-show';
 import { closeLate, lateSeen, lateViewFor, reopenLate } from '../rides/late-bids';
 import { LATE_REFUSALS } from './late-bids.route';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { creditBalanceOf, driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
+import { creditBalanceOf, driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, stellarMainnetClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
 import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
@@ -65,6 +65,18 @@ import { supportContact } from '../whatsapp/menu';
 import { scheduledStartTemplate } from '../whatsapp/scheduled-template';
 import { refusalCode } from '../utils/service-area';
 import { firstNameOf } from '../rides/group-people';
+import { mainnetWallet } from '../stellar-mainnet/registry';
+
+/** A rider with an open mainnet Stellar wallet (only while it is on for them): the ride page points them to the app. */
+async function stellarInAppFor(userId: string): Promise<boolean> {
+  const wallet = mainnetWallet();
+  if (!wallet) return false;
+  const [row, user] = await Promise.all([
+    stellarMainnetClient.accountForUser(userId).catch(() => null),
+    userClient.findById(userId).catch(() => null),
+  ]);
+  return Boolean(row?.trustedAt && user && wallet.allowed(user));
+}
 
 /** The two cancel routes carry a reason and a few words: nothing near the global body limit. */
 const CANCEL_BODY_MAX_BYTES = 16 * 1024;
@@ -546,6 +558,8 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         xlm: await xlmFor(deps, userId),
         // Paying the driver in cash (Timi, 18 Nov 2026): the pay sheet offers it while this is true.
         cash: await cashAllowedFor(userId),
+        // The Stellar wallet on mainnet (15 Dec 2026) pays only in the Wheelers app: true while this rider has one open, for a line on the pay sheet.
+        stellarInApp: await stellarInAppFor(userId),
         // Referral ride credit: it pays part of a wallet ride at the end (never a cash or XLM ride).
         rideCreditNgn: await rideCredit,
         minOfferNgn: validateRiderOffer(0, meta.suggestedFareNgn).minOfferNgn,

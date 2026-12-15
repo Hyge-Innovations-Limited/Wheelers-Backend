@@ -5,6 +5,9 @@ import type { RedisClient } from '../redis/client';
 import { driverPhotoFields, getDriverPhotoResolver } from '../drivers/driver-photo';
 import type { GatewayPublisher } from '../websocket/publisher';
 import type { HandlerResponse } from '../websocket/handlers/types';
+import { mainnetWallet } from '../stellar-mainnet/registry';
+import { WalletError } from '../stellar-mainnet/service';
+import { ApprovalError, type Approval } from '../stellar-mainnet/approvals';
 import { acceptSentFor, BOOKING_LOCK_WAIT_MS, clearPublishing, isSearchEnded, notePublishing, noteAcceptSent, releaseBookingLock, releaseStaleHoldForOther, takeBookingLock } from './booking-lock';
 
 export interface AppAcceptInput {
@@ -12,7 +15,11 @@ export interface AppAcceptInput {
   driverId: string;
   driverUserId: string;
   bidId?: string;
-  paymentMethod: 'CASH' | 'WALLET';
+  /** STELLAR (15 Dec 2026): paid from the rider's own Stellar wallet, in the coin of the quote; the ride is an XLM ride. */
+  paymentMethod: 'CASH' | 'WALLET' | 'STELLAR';
+  /** STELLAR: the quote the rider confirmed (POST /stellar-wallet/ride/quote), and their passkey's (or PIN's) yes to it. */
+  stellarQuoteId?: string;
+  stellarApproval?: Approval | null;
   /** The price the app showed: it must still be the driver's price. */
   agreedFareNgn?: number;
   /** Auto-accept, not a tap: a search the rider has just ended is never booked. */
@@ -65,6 +72,10 @@ async function acceptOnce(
   // Cash (Timi, 18 Nov 2026) only while it is switched on; never for a group (a seat is refused below anyway).
   if (paymentMethod === 'CASH' && !(await cashAllowedFor(riderId))) {
     return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'cash_unavailable', message: "Cash isn't available right now. Pay from your wallet." } };
+  }
+  const stellar = paymentMethod === 'STELLAR' ? mainnetWallet() : null;
+  if (paymentMethod === 'STELLAR' && !stellar) {
+    return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'stellar_unavailable', message: "Stellar isn't available right now. Pay from your wallet." } };
   }
   // The driver's own user id comes from their record once it is read (never trusted from the app).
   let driverUserId = input.driverUserId;
@@ -264,13 +275,30 @@ async function acceptOnce(
 
   // Cash after a wallet try on this ride (held for this driver, then not sent): that money goes back, or it would
   // stay locked for a ride that never settles from the wallet.
-  if (paymentMethod === 'CASH' && heldFor?.status === 'ACTIVE') {
+  // Stellar after a wallet try, the same.
+  if ((paymentMethod === 'CASH' || paymentMethod === 'STELLAR') && heldFor?.status === 'ACTIVE') {
     await walletClient.cancelRideHold(rideId, driverUserId).catch(() => undefined);
+  }
+  // Wallet or cash after a Stellar try: the coins locked for it go back.
+  if (paymentMethod !== 'STELLAR') await mainnetWallet()?.releaseRide(rideId, 'paid another way').catch(() => undefined);
+
+  // ── Stellar: the rider's confirmed quote locks their coins for this ride (paid at the end, let go on cancel).
+  if (paymentMethod === 'STELLAR' && stellar) {
+    try {
+      await stellar.lockRide({ riderId, rideId, driverUserId, fareNgn: agreedFareNgn, quoteId: input.stellarQuoteId, approval: input.stellarApproval });
+    } catch (error) {
+      await releaseClaim();
+      if (error instanceof WalletError || error instanceof ApprovalError) {
+        return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'stellar_refused', code: error.code, message: error.message } };
+      }
+      console.warn('[ride:accept] Stellar lock failed', { rideId, error: error instanceof Error ? error.message : String(error) });
+      return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'stellar_refused', code: 'WALLET_FAILED', message: 'Stellar is not working right now. Your coins have not moved.' } };
+    }
   }
 
   // ── No hold, no match. WhatsApp riders were already checked at "pay";
   // app riders could book with an empty wallet and the ride ran unsecured.
-  if (paymentMethod !== 'CASH') {
+  if (paymentMethod === 'WALLET') {
     const wallet = await walletClient.findByUserId(riderId).catch(() => null);
     const balanceNgn = wallet ? Number(wallet.balanceNgn) : 0;
     const insufficient = () => ({
@@ -343,7 +371,8 @@ async function acceptOnce(
     driverUserId,
     bidId,
     agreedFareNgn,
-    paymentMethod,
+    // A Stellar ride travels as XLM, the kind that is not paid in naira (wallet-service skips it).
+    paymentMethod: paymentMethod === 'STELLAR' ? 'XLM' : paymentMethod,
     timestamp,
   });
 
@@ -354,7 +383,8 @@ async function acceptOnce(
     if (redis) await clearPublishing(redis, rideId);
     // Not sent: nothing will book this driver, so neither the claim nor the money stays.
     await releaseClaim();
-    if (paymentMethod !== 'CASH') await walletClient.cancelRideHold(rideId, driverUserId).catch(() => undefined);
+    if (paymentMethod === 'WALLET') await walletClient.cancelRideHold(rideId, driverUserId).catch(() => undefined);
+    if (paymentMethod === 'STELLAR') await stellar?.releaseRide(rideId, 'the accept did not go out').catch(() => undefined);
     throw error;
   }
   if (redis) await noteAcceptSent(redis, rideId, driverUserId);

@@ -1104,7 +1104,7 @@ model StellarMove {
   publicKey    String
   /// DEPOSIT, SEND, SWAP, TRUST, RIDE_PAY, RIDE_EARN
   kind         String
-  /// PENDING, SUBMITTED, CONFIRMED, FAILED
+  /// PENDING, SUBMITTED, CONFIRMED, FAILED; a ride's payment also HELD (locked at accept) and RELEASED (cancelled)
   status       String    @default("PENDING")
   reference    String    @unique
   /// XLM, USDC or NGNC: what left (or, for a deposit, what came in).
@@ -1127,6 +1127,12 @@ model StellarMove {
   createdAt    DateTime  @default(now())
   submittedAt  DateTime?
   confirmedAt  DateTime?
+  /// A ride paid on Stellar (RIDE_PAY): the fare in naira, the naira per coin it was locked at,
+  /// the part of `amount` that is Wheelers' fee, and the driver paid.
+  fareNgn      Decimal?  @db.Decimal(18, 2)
+  rateNgn      Decimal?  @db.Decimal(18, 7)
+  feeAmount    Decimal?  @db.Decimal(20, 7)
+  driverUserId String?
 
   @@index([userId, createdAt])
   @@index([status, createdAt])

@@ -53,6 +53,7 @@ import { closePayingUnlessBooking, openPaying, payingStatusEnabled, readPaying, 
 import { assertInServiceArea } from '../../utils/service-area';
 import { LIVE_TRIP_STATUSES, MAX_ADDRESS_CHARS, TRIP_MAX_STOPS } from '../../rides/live-trip';
 import { overLimit } from '../../trip-chat/limits';
+import { approvalOf } from '../../stellar-mainnet/approvals';
 
 interface LatLngAddress {
   lat: number;
@@ -356,6 +357,12 @@ function parsePaymentMethod(value: unknown): 'CASH' | 'WALLET' {
   return 'WALLET';
 }
 
+/** The accept's payment: the request's two, or 'stellar' (the rider's own Stellar wallet, 15 Dec 2026). */
+function parseAcceptPaymentMethod(value: unknown): 'CASH' | 'WALLET' | 'STELLAR' {
+  if (typeof value === 'string' && value.toUpperCase() === 'STELLAR') return 'STELLAR';
+  return parsePaymentMethod(value);
+}
+
 function normalizeEndedBy(value: unknown): 'both_confirmed' | 'auto_gps' | 'admin' {
   if (value === 'auto_gps' || value === 'admin') return value;
   return 'both_confirmed';
@@ -555,7 +562,9 @@ export async function handleRideMessage(
       driverId: requireString(payload, 'driverId'),
       driverUserId: requireString(payload, 'driverUserId'),
       bidId: getString(payload, 'bidId'),
-      paymentMethod: parsePaymentMethod(payload['paymentMethod']),
+      paymentMethod: parseAcceptPaymentMethod(payload['paymentMethod']),
+      stellarQuoteId: getString(payload, 'stellarQuoteId'),
+      stellarApproval: approvalOf(payload, 'stellarApproval'),
       agreedFareNgn: getNumber(payload, 'agreedFareNgn'),
     }, timestamp);
   }

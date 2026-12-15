@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { authenticateHttpUser } from '../http/authenticate';
 import { readJsonBody, sendJson } from '../http/utils';
 import { isRecord } from '../utils/object';
-import { ApprovalError, type Approval } from './approvals';
+import { ApprovalError, approvalOf } from './approvals';
 import { BUY_OPTIONS, OPEN_WITH_XLM } from './config';
 import { WalletError, type MainnetWallet } from './service';
 
@@ -16,10 +16,13 @@ import { WalletError, type MainnetWallet } from './service';
  *   GET  /stellar-wallet/buy-options         where to buy XLM, USDC, NGNC (plain links)
  *   POST /stellar-wallet/swap/quote          { from, to, amount } the market price now, held 60 s
  *   POST /stellar-wallet/send/check          { asset, amount, destination, memo?, requestId } can it go?
- *   POST /stellar-wallet/approve             { kind: swap, quoteId } | { kind: send, …the send } a passkey challenge for it
+ *   POST /stellar-wallet/approve             { kind: swap|ride, quoteId } | { kind: send, …the send } a passkey challenge for it
  *   POST /stellar-wallet/swap                { quoteId, approval }
  *   POST /stellar-wallet/send                { asset, amount, destination, memo?, requestId, approval }
  *   POST /stellar-wallet/take-rides          { on } a driver takes rides paid on Stellar
+ *   POST /stellar-wallet/ride/quote          { rideId, driverId, fareNgn, coin } this offer in USDC or NGNC, held 2 min;
+ *                                            then approve { kind: ride, quoteId } and accept the offer with
+ *                                            paymentMethod 'stellar', stellarQuoteId and stellarApproval
  *
  * approval is { challengeId, response } (the passkey's answer) or { pin }.
  */
@@ -27,16 +30,6 @@ import { WalletError, type MainnetWallet } from './service';
 export interface MainnetRouteDeps {
   jwtSecret: string;
   wallet: MainnetWallet | null;
-}
-
-function approvalOf(body: Record<string, unknown>): Approval | null {
-  const a = body['approval'];
-  if (!isRecord(a)) return null;
-  return {
-    challengeId: typeof a['challengeId'] === 'string' ? a['challengeId'] : undefined,
-    response: isRecord(a['response']) ? a['response'] as Record<string, unknown> : undefined,
-    pin: typeof a['pin'] === 'string' ? a['pin'] : undefined,
-  };
 }
 
 export async function handleMainnetRoute(req: IncomingMessage, res: ServerResponse, deps: MainnetRouteDeps, url: URL): Promise<boolean> {
@@ -98,6 +91,10 @@ export async function handleMainnetRoute(req: IncomingMessage, res: ServerRespon
     if (path === '/stellar-wallet/send') {
       const move = await wallet.send(user, { ...body, approval: approvalOf(body) });
       sendJson(res, move.status === 'SUBMITTED' ? 202 : 200, { move });
+      return true;
+    }
+    if (path === '/stellar-wallet/ride/quote') {
+      sendJson(res, 200, await wallet.quoteRide(user, body));
       return true;
     }
     if (path === '/stellar-wallet/take-rides') {

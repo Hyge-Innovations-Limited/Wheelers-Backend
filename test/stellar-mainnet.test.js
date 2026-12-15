@@ -24,11 +24,16 @@ const { keypairAt } = require('../apps/api-gateway/dist/stellar/keys.js');
 const { WalletSecurityError } = require('../apps/api-gateway/dist/wallet-security/wallet-pin.js');
 
 const prisma = new PrismaClient();
-const made = { users: [] };
+const made = { users: [], drivers: [], rides: [], feeKeys: [] };
 const SEED = randomBytes(32).toString('hex');
 const PIN = '4826';
 
 test.after(async () => {
+  await prisma.stellarMove.deleteMany({ where: { OR: [{ rideId: { in: made.rides } }, { publicKey: { in: made.feeKeys } }] } });
+  await prisma.driverBid.deleteMany({ where: { rideId: { in: made.rides } } });
+  await prisma.rideHold.deleteMany({ where: { rideId: { in: made.rides } } });
+  await prisma.ride.deleteMany({ where: { id: { in: made.rides } } });
+  await prisma.driver.deleteMany({ where: { id: { in: made.drivers } } });
   await prisma.stellarMove.deleteMany({ where: { userId: { in: made.users } } });
   await prisma.mainnetAccount.deleteMany({ where: { userId: { in: made.users } } });
   await prisma.passkey.deleteMany({ where: { userId: { in: made.users } } });
@@ -471,6 +476,200 @@ test('a driver can take Stellar rides only once the wallet is open', async () =>
   assert.deepEqual(await s.wallet.setTakeRides(driver, true), { takeRides: true });
   assert.equal((await s.wallet.summary(driver)).account.takeRides, true);
   assert.ok(WalletError);
+});
+
+/* ── rides paid on Stellar ──────────────────────────────────────────────── */
+
+const { handleRideMessage } = require('../apps/api-gateway/dist/websocket/handlers/ride.handler.js');
+const { setMainnetWallet } = require('../apps/api-gateway/dist/stellar-mainnet/registry.js');
+const { driverBidClient } = require('@wheleers/db');
+
+const rideEvents = [];
+const ridePublisher = {
+  publishRideEvent: async (event) => { rideEvents.push(event); },
+  publishWalletEvent: async () => undefined,
+  publishNotificationEvent: async () => undefined,
+};
+
+/** A rider and a driver, both testers with open wallets; the driver takes Stellar rides; Wheelers' fee account ready. */
+async function rideSetup(riderCoins = { USDC: 20 }) {
+  // Its own seed: its own fee account (the fake Stellar is new each time).
+  const s = setup({ STELLAR_MAINNET_SEED: randomBytes(32).toString('hex') });
+  setMainnetWallet(s.wallet);
+  const feePk = s.wallet.feeAccountPublicKey();
+  made.feeKeys.push(feePk);
+  s.chain.open(feePk, 3);
+  await s.wallet.watch();
+  assert.deepEqual(s.chain.accounts.get(feePk).trusts, new Set(['USDC', 'NGNC']), 'the job added the fee account trustlines');
+  const rider = await openWallet(s, riderCoins);
+  const driverSide = await openWallet(s);
+  await s.wallet.setTakeRides(driverSide.user, true);
+  const driver = await prisma.driver.create({ data: { userId: driverSide.user.id, status: 'ONLINE', lastSeenAt: new Date(), vehicleModel: 'Corolla', vehiclePlate: 'LND123XY' } });
+  made.drivers.push(driver.id);
+  const ride = await prisma.ride.create({
+    data: {
+      riderId: rider.user.id, status: 'MATCHING', pricingVersion: 6,
+      pickupLat: 6.6018, pickupLng: 3.3515, pickupAddress: '108 Opebi Rd, Ikeja',
+      destLat: 6.4969, destLng: 3.3556, destAddress: 'Ijeshatedo, Surulere', fareEstimateNgn: 3300, riderOfferNgn: 3300,
+    },
+  });
+  made.rides.push(ride.id);
+  await driverBidClient.record({ rideId: ride.id, driverId: driver.id, driverUserId: driverSide.user.id, riderId: rider.user.id, etaSeconds: 300, amountNgn: 3300 });
+  return { s, feePk, rider, driverSide, driver, ride };
+}
+
+const acceptWith = (t, extra) => handleRideMessage(
+  'ride:accept_offer',
+  { rideId: t.ride.id, driverId: t.driver.id, driverUserId: t.driverSide.user.id, agreedFareNgn: 3300, ...extra },
+  { userId: t.rider.user.id, role: 'RIDER' },
+  ridePublisher, {}, fakeRedis(),
+);
+
+const end = (t, fareNgn = 3300) => prisma.ride.update({ where: { id: t.ride.id }, data: { status: 'COMPLETED', driverId: t.driver.id, paymentMethod: 'XLM', fareFinalNgn: fareNgn, completedAt: new Date() } });
+
+test('a ride paid in USDC: quoted at the market, confirmed, locked at accept; at the end the driver gets their share and Wheelers its fee, once', async () => {
+  const t = await rideSetup({ USDC: 20 });
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' });
+  assert.equal(q.amount, '2.2758621', '₦3,300 at ₦1,450 a dollar, rounded up');
+  assert.equal(q.wheelersFee, 0);
+  // No passkey: the confirm sheet asks for the wallet PIN.
+  const challenge = await t.s.wallet.startApproval(t.rider.user, { kind: 'ride', quoteId: q.quoteId });
+  assert.equal(challenge.challengeId, null);
+
+  const noYes = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: q.quoteId });
+  assert.deepEqual([noYes.type, noYes.payload.reason, noYes.payload.code], ['ride:accept_offer:rejected', 'stellar_refused', 'APPROVAL_NEEDED']);
+  const ok = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: q.quoteId, stellarApproval: { pin: PIN } });
+  assert.equal(ok.type, 'ride:accept_offer:accepted');
+  const accepted = rideEvents.filter((e) => e.rideId === t.ride.id && e.eventType === 'RIDE_OFFER_ACCEPTED');
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].paymentMethod, 'XLM', 'not paid in naira: wallet-service skips it');
+  assert.equal(await prisma.rideHold.count({ where: { rideId: t.ride.id } }), 0, 'no naira held');
+
+  const lock = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.deepEqual([lock.status, lock.asset, String(lock.amount), lock.driverUserId], ['HELD', 'USDC', '2.2758621', t.driverSide.user.id]);
+  const me = await t.s.wallet.summary(t.rider.user);
+  const usdc = me.account.balances.find((b) => b.coin === 'USDC');
+  assert.deepEqual([usdc.amount, usdc.heldForRide, usdc.spendable], ['20', '2.2758621', '17.7241379']);
+  await rejects(t.s.wallet.quoteSwap(t.rider.user, { from: 'USDC', to: 'NGNC', amount: '18' }), 'TOO_MUCH');
+  assert.equal(t.s.chain.accounts.get(t.rider.pk).bal.get('USDC'), 20, 'nothing moved at accept');
+
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'not-ended', 'paid only once the trip has ended');
+  await end(t);
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'paid');
+  // Ride bonus rules: ₦3,300 → the driver's ₦3,120, at the rate locked at accept.
+  const driverGot = t.s.chain.accounts.get(t.driverSide.pk).bal.get('USDC');
+  const feeGot = t.s.chain.accounts.get(t.feePk).bal.get('USDC');
+  assert.equal(r7(driverGot), 2.1517241);
+  assert.equal(r7(feeGot), 0.124138);
+  assert.equal(r7(t.s.chain.accounts.get(t.rider.pk).bal.get('USDC')), r7(20 - 2.2758621));
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'CONFIRMED', 'never twice');
+  assert.equal(await t.s.wallet.settleRides(), 0);
+
+  const paid = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.deepEqual([paid.status, String(paid.feeAmount)], ['CONFIRMED', '0.124138']);
+  const driverMe = await t.s.wallet.summary(t.driverSide.user, { force: true });
+  assert.deepEqual(driverMe.history.filter((h) => h.rideId === t.ride.id).map((h) => [h.kind, h.asset, h.amount]), [['RIDE_EARN', 'USDC', '2.1517241']]);
+  assert.equal(driverMe.history.filter((h) => h.kind === 'DEPOSIT' && h.asset === 'USDC').length, 0, 'a ride payment is not a deposit');
+  assert.deepEqual(await t.s.wallet.rideCoin(t.ride.id), { coin: 'USDC', amount: '2.2758621', status: 'CONFIRMED', driverAmount: '2.1517241' });
+});
+
+test('NGNC pays 1:1; a cancel lets the lock go and nothing moves; a bail lets go only that driver\'s lock', async () => {
+  const t = await rideSetup({ NGNC: 5000 });
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'NGNC' });
+  assert.equal(q.amount, '3300');
+  const ok = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: q.quoteId, stellarApproval: { pin: PIN } });
+  assert.equal(ok.type, 'ride:accept_offer:accepted');
+  const limitBefore = (await t.s.wallet.summary(t.rider.user)).limit.usedUsd;
+  assert.ok(limitBefore > 2, 'a lock counts towards the day');
+
+  assert.equal(await t.s.wallet.releaseRide(t.ride.id, 'the driver cancelled', 'another-driver'), false, 'another driver\'s bail');
+  assert.equal(await t.s.wallet.releaseRide(t.ride.id, 'cancelled'), true);
+  const lock = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.equal(lock.status, 'RELEASED');
+  const me = await t.s.wallet.summary(t.rider.user);
+  assert.equal(me.limit.usedUsd, 0);
+  assert.equal(me.account.balances.find((b) => b.coin === 'NGNC').spendable, '5000');
+  assert.equal(t.s.chain.accounts.get(t.rider.pk).bal.get('NGNC'), 5000);
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'RELEASED', 'a released lock is never paid');
+  assert.equal(await t.s.wallet.rideCoin(t.ride.id), null);
+});
+
+test('refused before anything is held: a driver who does not take it, too little, the fee account not ready, a quote for someone else, a wrong PIN', async () => {
+  const t = await rideSetup({ USDC: 1 });
+  await rejects(t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' }), 'TOO_MUCH');
+  await rejects(t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'XLM' }), 'BAD_COIN');
+  t.s.chain.pay('GEXCHANGE', t.rider.pk, 'USDC', 10);
+  await t.s.wallet.setTakeRides(t.driverSide.user, false);
+  await rejects(t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' }), 'DRIVER_NO_STELLAR');
+  await t.s.wallet.setTakeRides(t.driverSide.user, true);
+  t.s.chain.accounts.get(t.feePk).trusts.delete('NGNC');
+  await rejects(t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'NGNC' }), 'NOT_AVAILABLE');
+  const stranger = await makeUser();
+  await rejects(t.s.wallet.quoteRide(stranger, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' }), 'NOT_AVAILABLE');
+
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' });
+  const wrong = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: q.quoteId, stellarApproval: { pin: '1111' } });
+  assert.deepEqual([wrong.payload.reason, wrong.payload.code], ['stellar_refused', 'PIN_WRONG']);
+  const changed = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: q.quoteId, stellarApproval: { pin: PIN }, agreedFareNgn: 3000 });
+  assert.equal(changed.payload.reason, 'offer_changed', 'the bid row is the price, before any coin is looked at');
+  const old = await acceptWith(t, { paymentMethod: 'stellar', stellarQuoteId: randomUUID(), stellarApproval: { pin: PIN } });
+  assert.equal(old.payload.code, 'QUOTE_EXPIRED');
+  assert.equal(await prisma.stellarMove.count({ where: { reference: `ride:${t.ride.id}` } }), 0, 'nothing held');
+  assert.equal(rideEvents.filter((e) => e.rideId === t.ride.id).length, 0, 'nothing booked');
+});
+
+test('paid another way after a Stellar try: the lock goes; the payment not answered is found by the job; one that fails is tried again', async () => {
+  const t = await rideSetup({ USDC: 20 });
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' });
+  await t.s.wallet.lockRide({ riderId: t.rider.user.id, rideId: t.ride.id, driverUserId: t.driverSide.user.id, fareNgn: 3300, quoteId: q.quoteId, approval: { pin: PIN } });
+  // The same accept again after its reply was lost: the same lock, not a refusal.
+  const again = await t.s.wallet.lockRide({ riderId: t.rider.user.id, rideId: t.ride.id, driverUserId: t.driverSide.user.id, fareNgn: 3300, quoteId: q.quoteId, approval: { pin: PIN } });
+  assert.equal(again.status, 'HELD');
+  const cash = await acceptWith(t, { paymentMethod: 'wallet_balance' });
+  assert.equal(cash.payload.reason, 'insufficient_funds', 'no naira here');
+  assert.equal((await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } })).status, 'RELEASED');
+
+  // Locked again, the trip ends, the driver's account cannot take USDC for a moment: held, tried again.
+  const q2 = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' });
+  await t.s.wallet.lockRide({ riderId: t.rider.user.id, rideId: t.ride.id, driverUserId: t.driverSide.user.id, fareNgn: 3300, quoteId: q2.quoteId, approval: { pin: PIN } });
+  await end(t);
+  t.s.chain.accounts.get(t.driverSide.pk).trusts.delete('USDC');
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'driver-cannot-take');
+  let lock = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.equal(lock.status, 'HELD');
+  assert.match(lock.error, /cannot take USDC/);
+  t.s.chain.accounts.get(t.driverSide.pk).trusts.add('USDC');
+
+  // Sent, and the network does not answer: SUBMITTED; the job finds it landed and records the driver's side.
+  t.s.chain.timeoutNext = true;
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'sent');
+  lock = await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } });
+  assert.equal(lock.status, 'SUBMITTED');
+  assert.equal(await t.s.wallet.payRide(t.ride.id), 'SUBMITTED', 'not sent twice');
+  await prisma.stellarMove.update({ where: { id: lock.id }, data: { submittedAt: new Date(Date.now() - 60_000) } });
+  assert.equal(await t.s.wallet.settleSent(), 1);
+  assert.equal((await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } })).status, 'CONFIRMED');
+  assert.equal((await prisma.stellarMove.findUnique({ where: { reference: `ride-earn:${t.ride.id}` } })).status, 'CONFIRMED');
+  assert.equal(r7(t.s.chain.accounts.get(t.driverSide.pk).bal.get('USDC')), 2.1517241);
+});
+
+test('the job: a lock on a ride the rider cancelled goes; on an ended trip it is paid', async () => {
+  const t = await rideSetup({ USDC: 20 });
+  const q = await t.s.wallet.quoteRide(t.rider.user, { rideId: t.ride.id, driverId: t.driver.id, fareNgn: 3300, coin: 'USDC' });
+  await t.s.wallet.lockRide({ riderId: t.rider.user.id, rideId: t.ride.id, driverUserId: t.driverSide.user.id, fareNgn: 3300, quoteId: q.quoteId, approval: { pin: PIN } });
+  await prisma.stellarMove.update({ where: { reference: `ride:${t.ride.id}` }, data: { createdAt: new Date(Date.now() - 60_000) } });
+  await end(t);
+  assert.equal(await t.s.wallet.settleRides(), 1);
+  assert.equal((await prisma.stellarMove.findUnique({ where: { reference: `ride:${t.ride.id}` } })).status, 'CONFIRMED');
+
+  const u = await rideSetup({ USDC: 20 });
+  const q3 = await u.s.wallet.quoteRide(u.rider.user, { rideId: u.ride.id, driverId: u.driver.id, fareNgn: 3300, coin: 'USDC' });
+  await u.s.wallet.lockRide({ riderId: u.rider.user.id, rideId: u.ride.id, driverUserId: u.driverSide.user.id, fareNgn: 3300, quoteId: q3.quoteId, approval: { pin: PIN } });
+  await prisma.stellarMove.update({ where: { reference: `ride:${u.ride.id}` }, data: { createdAt: new Date(Date.now() - 60_000) } });
+  await prisma.ride.update({ where: { id: u.ride.id }, data: { status: 'CANCELLED', cancelledBy: 'rider' } });
+  assert.equal(await u.s.wallet.settleRides(), 1);
+  assert.equal((await prisma.stellarMove.findUnique({ where: { reference: `ride:${u.ride.id}` } })).status, 'RELEASED');
+  setMainnetWallet(null);
 });
 
 /* ── over HTTP, signed in ───────────────────────────────────────────────── */

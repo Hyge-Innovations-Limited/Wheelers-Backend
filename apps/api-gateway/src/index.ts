@@ -186,6 +186,7 @@ import { createMainnetPrices } from "./stellar-mainnet/prices";
 import { createApprovals } from "./stellar-mainnet/approvals";
 import { createMainnetWallet, startMainnetJob } from "./stellar-mainnet/service";
 import { handleMainnetRoute } from "./stellar-mainnet/routes";
+import { setMainnetWallet } from "./stellar-mainnet/registry";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
 import {
@@ -803,6 +804,10 @@ async function bootstrap(): Promise<void> {
       })
     : null;
   if (mainnetConfig) console.info("[stellar-mainnet] on", { mode: mainnetConfig.mode, testers: mainnetConfig.testers.size, horizon: mainnetConfig.horizonUrl });
+  // Rides paid on Stellar (the accept, the trip's end, a cancel) reach it here; off, they do nothing new.
+  // Wheelers' fee account takes each ride's fee: send it 3 XLM and the job adds its USDC and NGNC trustlines.
+  setMainnetWallet(mainnetWallet);
+  if (mainnetWallet) console.info("[stellar-mainnet] fee account", { publicKey: mainnetWallet.feeAccountPublicKey() });
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.

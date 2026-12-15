@@ -3779,6 +3779,8 @@
     W.show(W.$('pw-xlm'), Boolean(xlm));
     W.show(W.$('pw-cash'), cash);
     W.show(W.$('pw-rate'), Boolean(xlm));
+    // The Stellar wallet on mainnet pays in the Wheelers app only (15 Dec 2026).
+    W.show(W.$('pw-mainnet'), Boolean(state && state.stellarInApp));
     W.$('pw-ngn-balance').textContent = 'Balance ' + W.naira(state.balanceNgn);
     W.$('pw-ngn-amount').textContent = W.naira(offer.priceNgn);
     W.$('pw-cash-amount').textContent = W.naira(offer.priceNgn);

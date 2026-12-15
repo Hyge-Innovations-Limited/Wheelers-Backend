@@ -3,6 +3,7 @@ import { generateAuthenticationOptions, verifyAuthenticationResponse } from '@si
 import { prisma } from '@wheleers/db';
 import { origins, rpId } from '../http/passkey.route';
 import type { RedisClient } from '../redis/client';
+import { isRecord } from '../utils/object';
 import { verifyPin, WalletSecurityError } from '../wallet-security/wallet-pin';
 
 /**
@@ -109,3 +110,14 @@ export function createApprovals(deps: ApprovalDeps) {
 }
 
 export type Approvals = ReturnType<typeof createApprovals>;
+
+/** The approval in a request body ({ challengeId, response } from a passkey, or { pin }), or null. */
+export function approvalOf(body: Record<string, unknown>, field = 'approval'): Approval | null {
+  const a = body[field];
+  if (!isRecord(a)) return null;
+  return {
+    challengeId: typeof a['challengeId'] === 'string' ? a['challengeId'] : undefined,
+    response: isRecord(a['response']) ? a['response'] as Record<string, unknown> : undefined,
+    pin: typeof a['pin'] === 'string' ? a['pin'] : undefined,
+  };
+}

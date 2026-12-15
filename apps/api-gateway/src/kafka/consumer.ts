@@ -110,6 +110,13 @@ import { SCHEDULED_START_HELD_REASON, startScheduledWhatsappSearch } from '../ri
 import { ChatUnreachableError } from '../whatsapp/scheduled-template';
 import type { StellarService } from '../stellar/service';
 import { usdcText } from '../stellar/escrow/service';
+import { mainnetWallet } from '../stellar-mainnet/registry';
+
+/** A ride paid on Stellar (mainnet): { stellarCoin } for the driver's app; nothing for any other ride. */
+async function stellarCoinFields(rideId: string): Promise<{ stellarCoin?: string }> {
+  const paid = await mainnetWallet()?.rideCoin(rideId).catch(() => null);
+  return paid ? { stellarCoin: paid.coin } : {};
+}
 import { escrowClient } from '@wheleers/db';
 import { rewardReferralsAfterRide, rideCreditUsedFor } from '../referrals/rewards';
 import { createPageCatchup, deferUntilPageLeft, deliverCatchup, pendingCatchup } from '../whatsapp-flows/page-catchup';
@@ -1852,6 +1859,8 @@ export async function handleRideEvent(
       driverEarningsNgn: matchFees.driverPayoutNgn,
       lockedFareNgn: event.lockedFareNgn,
       paymentMethod: event.paymentMethod,
+      // Paid from the rider's own Stellar wallet: the coin it is paid in (told once booked, like cash).
+      ...(event.paymentMethod === 'XLM' ? await stellarCoinFields(event.rideId) : {}),
       // A group trip moves no money itself (each seat is held from its rider's wallet): nothing to collect.
       riderPaid: event.paymentMethod !== 'CASH' || Boolean(await readTrip(deps.redisClient, event.rideId).catch(() => null)),
       riderPhone,
@@ -2017,11 +2026,20 @@ export async function handleRideEvent(
     // Referral rewards: a first ride may complete someone's invitation (a wallet ride once it is paid: if
     // wallet-service has not charged it yet, asked again shortly, and the 5-minute job is the last safety net).
     rewardReferralsAfterRide(event.rideId);
+    // Paid from the rider's own Stellar wallet (mainnet, 15 Dec 2026): paid now, once, from the coins locked at accept
+    // (the job tries again if it does not go). Any other ride with a lock left on it: the lock goes.
+    const mainnet = mainnetWallet();
+    if (mainnet && event.paymentMethod === 'XLM') {
+      void mainnet.payRide(event.rideId).catch((error) => console.warn('[stellar-mainnet] ride not paid yet', { rideId: event.rideId, error: error instanceof Error ? error.message : String(error) }));
+    } else if (mainnet) {
+      await mainnet.releaseRide(event.rideId, 'paid another way').catch(() => false);
+    }
+    const mainnetPay = mainnet && event.paymentMethod === 'XLM' ? await mainnet.rideCoin(event.rideId).catch(() => null) : null;
     // An XLM ride: the XLM and the rate it was accepted at, for the receipt and the payment on Stellar.
-    const xlmRide = event.paymentMethod === 'XLM' ? await rideClient.findById(event.rideId).catch(() => null) : null;
+    const xlmRide = event.paymentMethod === 'XLM' && !mainnetPay ? await rideClient.findById(event.rideId).catch(() => null) : null;
     // A tester's fare in the trip escrow (test USDC): released by its own job, never paid again below.
-    const escrowed = event.paymentMethod === 'XLM' ? await escrowClient.latestForRide(event.rideId).catch(() => null) : null;
-    const paidXlm = escrowed ? `${usdcText(escrowed.amountUnits)} USDC` : xlmRide?.fareXlm != null ? String(Number(xlmRide.fareXlm)) : null;
+    const escrowed = event.paymentMethod === 'XLM' && !mainnetPay ? await escrowClient.latestForRide(event.rideId).catch(() => null) : null;
+    const paidXlm = mainnetPay ? `${mainnetPay.amount} ${mainnetPay.coin}` : escrowed ? `${usdcText(escrowed.amountUnits)} USDC` : xlmRide?.fareXlm != null ? String(Number(xlmRide.fareXlm)) : null;
     // Waiting time written at the start: a line on both receipts, and the driver's earnings when it was paid.
     const waitingRow = await waitingClient.state(event.rideId).catch(() => null);
     const waiting = waitingRow?.waitingFeeNgn != null && Number(waitingRow.waitingFeeNgn) > 0
@@ -2112,6 +2130,8 @@ export async function handleRideEvent(
       serviceFeeNgn: completionFees.serviceFeeNgn,
       totalChargedNgn: completionFees.totalNgn,
       driverEarningsNgn: completionFees.driverPayoutNgn,
+      // Paid on Stellar: the coin (USDC or NGNC) the driver's share goes to their Stellar wallet in.
+      ...(mainnetPay ? { stellarCoin: mainnetPay.coin } : {}),
       distanceKm: event.distanceKm,
       durationSeconds: event.durationSeconds,
       completedAt: event.completedAt,
@@ -2131,7 +2151,7 @@ export async function handleRideEvent(
     // On Stellar Testnet, its own ledger: the fare rider → driver, then the commission
     // driver → operations, in XLM at the live rate, memo the trip ID. Not for a group seat.
     const noXlmCopy = deps.stellarNotFor ? await deps.stellarNotFor([event.riderId, event.driverUserId]).catch(() => false) : false;
-    if (deps.stellar && !escrowed && !noXlmCopy && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
+    if (deps.stellar && !escrowed && !mainnetPay && !noXlmCopy && event.paymentMethod !== 'CASH' && !(await getGroupSeat(deps.redisClient, event.rideId).catch(() => null))) {
       const fees = calculateRideFees(event.fareNgn, await rideClient.pricingVersionOf(event.rideId));
       const tripId = formatTripId(await rideClient.tripNumberOf(event.rideId).catch(() => null));
       await deps.stellar.settleRide({
@@ -2215,6 +2235,8 @@ export async function handleRideEvent(
       ? event.driverUserId ?? (event.driverId ? (await driverClient.findById(event.driverId).catch(() => null))?.userId : undefined)
       : undefined;
     const holdRelease = await walletClient.cancelRideHold(event.rideId, bailedDriverUserId).catch(() => null);
+    // Paid on Stellar: the coins locked for it go back the same way (a bail: only the lock for the driver who left).
+    await mainnetWallet()?.releaseRide(event.rideId, driverBailed ? 'the driver cancelled' : 'cancelled', bailedDriverUserId).catch(() => false);
 
     // Notify rider
     // A search replaced by the rider's own newer request: clean up, say nothing — they asked for it.
