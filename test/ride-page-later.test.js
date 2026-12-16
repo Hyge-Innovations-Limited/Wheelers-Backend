@@ -105,7 +105,7 @@ test.after(async () => {
 
 /* ── place search ─────────────────────────────────────────────────────── */
 
-test('typing a place: Google Places (New) autocomplete, kept inside Lagos, one session with the pick', async () => {
+test('typing a place: Google Places (New) autocomplete, anywhere in Nigeria leaning to Lagos, one session with the pick', async () => {
   const { deps } = world();
   const rider = await makeRider();
   const calls = [];
@@ -135,7 +135,8 @@ test('typing a place: Google Places (New) autocomplete, kept inside Lagos, one s
   assert.equal(sent.languageCode, 'en');
   assert.deepEqual(sent.includedRegionCodes, ['ng']);
   assert.equal(sent.sessionToken, 'sess_0123456789');
-  const { low, high } = sent.locationRestriction.rectangle;
+  assert.equal(sent.locationRestriction, undefined, 'no Lagos box');
+  const { low, high } = sent.locationBias.rectangle;
   assert.ok(Math.abs(low.latitude - 6.3667) < 0.02 && Math.abs(low.longitude - 2.706) < 0.02, 'the app\'s Lagos box, south-west');
   assert.ok(Math.abs(high.latitude - 6.6968) < 0.02 && Math.abs(high.longitude - 4.3509) < 0.02, 'the app\'s Lagos box, north-east');
 

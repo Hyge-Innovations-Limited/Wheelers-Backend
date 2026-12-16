@@ -1,3 +1,4 @@
+import { isInLagos } from '@wheleers/config';
 import { backupPin, isBackupId, tomtomReverse, tomtomSearch } from './tomtom-search';
 import { googlePlacePin, GoogleAsked, GoogleSkipped, googleReady, googleReverse, googleSpotName, googleSuggest, isGoogleId, spotNamesGoogle, type GoogleSpot, type GoogleSuggestion } from './google-search';
 
@@ -275,8 +276,18 @@ export async function spotsIn(area: string, limit = 8): Promise<FoundPlace[]> {
   }
 }
 
-/** "Ikeja City Mall, Alausa, Lagos": what a rider and a driver read for a place. */
-export function addressOf(p: { name: string; area: string | null }): string {
+/**
+ * Where a place is, under its name: "Alausa, Lagos", or "Lagos". Outside Lagos (search finds all of Nigeria since
+ * 16 Dec 2026) its own town, never "Lagos": "Wuse, Abuja". `town` is what Google's words said (it gives no pin yet).
+ */
+export function areaLine(p: { name: string; area: string | null; lat?: number; lng?: number; town?: string | null }): string {
   const area = p.area && p.area.toLowerCase() !== p.name.toLowerCase() ? p.area : null;
-  return [p.name, area, 'Lagos'].filter(Boolean).join(', ');
+  const town = p.town !== undefined ? p.town
+    : typeof p.lat === 'number' && typeof p.lng === 'number' && !isInLagos(p.lat, p.lng) ? null : 'Lagos';
+  return [area, town && town.toLowerCase() !== (area ?? '').toLowerCase() ? town : null].filter(Boolean).join(', ');
+}
+
+/** "Ikeja City Mall, Alausa, Lagos": what a rider and a driver read for a place. */
+export function addressOf(p: { name: string; area: string | null; lat?: number; lng?: number; town?: string | null }): string {
+  return [p.name, areaLine(p)].filter(Boolean).join(', ');
 }

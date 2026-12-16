@@ -14,7 +14,7 @@ import { createWalletPageToken, PageLinkExpiredError, RIDE_PAGE_TOKEN_TTL_SECOND
 import type { Queue } from 'bullmq';
 import { buildScheduledRideJobId, parseScheduledFor } from './ride.route';
 import { placeLocation, suggestPlaces } from './ride-page-places';
-import { addressOf, placeById, searchPlaces as findOurPlaces, searchProvider } from '../places/lookup';
+import { addressOf, areaLine, placeById, searchPlaces as findOurPlaces, searchProvider } from '../places/lookup';
 import { WHEELERS_NUMBER } from '../whatsapp/referral';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
@@ -1229,10 +1229,9 @@ async function handleSuggest(req: IncomingMessage, res: ServerResponse, deps: Ri
     const { places, google } = await findOurPlaces(query, 8, undefined, { google: { session: sessionFrom(url), who: userId } });
     sendJson(res, 200, {
       places: [
-        ...google.map((g) => ({ placeId: g.id, name: g.name, area: g.area ? `${g.area}, Lagos` : 'Lagos', address: addressOf(g), google: true })),
-        ...places
-          .filter((p) => !firstOutsideServiceArea([p]))
-          .map((p) => ({ placeId: p.id, name: p.name, area: p.area ? `${p.area}, Lagos` : 'Lagos', address: addressOf(p) })),
+        ...google.map((g) => ({ placeId: g.id, name: g.name, area: areaLine(g), address: addressOf(g), google: true })),
+        // Anywhere in Nigeria (16 Dec 2026): a place outside Lagos is listed; picking it says "only in Lagos for now".
+        ...places.map((p) => ({ placeId: p.id, name: p.name, area: areaLine(p), address: addressOf(p) })),
       ].slice(0, 8),
     });
     return;

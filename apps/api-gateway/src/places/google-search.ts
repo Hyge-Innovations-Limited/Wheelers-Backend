@@ -5,7 +5,7 @@ import { isInServiceArea, LAGOS_OUTLINE } from '@wheleers/config';
  * Google", and in neither ours nor TomTom's). Asked only when ours and TomTom have nothing carrying the words typed,
  * and only with GOOGLE_PLACES_FALLBACK=on (off by default) and the server's GOOGLE_MAPS_API_KEY.
  *
- *   googleSuggest  Places API (New) autocomplete, inside Lagos, with the rider's search session: Google bills the
+ *   googleSuggest  Places API (New) autocomplete, across Nigeria leaning to Lagos, with the rider's search session: Google bills the
  *                  typing and the pick as one session when the pick follows. No pin (Google gives none here).
  *   googlePlacePin the picked suggestion's pin (Place Details, location only, the cheapest field), same session.
  *   googleReverse  a GPS spot's street and area (Geocoding API), when ours and TomTom cannot name it.
@@ -26,6 +26,8 @@ export interface GoogleSuggestion {
   name: string;
   /** "Surulere", without Lagos or Nigeria; null when Google says nothing more. */
   area: string | null;
+  /** "Lagos" when Google's words say Lagos (or say nothing more); else the town or state they name ("Abuja"). */
+  town: string | null;
 }
 
 const LAGOS_BOX = LAGOS_OUTLINE.reduce(
@@ -35,6 +37,7 @@ const LAGOS_BOX = LAGOS_OUTLINE.reduce(
   }),
   { south: 90, west: 180, north: -90, east: -180 },
 );
+const inNigeria = (lat: number, lng: number) => lat >= 4.2 && lat <= 13.9 && lng >= 2.6 && lng <= 14.7;
 const inLagos = (lat: number, lng: number) => lat >= LAGOS_BOX.south && lat <= LAGOS_BOX.north && lng >= LAGOS_BOX.west && lng <= LAGOS_BOX.east;
 
 const TIME_LIMIT_MS = 1_500;
@@ -178,6 +181,13 @@ function areaOf(secondary: string): string | null {
   return parts[0] ?? null;
 }
 
+/** "Surulere, Lagos, Nigeria" → "Lagos"; "Wuse, Abuja, Nigeria" → "Abuja"; "Abeokuta, Ogun State, Nigeria" → "Ogun State". */
+function townOf(secondary: string): string | null {
+  const parts = secondary.split(',').map((p) => p.trim()).filter((p) => p && !/^(nigeria|\d{6})$/i.test(p));
+  if (!parts.length || parts.some((p) => /^lagos( state)?$/i.test(p))) return 'Lagos';
+  return parts[1] ?? null;
+}
+
 /* ── search ────────────────────────────────────────────────────────────── */
 
 const kept = new Map<string, { at: number; found: GoogleSuggestion[] }>();
@@ -213,7 +223,8 @@ async function askSuggest(q: string, apiKey: string, memo: string, session?: str
       input: q,
       languageCode: 'en',
       includedRegionCodes: ['ng'],
-      locationRestriction: { rectangle: { low: { latitude: LAGOS_BOX.south, longitude: LAGOS_BOX.west }, high: { latitude: LAGOS_BOX.north, longitude: LAGOS_BOX.east } } },
+      // Anywhere in Nigeria, leaning to Lagos (16 Dec 2026): a place outside Lagos is found, and its trip refused in words.
+      locationBias: { rectangle: { low: { latitude: LAGOS_BOX.south, longitude: LAGOS_BOX.west }, high: { latitude: LAGOS_BOX.north, longitude: LAGOS_BOX.east } } },
       ...(near && inLagos(near.lat, near.lng) ? { origin: { latitude: near.lat, longitude: near.lng } } : {}),
       ...(session ? { sessionToken: session } : {}),
     }),
@@ -231,9 +242,10 @@ async function askSuggest(q: string, apiKey: string, memo: string, session?: str
     const [first, ...rest] = whole.split(',').map((part) => part.trim());
     const name = (p?.structuredFormat?.mainText?.text?.trim() || first || '').slice(0, 120);
     if (!name) continue;
-    const area = areaOf(p?.structuredFormat?.secondaryText?.text?.trim() ?? rest.join(', '));
+    const secondary = p?.structuredFormat?.secondaryText?.text?.trim() ?? rest.join(', ');
+    const area = areaOf(secondary);
     if (found.some((f) => f.name.toLowerCase() === name.toLowerCase() && f.area === area)) continue;
-    found.push({ id: `g${placeId}`, name, area: area && area.toLowerCase() !== name.toLowerCase() ? area : null });
+    found.push({ id: `g${placeId}`, name, area: area && area.toLowerCase() !== name.toLowerCase() ? area : null, town: townOf(secondary) });
   }
   for (const f of found) markListed(f.id);
   kept.delete(memo);
@@ -287,7 +299,8 @@ export async function googlePlacePin(id: string, session?: string, waitMs?: numb
     const body = (await response.json().catch(() => null)) as { location?: { latitude?: number; longitude?: number } } | null;
     const lat = body?.location?.latitude;
     const lng = body?.location?.longitude;
-    const pin = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && inLagos(lat, lng) && isInServiceArea(lat, lng) ? { lat, lng } : null;
+    // Its pin wherever it is in Nigeria: outside Lagos, the pick says "Wheelers is only in Lagos for now", not "not found".
+    const pin = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && inNigeria(lat, lng) ? { lat, lng } : null;
     keepPin(id, pin);
     return pin;
   })();

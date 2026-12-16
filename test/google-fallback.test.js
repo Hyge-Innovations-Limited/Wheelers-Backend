@@ -40,6 +40,12 @@ function standInGoogle() {
     const body = init.body ? JSON.parse(init.body) : null;
     g.calls.push({ url, body, headers: init.headers ?? {} });
     if (g.status !== 200) return new Response('{}', { status: g.status });
+    if (url.endsWith('/places:autocomplete') && /kuto/i.test(body?.input ?? '')) {
+      return Response.json({ suggestions: [
+        { placePrediction: { placeId: 'ChIJabeokutaKuto01', text: { text: 'Kuto Market, Abeokuta, Ogun State, Nigeria' },
+          structuredFormat: { mainText: { text: 'Kuto Market' }, secondaryText: { text: 'Abeokuta, Ogun State, Nigeria' } } } },
+      ] });
+    }
     if (url.endsWith('/places:autocomplete')) {
       return Response.json({ suggestions: [
         { placePrediction: { placeId: 'ChIJtayoJoseph9abc', text: { text: '9 Tayo Joseph Street, Surulere, Lagos, Nigeria' },
@@ -128,15 +134,16 @@ test('switch off (the default) or no key: Google never asked, the search as befo
   assert.equal(g.calls.length, 0);
 });
 
-test('on: asked only when nothing ours carries every word; only its answers carrying a word; inside Lagos, in the session', async () => {
+test('on: asked only when nothing ours carries every word; only its answers carrying a word; Nigeria leaning to Lagos, in the session', async () => {
   const found = await searchPlaces('9 Tayo Joseph Street', 8, { lat: 6.5, lng: 3.36 }, { google: { session: 'sess_0123456789' } });
-  assert.deepEqual(found.google, [{ id: 'gChIJtayoJoseph9abc', name: '9 Tayo Joseph Street', area: 'Surulere', full: true }], 'Allen Avenue left out');
+  assert.deepEqual(found.google, [{ id: 'gChIJtayoJoseph9abc', name: '9 Tayo Joseph Street', area: 'Surulere', town: 'Lagos', full: true }], 'Allen Avenue left out');
   assert.deepEqual(found.places.map((p) => p.name), ['9 Joseph Street'], 'ours still there');
   const [call] = autocompletes();
   assert.equal(call.body.input, '9 Tayo Joseph Street');
   assert.equal(call.body.sessionToken, 'sess_0123456789');
   assert.deepEqual(call.body.includedRegionCodes, ['ng']);
-  assert.ok(call.body.locationRestriction.rectangle.low.latitude > 6 && call.body.locationRestriction.rectangle.high.latitude < 7, 'Lagos only');
+  assert.equal(call.body.locationRestriction, undefined, 'no Lagos box: anywhere in Nigeria');
+  assert.ok(call.body.locationBias.rectangle.low.latitude > 6 && call.body.locationBias.rectangle.high.latitude < 7, 'leaning to Lagos');
   assert.deepEqual(call.body.origin, { latitude: 6.5, longitude: 3.36 });
   assert.equal(call.headers['X-Goog-Api-Key'], 'google-test-key');
 
@@ -170,7 +177,11 @@ test('the app: Google first only with g=1, no pin, google: true; the pin on pick
     const details = g.calls.find((c) => c.url.includes('/v1/places/ChIJtayoJoseph9abc'));
     assert.match(details.url, /\?sessionToken=sess_0123456789$/);
     assert.equal(details.headers['X-Goog-FieldMask'], 'location', 'the location field only, the cheapest');
-    assert.equal((await realFetch(`${door.url}/places/place?id=gChIJabeokutaKuto01`, { headers: auth })).status, 404, 'outside Lagos: not a place');
+    // Outside Lagos: found (anywhere in Nigeria), under its own town, and its pin on pick, so the app says
+    // "Wheelers is only in Lagos for now", not "could not be found".
+    const kuto = await (await realFetch(`${door.url}/places/search?q=kuto%20market&g=1&session=sess_0123456789`, { headers: auth })).json();
+    assert.deepEqual(kuto.places.find((p) => p.google), { id: 'gChIJabeokutaKuto01', name: 'Kuto Market', area: 'Abeokuta, Ogun State', address: 'Kuto Market, Abeokuta, Ogun State', kind: 'place', google: true });
+    assert.deepEqual(await (await realFetch(`${door.url}/places/place?id=gChIJabeokutaKuto01&session=sess_0123456789`, { headers: auth })).json(), { place: { lat: 7.15, lng: 3.35 } });
     assert.equal((await realFetch(`${door.url}/places/place?id=gChIJnowhereAtAll1`, { headers: auth })).status, 404);
     assert.equal((await realFetch(`${door.url}/places/place?id=../../etc`, { headers: auth })).status, 400);
     assert.equal((await realFetch(`${door.url}/places/place?id=gChIJtayoJoseph9abc`)).status, 401, 'signed in only');
@@ -284,7 +295,12 @@ test('the ride page: Google first and marked, its pick from Google in the page\'
   assert.equal(autocompletes()[0].body.sessionToken, 'sess_0123456789');
   const picked = await page(rider, '/ride-page/place?id=gChIJtayoJoseph9abc&session=sess_0123456789');
   assert.deepEqual(picked.body, { place: { lat: TAYO.latitude, lng: TAYO.longitude } });
-  assert.equal((await page(rider, '/ride-page/place?id=gChIJabeokutaKuto01')).body.code, 'PLACE_NOT_FOUND', 'outside Lagos');
+  assert.equal((await page(rider, '/ride-page/place?id=gChIJabeokutaKuto01')).body.code, 'PLACE_NOT_FOUND', 'an id no search of ours listed: Google never asked');
+  // Listed by a search (anywhere in Nigeria now), under its own town; picked: "Wheelers is only in Lagos for now".
+  const kuto = await page(rider, '/ride-page/suggest?q=kuto%20market&session=sess_0123456789');
+  assert.deepEqual(kuto.body.places.find((p) => p.google), { placeId: 'gChIJabeokutaKuto01', name: 'Kuto Market', area: 'Abeokuta, Ogun State', address: 'Kuto Market, Abeokuta, Ogun State', google: true });
+  const outside = await page(rider, '/ride-page/place?id=gChIJabeokutaKuto01&session=sess_0123456789');
+  assert.deepEqual([outside.status, outside.body.code], [400, 'OUTSIDE_SERVICE_AREA']);
 
   google.wakeGoogle(); g.calls = [];
   const bot = await geocoding.geocodeAddress('', '9 Tayo Joseph Street');

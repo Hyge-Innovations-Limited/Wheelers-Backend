@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 /**
  * The search box's backup (Timi, 10 Dec 2026: the backup is TomTom, not Google): TomTom Search, asked by the gateway
  * only when our own search found nothing or did not answer, with TOMTOM_API_KEY from the server's .env (never in the
- * app). Inside Lagos only. On the 139 sandbox test searches TomTom was right first on 69 (ours 117) but right on 4 that
+ * app). Anywhere in Nigeria (Timi, 16 Dec 2026: no Lagos box on places; a place outside Lagos is found, and the
+ * trip is refused with "Wheelers is only in Lagos for now"), Lagos first. On the 139 sandbox test searches TomTom was right first on 69 (ours 117) but right on 4 that
  * ours missed, so it is a backup, never the first answer. Its answers are kept in memory for 10 minutes (the same
  * letters typed again cost nothing) and never written down anywhere.
  */
@@ -14,7 +15,10 @@ const TIME_LIMIT_MS = 1_500;
 const LATE_LIMIT_MS = 6_000;
 const KEEP_MS = 10 * 60 * 1000;
 const KEPT = 500;
-const LAGOS = { north: 7.0, west: 2.6, south: 6.3, east: 4.5 };
+/** Nigeria's box: a pin outside it is not a Nigerian place. Lagos is only where results lean. */
+const NIGERIA = { north: 13.9, west: 2.6, south: 4.2, east: 14.7 };
+const LAGOS_CENTRE = { lat: 6.5244, lng: 3.3792 };
+const inNigeria = (lat: number, lng: number) => lat >= NIGERIA.south && lat <= NIGERIA.north && lng >= NIGERIA.west && lng <= NIGERIA.east;
 const kept = new Map<string, { at: number; places: BackupPlace[] }>();
 
 /**
@@ -26,13 +30,13 @@ export const backupId = (lat: number, lng: number, tomtomId: string) =>
   `b${Math.round(lat * 1e6)}_${Math.round(lng * 1e6)}_${createHash('sha1').update(tomtomId).digest('hex').slice(0, 8)}`;
 const BACKUP_ID = /^b(\d{6,8})_(\d{6,8})_[0-9a-f]{8}$/;
 export const isBackupId = (id: string) => BACKUP_ID.test(id);
-/** The pin a backup id carries, inside Lagos; null for anything else. */
+/** The pin a backup id carries, inside Nigeria; null for anything else. */
 export function backupPin(id: string): { lat: number; lng: number } | null {
   const m = BACKUP_ID.exec(id);
   if (!m) return null;
   const lat = Number(m[1]) / 1e6;
   const lng = Number(m[2]) / 1e6;
-  return lat >= LAGOS.south && lat <= LAGOS.north && lng >= LAGOS.west && lng <= LAGOS.east ? { lat, lng } : null;
+  return inNigeria(lat, lng) ? { lat, lng } : null;
 }
 
 interface TomTomResult {
@@ -97,9 +101,10 @@ async function askTomTom(query: string, apiKey: string, limit: number, key: stri
   url.searchParams.set('typeahead', 'true');
   url.searchParams.set('limit', String(limit));
   url.searchParams.set('language', 'en-GB');
-  url.searchParams.set('topLeft', `${LAGOS.north},${LAGOS.west}`);
-  url.searchParams.set('btmRight', `${LAGOS.south},${LAGOS.east}`);
-  if (near) { url.searchParams.set('lat', near.lat.toFixed(5)); url.searchParams.set('lon', near.lng.toFixed(5)); }
+  // Leaning towards the rider, or Lagos: the place nearest wins a tie, nothing is cut off.
+  const lean = near ?? LAGOS_CENTRE;
+  url.searchParams.set('lat', lean.lat.toFixed(5));
+  url.searchParams.set('lon', lean.lng.toFixed(5));
   let response: Response;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(LATE_LIMIT_MS) });
@@ -117,7 +122,7 @@ async function askTomTom(query: string, apiKey: string, limit: number, key: stri
   for (const r of body.results ?? []) {
     const lat = r.position?.lat;
     const lng = r.position?.lon;
-    if (typeof lat !== 'number' || typeof lng !== 'number' || lat > LAGOS.north || lat < LAGOS.south || lng < LAGOS.west || lng > LAGOS.east) continue;
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !inNigeria(lat, lng)) continue;
     const name = (r.poi?.name || r.address?.streetName || r.address?.freeformAddress?.split(',')[0] || '').trim();
     if (!name || !r.id) continue;
     const area = r.address?.municipalitySubdivision || r.address?.municipality || null;

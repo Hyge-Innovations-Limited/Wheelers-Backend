@@ -5,7 +5,7 @@ import type { RedisClient } from '../redis/client';
 import { overLimit } from '../trip-chat/limits';
 import { isBackupId } from '../places/tomtom-search';
 import { isGoogleId } from '../places/google-search';
-import { nameForSpot, placeById, searchPlaces, searchProvider, type GoogleSuggestion } from '../places/lookup';
+import { addressOf, areaLine, nameForSpot, placeById, searchPlaces, searchProvider, type GoogleSuggestion } from '../places/lookup';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 
@@ -49,14 +49,14 @@ interface ServicePlace { id: string; name: string; kind: string; sub: string | n
 
 /** The words shown under a name, and the whole line drivers read once it is picked. */
 function shown(p: ServicePlace): { id: string; name: string; area: string; address: string; kind: string; lat: number; lng: number } {
-  const area = p.area && p.area.toLowerCase() !== p.name.toLowerCase() ? `${p.area}, Lagos` : 'Lagos';
-  return { id: p.id, name: p.name, area, address: `${p.name}, ${area}`, kind: p.kind, lat: p.lat, lng: p.lng };
+  const area = areaLine(p);
+  return { id: p.id, name: p.name, area, address: addressOf(p), kind: p.kind, lat: p.lat, lng: p.lng };
 }
 
 /** A Google suggestion as the app reads it: no pin until it is picked (/places/place). */
 function shownGoogle(g: GoogleSuggestion): { id: string; name: string; area: string; address: string; kind: string; google: true } {
-  const area = g.area ? `${g.area}, Lagos` : 'Lagos';
-  return { id: g.id, name: g.name, area, address: `${g.name}, ${area}`, kind: 'place', google: true };
+  const area = areaLine(g);
+  return { id: g.id, name: g.name, area, address: addressOf(g), kind: 'place', google: true };
 }
 
 /** The app's search session: made for one search box, new after a pick. */

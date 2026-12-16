@@ -167,28 +167,31 @@ function standInTomTom() {
   };
 }
 
-test('search: ours finds nothing, or is down, failing or slow: TomTom answers (inside Lagos only); never Google once on', async () => {
+test('search: ours finds nothing, or is down, failing or slow: TomTom answers (anywhere in Nigeria, Lagos first, outside Lagos under its own town); never Google once on', async () => {
   const door = await gatewayDoor();
   process.env.SEARCH_PROVIDER = 'own';
   process.env.TOMTOM_API_KEY = 'tt-test-key';
   standInTomTom();
-  const chisco = { id: backupId(6.4419, 3.5129, 'NG/POI/p0/1'), name: 'Chisco Bus Stop', area: 'Lekki, Lagos', address: 'Chisco Bus Stop, Lekki, Lagos', kind: 'place', lat: 6.4419, lng: 3.5129 };
+  const chiscoLekki = { id: backupId(6.4419, 3.5129, 'NG/POI/p0/1'), name: 'Chisco Bus Stop', area: 'Lekki, Lagos', address: 'Chisco Bus Stop, Lekki, Lagos', kind: 'place', lat: 6.4419, lng: 3.5129 };
+  // Found, never called Lagos: picking it is refused with "Wheelers is only in Lagos for now".
+  const chiscoAbuja = { id: backupId(9.07, 7.48, 'NG/POI/p0/2'), name: 'Chisco Abuja', area: 'Abuja', address: 'Chisco Abuja, Abuja', kind: 'place', lat: 9.07, lng: 7.48 };
+  const chisco = [chiscoLekki, chiscoAbuja];
   try {
     const empty = await listen((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"places":[],"ms":1}'); });
     process.env.PLACES_SERVICE_URL = empty.url;
-    assert.deepEqual(await (await get(door.url, '/places/search?q=chisco%20bus%20stop')).json(), { provider: 'own', places: [chisco] }, 'ours found nothing');
+    assert.deepEqual(await (await get(door.url, '/places/search?q=chisco%20bus%20stop')).json(), { provider: 'own', places: chisco }, 'ours found nothing');
     empty.server.close();
 
     process.env.PLACES_SERVICE_URL = 'http://127.0.0.1:9'; // nothing listens
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus%20sto')).json()).places, [chisco], 'ours down');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus%20sto')).json()).places, chisco, 'ours down');
     const failing = await standInService({ status: 503 });
     process.env.PLACES_SERVICE_URL = failing.url;
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus')).json()).places, [chisco], 'ours failing');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20bus')).json()).places, chisco, 'ours failing');
     failing.server.close();
     const slow = await standInService({ delayMs: 2500 });
     process.env.PLACES_SERVICE_URL = slow.url;
     const started = Date.now();
-    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20busstop')).json()).places, [chisco], 'ours slow');
+    assert.deepEqual((await (await get(door.url, '/places/search?q=chisco%20busstop')).json()).places, chisco, 'ours slow');
     assert.ok(Date.now() - started < 2300, 'the 1.5 s limit answered, not the slow service');
     slow.server.closeAllConnections(); slow.server.close();
 
@@ -255,12 +258,13 @@ test('pick: kept with what was typed, the place picked counts up, its change tim
   } finally { door.server.close(); }
 });
 
-test('backup ids carry their pin, inside Lagos only, and nothing else passes for one', () => {
+test('backup ids carry their pin, anywhere in Nigeria, and nothing else passes for one', () => {
   const id = backupId(6.4419, 3.5129, 'NG/POI/p0/1');
   assert.match(id, /^b6441900_3512900_[0-9a-f]{8}$/);
   assert.equal(isBackupId(id), true);
   assert.deepEqual(backupPin(id), { lat: 6.4419, lng: 3.5129 });
-  assert.equal(backupPin(backupId(9.07, 7.48, 'abuja')), null, 'a pin outside Lagos is not a place to ride from');
+  assert.deepEqual(backupPin(backupId(9.07, 7.48, 'abuja')), { lat: 9.07, lng: 7.48 }, 'Abuja is found (its trip is refused in words)');
+  assert.equal(backupPin(backupId(51.5, 0.12, 'london')), null, 'outside Nigeria: not a place');
   for (const bad of ['p0123456789abcdef', 'b6441900_3512900', 'b6441900_3512900_zz', 'ChIJabc', '']) assert.equal(isBackupId(bad), false, bad);
 });
 

@@ -2,7 +2,7 @@ import { LAGOS_OUTLINE } from '@wheleers/config';
 
 /**
  * The ride page's place search, as the app's (Wheelersapp lib/google-places.ts):
- * Google Places API (New) autocomplete kept inside Lagos, then the picked
+ * Google Places API (New) autocomplete across Nigeria, leaning to Lagos, then the picked
  * place's spot by its id. With the rider's session token on both, Google bills
  * the typing and the pick as one session.
  */
@@ -48,7 +48,7 @@ function withCountry(input: string): string {
   return /nigeria/i.test(input) ? input : `${input}, Nigeria`;
 }
 
-/** Places matching what was typed, inside Lagos. */
+/** Places matching what was typed, anywhere in Nigeria, leaning to Lagos (a pick outside Lagos is refused in words). */
 export async function suggestPlaces(apiKey: string, input: string, sessionToken?: string): Promise<PlaceSuggestion[]> {
   const response = await google('https://places.googleapis.com/v1/places:autocomplete', {
     method: 'POST',
@@ -57,7 +57,7 @@ export async function suggestPlaces(apiKey: string, input: string, sessionToken?
       input: withCountry(input),
       languageCode: 'en',
       includedRegionCodes: ['ng'],
-      locationRestriction: {
+      locationBias: {
         rectangle: {
           low: { latitude: LAGOS_BOX.south, longitude: LAGOS_BOX.west },
           high: { latitude: LAGOS_BOX.north, longitude: LAGOS_BOX.east },
