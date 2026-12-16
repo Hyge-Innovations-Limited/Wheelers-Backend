@@ -170,8 +170,9 @@ const ownResult = (p: FoundPlace): GeocodeResult => ({ lat: p.lat, lng: p.lng, n
 async function ownLookup(text: string, limit: number, areas: boolean): Promise<GeocodeResult[]> {
   const { places, google } = await findOurPlaces(text, Math.min(8, limit + 3), undefined, { google: {} });
   const results: GeocodeResult[] = [];
-  // Google's first answer, its pin within 1.5 s: ahead of ours only when it carries every word, else after them.
-  const first = google[0];
+  // Google's first answer in Lagos (search covers Nigeria since 16 Dec 2026: one outside Lagos is skipped, never paid
+  // for), its pin within 1.5 s: ahead of ours only when it carries every word, else after them.
+  const first = google.find((g) => g.town === 'Lagos' || g.town === undefined);
   const pin = first ? await placeById(first.id, undefined, 1_500).catch(() => null) : null;
   const fromGoogle = first && pin && isInServiceArea(pin.lat, pin.lng)
     ? { lat: pin.lat, lng: pin.lng, name: first.name, formattedAddress: addressOf(first), countryCode: 'NG' } : null;

@@ -27,7 +27,7 @@ export interface GoogleSuggestion {
   /** "Surulere", without Lagos or Nigeria; null when Google says nothing more. */
   area: string | null;
   /** "Lagos" when Google's words say Lagos (or say nothing more); else the town or state they name ("Abuja"). */
-  town: string | null;
+  town?: string | null;
 }
 
 const LAGOS_BOX = LAGOS_OUTLINE.reduce(
@@ -181,10 +181,15 @@ function areaOf(secondary: string): string | null {
   return parts[0] ?? null;
 }
 
-/** "Surulere, Lagos, Nigeria" → "Lagos"; "Wuse, Abuja, Nigeria" → "Abuja"; "Abeokuta, Ogun State, Nigeria" → "Ogun State". */
+/**
+ * "Surulere, Lagos, Nigeria" → "Lagos"; "Wuse, Abuja, Nigeria" → "Abuja"; "Abeokuta, Ogun State, Nigeria" → "Ogun State".
+ * Nothing said ("" from an old answer): "Lagos", as before. Only "Nigeria", or one place with no state ("Ikeja, Nigeria"):
+ * null, so nothing is called Lagos that Google did not say is.
+ */
 function townOf(secondary: string): string | null {
+  if (!secondary.trim()) return 'Lagos';
   const parts = secondary.split(',').map((p) => p.trim()).filter((p) => p && !/^(nigeria|\d{6})$/i.test(p));
-  if (!parts.length || parts.some((p) => /^lagos( state)?$/i.test(p))) return 'Lagos';
+  if (parts.some((p) => /^lagos( state)?$/i.test(p))) return 'Lagos';
   return parts[1] ?? null;
 }
 
