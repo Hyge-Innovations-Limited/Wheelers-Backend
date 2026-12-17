@@ -67,6 +67,8 @@
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
+//   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
+//                                            included); the lowest offer and the top bid move with it. 0: off
 //   npm run pricing outer areas ikorodu,alimosho,ajah,ibeju-lekki,badagry   which areas the cap is for
 //   npm run pricing minimum share 0.85 | off the lowest offer is that share of the suggested price (off: the fixed gap)
 //   npm run pricing linc bonus 10 1000|off   price against Linc before its bonus (10%, at most ₦1,000); prices are saved as shown
@@ -126,6 +128,7 @@ async function status() {
   console.log(`Never under inDrive's high end: ×${settings.marketHigh} our guess${settings.marketHighFittedAt ? `, learned ${lagosTime(new Date(settings.marketHighFittedAt))}` : ' (until 5 of its prices teach it)'}`);
   console.log(`inDrive as the guide: ${on(settings.indriveGuideOn)}${settings.indriveOffsetNgn ? `, ${settings.indriveOffsetNgn > 0 ? '+' : '−'}${naira(Math.abs(settings.indriveOffsetNgn))}` : ''}  (npm run pricing indrive guide on [N] | off)`);
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
+  console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(10000 * (1 + settings.raisePercent / 100) / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
   console.log(`Outer-area cap: ${settings.outerCapNgn === null ? 'off' : `${naira(settings.outerCapNgn)} for ${settings.outerCapAreas.join(', ')} (not ${settings.outerCapExceptAreas.join(', ') || 'none'})`}  (npm run pricing outer cap 17000 | off)`);
   console.log(`Minimum offer: ${settings.minOfferShare !== null ? `${Math.round(settings.minOfferShare * 100)}% of the suggested price (npm run pricing minimum share N | off)` : settings.minOfferGapNgn > 0 ? `the suggested price less ${naira(settings.minOfferGapNgn)}` : 'a tenth off (older rule)'}`);
   console.log(`  other app, quiet hours: ${f(settings.quiet)}`);
@@ -870,6 +873,14 @@ const commands = {
     }
     throw new Error('npm run pricing outer cap 17000 | outer cap off | outer areas ikorodu,alimosho,ajah,ibeju-lekki,badagry');
   },
+  raise: async () => {
+    // npm run pricing raise 10   every price up 10% (Timi, 17 Dec 2026); raise 0 to switch it off
+    const pct = rest[0] === 'off' ? 0 : number(rest[0], 'the raise, in %');
+    if (!(pct >= 0 && pct <= 50)) throw new Error('Say the raise in %, 0 to 50: npm run pricing raise 10 (0: off)');
+    return save(() => ({ raisePercent: pct }), (s) => (s.raisePercent > 0
+      ? `Every price is now up ${s.raisePercent}%, after every other rule: ₦10,000 shows as ${naira(Math.ceil(10000 * (1 + s.raisePercent / 100) / 50) * 50)}, the minimum ${naira(Math.ceil(config.MIN_FARE_NGN * (1 + s.raisePercent / 100) / 50) * 50)}. The lowest offer and the top bid move with it.`
+      : 'No raise: prices are back to the rules alone.'));
+  },
   minimum: async () => {
     const [word, value] = rest;
     if (word !== 'share') throw new Error('npm run pricing minimum share 0.85 | minimum share off');
@@ -883,7 +894,7 @@ const commands = {
 
 const run = commands[command];
 if (!run) {
-  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
+  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
 } else {
   await run().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; });
 }

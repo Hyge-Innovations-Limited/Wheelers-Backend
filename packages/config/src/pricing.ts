@@ -633,6 +633,11 @@ export type PricingSettings = {
   lincBelowPercent: number | null;
   /** The most a trip touching one of outerCapAreas (and none of outerCapExceptAreas) is suggested at. Null: off. */
   outerCapNgn: number | null;
+  /**
+   * Every price up by this share, after every other rule (the minimum fare and the outer cap included), with the
+   * rider's lowest offer and the drivers' top bid moving with it (Timi, 17 Dec 2026: all trips +10%). 0: off.
+   */
+  raisePercent: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -712,6 +717,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   indriveOffsetNgn: 0,
   lincBelowPercent: null,
   outerCapNgn: null,
+  raisePercent: 0,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -954,6 +960,7 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
     outerCapNgn: typeof v.outerCapNgn !== 'number' || !Number.isFinite(v.outerCapNgn)
       ? null
       : Math.round(finite(v.outerCapNgn, 17_000, 2_000, 200_000) / 50) * 50,
+    raisePercent: Math.round(finite(v.raisePercent, d.raisePercent, 0, 50) * 10) / 10,
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1529,6 +1536,10 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // above. The minimum and the drivers' top bid stay where they were: offerLimitsNgn works them out on the
   // price before this cut.
   suggestedFareNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(suggestedFareNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT));
+  // Last of all, the raise (Timi, 17 Dec 2026): every price up by raisePercent, the minimum fare and the outer cap
+  // included. offerLimitsNgn takes it back off before working out the limits, then puts it on them too.
+  const raise = raiseFactor();
+  if (raise !== 1) suggestedFareNgn = roundUpToIncrement(suggestedFareNgn * raise, FARE_ROUNDING_INCREMENT);
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1614,7 +1625,27 @@ export const RECOMMENDED_CUT_PERCENT = (() => {
 })();
 const RECOMMENDED_FACTOR = 1 - RECOMMENDED_CUT_PERCENT / 100;
 
+/** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
+export function raiseFactor(): number {
+  return 1 + (pricingSettings.raisePercent ?? 0) / 100;
+}
+
+/**
+ * The rider's lowest offer and the drivers' top bid for a suggested (shown) price. With the raise on, the
+ * limits are worked out on the price before it and then raised by the same share, so the whole band moves
+ * together: the lowest offer on a minimum-fare trip rises with it, and is still never above the price shown.
+ */
 export function offerLimitsNgn(suggestedFareNgn: number): { minOfferNgn: number; maxOfferNgn: number } {
+  const raise = raiseFactor();
+  if (raise === 1) return offerLimitsBeforeRaiseNgn(suggestedFareNgn);
+  const before = offerLimitsBeforeRaiseNgn(suggestedFareNgn / raise);
+  return {
+    minOfferNgn: Math.min(roundUpToIncrement(before.minOfferNgn * raise, FARE_ROUNDING_INCREMENT), Math.max(suggestedFareNgn, MIN_FARE_NGN)),
+    maxOfferNgn: roundUpToIncrement(before.maxOfferNgn * raise, FARE_ROUNDING_INCREMENT),
+  };
+}
+
+function offerLimitsBeforeRaiseNgn(suggestedFareNgn: number): { minOfferNgn: number; maxOfferNgn: number } {
   // The limits are worked out on the price before the recommended cut, so the cut leaves them where they were;
   // the minimum is still never above the recommended price itself.
   const pricedNgn = suggestedFareNgn / RECOMMENDED_FACTOR;
