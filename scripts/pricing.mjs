@@ -128,7 +128,7 @@ async function status() {
   console.log(`Never under inDrive's high end: ×${settings.marketHigh} our guess${settings.marketHighFittedAt ? `, learned ${lagosTime(new Date(settings.marketHighFittedAt))}` : ' (until 5 of its prices teach it)'}`);
   console.log(`inDrive as the guide: ${on(settings.indriveGuideOn)}${settings.indriveOffsetNgn ? `, ${settings.indriveOffsetNgn > 0 ? '+' : '−'}${naira(Math.abs(settings.indriveOffsetNgn))}` : ''}  (npm run pricing indrive guide on [N] | off)`);
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
-  console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(10000 * (1 + settings.raisePercent / 100) / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
+  console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + settings.raisePercent / 100) * 100) / 100 / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
   console.log(`Outer-area cap: ${settings.outerCapNgn === null ? 'off' : `${naira(settings.outerCapNgn)} for ${settings.outerCapAreas.join(', ')} (not ${settings.outerCapExceptAreas.join(', ') || 'none'})`}  (npm run pricing outer cap 17000 | off)`);
   console.log(`Minimum offer: ${settings.minOfferShare !== null ? `${Math.round(settings.minOfferShare * 100)}% of the suggested price (npm run pricing minimum share N | off)` : settings.minOfferGapNgn > 0 ? `the suggested price less ${naira(settings.minOfferGapNgn)}` : 'a tenth off (older rule)'}`);
   console.log(`  other app, quiet hours: ${f(settings.quiet)}`);
@@ -878,7 +878,7 @@ const commands = {
     const pct = rest[0] === 'off' ? 0 : number(rest[0], 'the raise, in %');
     if (!(pct >= 0 && pct <= 50)) throw new Error('Say the raise in %, 0 to 50: npm run pricing raise 10 (0: off)');
     return save(() => ({ raisePercent: pct }), (s) => (s.raisePercent > 0
-      ? `Every price is now up ${s.raisePercent}%, after every other rule: ₦10,000 shows as ${naira(Math.ceil(10000 * (1 + s.raisePercent / 100) / 50) * 50)}, the minimum ${naira(Math.ceil(config.MIN_FARE_NGN * (1 + s.raisePercent / 100) / 50) * 50)}. The lowest offer and the top bid move with it.`
+      ? `Every price is now up ${s.raisePercent}%, after every other rule: ₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + s.raisePercent / 100) * 100) / 100 / 50) * 50)}, the minimum ${naira(Math.ceil(Math.round(config.MIN_FARE_NGN * (1 + s.raisePercent / 100) * 100) / 100 / 50) * 50)}. The lowest offer and the top bid move with it.`
       : 'No raise: prices are back to the rules alone.'));
   },
   minimum: async () => {

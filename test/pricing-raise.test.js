@@ -27,7 +27,8 @@ const trips = [
   ['long', 26.9, 76, {}],
   ['outer area, at the cap', 45, 95, { origin: area('alimosho'), destination: YABA }],
 ];
-const up50 = (n) => Math.ceil(n / 50) * 50;
+// Rounded to the kobo first, as the code does: a plain ceil would turn 3000 × 1.1 (3300.0000000000005) into ₦3,350.
+const up50 = (n) => Math.ceil(Math.round(n * 100) / 100 / 50) * 50;
 const price = (settings, km, minutes, places) => {
   config.setPricingSettings(settings);
   return config.calculateSuggestedFare(km, { durationSeconds: minutes * 60, at: monday, trafficRatio: 1, ...places });
@@ -86,4 +87,31 @@ test('a saved raise is kept through a save and a reload, and an odd value is hel
   assert.equal(config.normalizePricingSettings({ raisePercent: 80 }).raisePercent, 50);
   assert.equal(config.normalizePricingSettings({ raisePercent: -5 }).raisePercent, 0);
   assert.equal(config.normalizePricingSettings({ raisePercent: 'ten' }).raisePercent, 0);
+});
+
+test('exact +10%, no floating-point ₦50 extra: ₦3,000 → ₦3,300, ₦6,000 → ₦6,600, ₦12,000 → ₦13,200', () => {
+  config.setPricingSettings({ ...live, raisePercent: 10 });
+  // offerLimitsNgn and the shown price both go through the same rounding; check it on round prices directly.
+  const raiseShown = (n) => {
+    // A trip whose price before the raise is exactly n: find one by distance, then compare.
+    for (let km = 1; km <= 60; km += 0.1) {
+      config.setPricingSettings(live);
+      const before = config.calculateSuggestedFare(km, { durationSeconds: km * 150, at: monday, trafficRatio: 1 });
+      if (before.suggestedFareNgn !== n) continue;
+      config.setPricingSettings({ ...live, raisePercent: 10 });
+      return config.calculateSuggestedFare(km, { durationSeconds: km * 150, at: monday, trafficRatio: 1 }).suggestedFareNgn;
+    }
+    return null;
+  };
+  for (const [n, want] of [[3000, 3300], [6000, 6600], [12000, 13200]]) {
+    const got = raiseShown(n);
+    assert.notEqual(got, null, `a trip priced ₦${n} before the raise is in the grid`);
+    assert.equal(got, want, `₦${n} → ₦${want}`);
+  }
+  // The arithmetic itself, on every ₦50 price from ₦2,600 to ₦30,000: never more than 10% + one ₦50 step, never a
+  // step more than the exact figure needs.
+  for (let n = 2600; n <= 30000; n += 50) {
+    const exact = n * 11 / 10; // integer arithmetic: no floating-point error
+    assert.equal(up50(n * 1.1), Math.ceil(exact / 50) * 50, `₦${n}`);
+  }
 });

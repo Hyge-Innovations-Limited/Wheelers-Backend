@@ -1539,7 +1539,8 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // Last of all, the raise (Timi, 17 Dec 2026): every price up by raisePercent, the minimum fare and the outer cap
   // included. offerLimitsNgn takes it back off before working out the limits, then puts it on them too.
   const raise = raiseFactor();
-  if (raise !== 1) suggestedFareNgn = roundUpToIncrement(suggestedFareNgn * raise, FARE_ROUNDING_INCREMENT);
+  // round2 first: 3000 × 1.1 is 3300.0000000000005 in floating point, which would round up to ₦3,350.
+  if (raise !== 1) suggestedFareNgn = roundUpToIncrement(round2(suggestedFareNgn * raise), FARE_ROUNDING_INCREMENT);
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1640,8 +1641,8 @@ export function offerLimitsNgn(suggestedFareNgn: number): { minOfferNgn: number;
   if (raise === 1) return offerLimitsBeforeRaiseNgn(suggestedFareNgn);
   const before = offerLimitsBeforeRaiseNgn(suggestedFareNgn / raise);
   return {
-    minOfferNgn: Math.min(roundUpToIncrement(before.minOfferNgn * raise, FARE_ROUNDING_INCREMENT), Math.max(suggestedFareNgn, MIN_FARE_NGN)),
-    maxOfferNgn: roundUpToIncrement(before.maxOfferNgn * raise, FARE_ROUNDING_INCREMENT),
+    minOfferNgn: Math.min(roundUpToIncrement(round2(before.minOfferNgn * raise), FARE_ROUNDING_INCREMENT), Math.max(suggestedFareNgn, MIN_FARE_NGN)),
+    maxOfferNgn: roundUpToIncrement(round2(before.maxOfferNgn * raise), FARE_ROUNDING_INCREMENT),
   };
 }
 
