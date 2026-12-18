@@ -1,12 +1,13 @@
 import { userClient } from '@wheleers/db';
+import { splitJoinedName } from './name-words';
 
 /**
- * A name for someone who never gave one: the first word of their email,
- * capitalised. "timilehin.olowu46@gmail.com" → "Timilehin",
- * "timilehinolowu46@gmail.com" → "Timilehinolowu". Null when nothing usable
- * (no email, or only digits and symbols before the @).
+ * The name this server used to make from an email, before names were split
+ * (18 Dec 2026): the first word, capitalised, never split. Kept so the
+ * one-off fix (scripts/split-email-names.mjs) can tell a name we made from a
+ * name the person typed: only a name equal to this is ever changed.
  */
-export function nameFromEmail(email?: string | null): string | null {
+export function joinedNameFromEmail(email?: string | null): string | null {
   const local = email?.split('@')[0]?.split('+')[0] ?? '';
   const first = local
     .split(/[._\-\s]+/)
@@ -14,6 +15,19 @@ export function nameFromEmail(email?: string | null): string | null {
     .find((part) => part.length >= 2);
   if (!first) return null;
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+/**
+ * A name for someone who never gave one: the first word of their email,
+ * capitalised, and split into names when they are run together (Timi, 18 Dec
+ * 2026). "timilehin.olowu46@gmail.com" → "Timilehin",
+ * "timilehinolowu46@gmail.com" → "Timilehin Olowu", "johnndubusi6@…" →
+ * "John Ndubusi"; a word it cannot split with confidence stays one word.
+ * Null when nothing usable (no email, or only digits and symbols before the @).
+ */
+export function nameFromEmail(email?: string | null): string | null {
+  const joined = joinedNameFromEmail(email);
+  return joined ? splitJoinedName(joined) : null;
 }
 
 /**

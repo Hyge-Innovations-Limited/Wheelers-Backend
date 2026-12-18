@@ -92,6 +92,7 @@
     "alerts": "node scripts/run-with-env.cjs node scripts/alerts.mjs",
     "events": "node scripts/run-with-env.cjs node scripts/events.mjs",
     "pricing": "node scripts/run-with-env.cjs node scripts/pricing.mjs",
+    "names:split": "node scripts/run-with-env.cjs node scripts/split-email-names.mjs",
     "admin:add": "node scripts/run-with-env.cjs node scripts/admin-add.mjs",
     "admin:reset": "node scripts/run-with-env.cjs node scripts/admin-reset.mjs",
     "pricing:train": "python3 ml/pricing/train.py",
