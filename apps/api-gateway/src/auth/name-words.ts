@@ -6,12 +6,16 @@
  * The rules lean hard towards leaving a name alone. A wrong split ("Temi Tope" for Temitope)
  * is worse than none:
  *   - only a word of 9 letters or more is split (a one-person name is rarely that long);
- *   - every piece is 4 letters or more;
+ *   - every piece is 4 letters or more, or one of a few real 3-letter names (Eze, Obi, Ojo):
+ *     "Ezekennedy" → "Eze Kennedy" (Timi, 19 Dec 2026: it depends on the name);
  *   - every piece is a known name, or one piece of 5+ letters is unknown and the other is a
  *     known name of 5+ letters ("Agera Ternenge", "Arewa James");
  *   - a piece that only ever starts a name (Oluwa-, Chukwu-) never stands alone;
  *   - company endings come off the end first ("Epignosis Nig Ltd");
  *   - when in doubt (no split, or two different ones), the name is left as it was.
+ *
+ * Known names are the list below plus names learned from our own people (learnNames): every
+ * word of 4+ letters that is in the full names of at least two different people.
  */
 
 /** Given names and surnames, lowercase, 4 letters or more. Compound names are listed whole so they are never split. */
@@ -54,6 +58,22 @@ amadi anozie arinze ebere ejike fabian felix frank ifeanyichukwu jude kelvin ken
 obiagwu obioma obiora onyekachukwu somtochukwu uchechukwu
 `.split(/\s+/).filter((word) => word.length >= 4));
 
+/**
+ * Real names of 3 letters that stand alone. Only used where every piece is a known name.
+ * Not the starts of longer names (Ade-, Ola-, Olu-, Ife-): those are never a piece.
+ */
+const SHORT_NAMES = new Set(['ali', 'ben', 'dan', 'eze', 'ibe', 'joe', 'obi', 'ojo', 'oni', 'sam', 'tom', 'uba', 'udo']);
+
+/** Words of 4+ letters seen in the full names of at least two different people (set by learnNames). */
+let learned = new Set<string>();
+
+/** Words that are in people's names but are not names; never learned. */
+const NOT_NAMES = new Set(`
+driver rider wheelers test user admin taxi ride miss master madam chief engr pastor prince princess unknown none null
+uncle aunty auntie mummy mommy daddy mama papa baby barr girl lagos lekki ikeja yaba surulere ajah apapa festac ikorodu
+gbagada abuja
+`.split(/\s+/).filter(Boolean));
+
 /** Only ever the start of a name (Oluwa-seun, Chukwu-emeka): never a piece on its own. */
 const NEVER_ALONE_WORDS = new Set(['oluwa', 'chukwu', 'olorun', 'adewu', 'olumu']);
 /** …and any name ending in -oluwa (Olaoluwa-kitan, Ifeoluwa-…): it usually starts a longer name. */
@@ -70,6 +90,30 @@ const MIN_SPLIT_LENGTH = 9;
 const MIN_PIECE = 4;
 const MIN_UNKNOWN_PAIR = 5;
 
+/** Is this word a name we know (4+ letters: the list or learned)? */
+const knownName = (piece: string): boolean => NAMES.has(piece) || learned.has(piece);
+
+/**
+ * Replace the learned names. Each word is lowercased; only letters a–z, 4 to 20 letters,
+ * not a company ending, not a word that only starts names. Returns how many were kept.
+ */
+export function learnNames(words: Iterable<string>): number {
+  const next = new Set<string>();
+  const endings = new Set(SUFFIXES.map(([suffix]) => suffix));
+  for (const raw of words) {
+    const word = String(raw).toLowerCase();
+    if (!/^[a-z]{4,20}$/.test(word) || endings.has(word) || NOT_NAMES.has(word) || neverAlone(word)) continue;
+    next.add(word);
+  }
+  learned = next;
+  return next.size;
+}
+
+/** The word list a name gives to learning: its words, lowercased, letters only. */
+export function nameWords(name: string): string[] {
+  return name.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+}
+
 const capitalise = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
 
 /** The fewest known names that make up the whole word (2 or 3), or null. */
@@ -84,9 +128,10 @@ function knownPieces(word: string): string[] | null {
       else if (taken.length === best.length && taken.join(' ') !== best.join(' ')) ties += 1;
       return;
     }
-    for (let end = from + MIN_PIECE; end <= word.length; end += 1) {
+    for (let end = from + 3; end <= word.length; end += 1) {
       const piece = word.slice(from, end);
-      if (NAMES.has(piece) && !neverAlone(piece)) walk(end, [...taken, piece]);
+      const known = piece.length < MIN_PIECE ? SHORT_NAMES.has(piece) : knownName(piece);
+      if (known && !neverAlone(piece)) walk(end, [...taken, piece]);
     }
   };
   walk(0, []);
@@ -100,7 +145,7 @@ function oneUnknown(word: string): string[] | null {
     const a = word.slice(0, cut);
     const b = word.slice(cut);
     if (neverAlone(a) || neverAlone(b)) continue;
-    if (NAMES.has(a) !== NAMES.has(b)) found.push([a, b]);
+    if (knownName(a) !== knownName(b)) found.push([a, b]);
   }
   return found.length === 1 ? found[0]! : null;
 }
@@ -128,7 +173,7 @@ export function splitJoinedName(word: string): string {
     }
   }
 
-  const pieces = NAMES.has(core) || core.length < MIN_SPLIT_LENGTH
+  const pieces = knownName(core) || core.length < MIN_SPLIT_LENGTH
     ? [core]
     : knownPieces(core) ?? oneUnknown(core) ?? [core];
   return [...pieces.map(capitalise), ...endings].join(' ');

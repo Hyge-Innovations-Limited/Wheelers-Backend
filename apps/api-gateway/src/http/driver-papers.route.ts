@@ -8,6 +8,7 @@ import { isRecord, getString } from '../utils/object';
 import { sniffKycFileType, type DriverKycStorage } from '../storage/driver-kyc-storage';
 import { readJsonBody, sendJson } from './utils';
 import { driverChecksFor } from '../drivers/driver-checks';
+import { licenceAccountName } from '../auth/learned-names';
 
 interface DriverPapersDeps {
   jwtSecret: string;
@@ -223,7 +224,7 @@ export async function handleDriverPapersRoute(req: IncomingMessage, res: ServerR
       sendJson(res, 400, { error: read.error, code: read.code });
       return true;
     }
-    await driverPaperClient.saveDetails(driver.id, read.details);
+    await driverPaperClient.saveDetails(driver.id, read.details, licenceAccountName);
     logActivity({ userId, eventType: 'driver_details_saved', metadata: {} });
     sendJson(res, 200, await driverPapersView(driver.id));
     return true;

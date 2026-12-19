@@ -7,6 +7,7 @@ import { readJsonBody, sendJson } from './utils';
 import { logActivity } from '../analytics/log-activity';
 import { sniffKycFileType, type DriverKycStorage } from '../storage/driver-kyc-storage';
 import { lagosToday, readDriverDetails, readLegalName } from './driver-papers.route';
+import { licenceAccountName } from '../auth/learned-names';
 import { KYC_FIELD_LABELS, fieldReasonsFrom, isKycField, KYC_FIELDS, type KycField } from '../drivers/kyc-fields';
 import { notifyAdminsLater } from '../admin/push';
 
@@ -318,8 +319,9 @@ export async function handleDriverKycSubmitRoute(
     if (input.phone && !driver.verifiedPhone) {
       await userClient.updateProfile(userId, { phone: input.phone });
     }
-    if (details?.ok) await driverPaperClient.saveDetails(driver.id, details.details);
-    if (name?.ok) await driverPaperClient.saveName(driver.id, name.legalName);
+    // The licence name becomes their name when they have none, or only the one made from their email.
+    if (details?.ok) await driverPaperClient.saveDetails(driver.id, details.details, licenceAccountName);
+    if (name?.ok) await driverPaperClient.saveName(driver.id, name.legalName, licenceAccountName);
 
     logActivity({ userId, eventType: 'driver_kyc_submitted', metadata: {} });
     notifyAdminsLater('driver-papers', { title: 'Driver papers to review', body: 'A driver sent their papers.', url: '/admin/dashboard/drivers' });

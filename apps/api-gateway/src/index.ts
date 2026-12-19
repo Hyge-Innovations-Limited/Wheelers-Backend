@@ -310,6 +310,7 @@ import { meterOutboundCalls } from "./usage/service-usage";
 import { recordOutboundWhatsapp } from "./whatsapp/transcript";
 import { handleRideSearchFlowEndpoint } from "./whatsapp-flows/ride-search-flow-endpoint";
 import { RedisClient } from "./redis/client";
+import { startLearnedNames } from "./auth/learned-names";
 import { asRawProducer, startOutboxPublisher } from "./outbox/outbox-publisher";
 import { GatewayPublisher } from "./websocket/publisher";
 import { SocketRegistry } from "./websocket/registry";
@@ -526,6 +527,8 @@ async function bootstrap(): Promise<void> {
   const redisSubscriberClient = new RedisClient(sharedEnv.REDIS_URL);
 
   await redisCommandClient.connect();
+  // Names learned from our own riders and drivers, every hour; email-made names fixed once a night.
+  startLearnedNames(redisCommandClient);
   // Driver heartbeats and "who is near this pickup" live in Redis (see driver-presence).
   driverPresence.configure((...args) => redisCommandClient.send(...args));
   // Google's place calls (the last search asked, GOOGLE_PLACES_FALLBACK) counted once a day across every process.

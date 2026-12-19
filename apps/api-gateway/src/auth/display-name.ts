@@ -18,6 +18,16 @@ export function joinedNameFromEmail(email?: string | null): string | null {
 }
 
 /**
+ * Is this name one we made from their email, split or not? "Timilehinolowu" and
+ * "Timilehin Olowu" both are, for timilehinolowu46@…; a name they typed is not.
+ */
+export function isEmailMadeName(name?: string | null, email?: string | null): boolean {
+  const joined = joinedNameFromEmail(email);
+  if (!name || !joined) return false;
+  return name.replace(/[^a-zA-Z]/g, '').toLowerCase() === joined.toLowerCase();
+}
+
+/**
  * A name for someone who never gave one: the first word of their email,
  * capitalised, and split into names when they are run together (Timi, 18 Dec
  * 2026). "timilehin.olowu46@gmail.com" → "Timilehin",

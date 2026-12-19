@@ -1,4 +1,24 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../prisma';
+
+/** Given the account's name and email, the name it should take from the licence, or null to keep its own. */
+export type AccountName = (user: { name: string | null; email: string | null }, legalName: string) => string | null;
+
+/** The rule before 19 Dec 2026: the licence name only for an account with no name. */
+const onlyWhenNameless: AccountName = (user, legalName) => (user.name?.trim() ? null : legalName);
+
+/** The licence name becomes the account's name when `accountName` says so; only if the name is still the one read. */
+async function takeLicenceName(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  user: { name: string | null; email: string | null },
+  legalName: string,
+  accountName: AccountName,
+): Promise<void> {
+  const name = accountName(user, legalName);
+  if (!name || name === user.name) return;
+  await tx.user.updateMany({ where: { id: userId, name: user.name }, data: { name } });
+}
 
 /** The papers a driver keeps for their car, and the name and licence details they typed. */
 export const driverPaperClient = {
@@ -44,27 +64,29 @@ export const driverPaperClient = {
    * with only an email or a username has no name on their account, and riders
    * and the admin saw "Driver" or "Unnamed driver": the licence name becomes
    * their name when they have none. A name they already have is left alone.
+   * `accountName` decides instead when given (the gateway also replaces a
+   * name made from their email): the name to set, or null to keep theirs.
    */
-  saveDetails: (driverId: string, details: { legalName: string; licenceNumber: string; licenceExpiresOn: Date }) =>
+  saveDetails: (driverId: string, details: { legalName: string; licenceNumber: string; licenceExpiresOn: Date }, accountName: AccountName = onlyWhenNameless) =>
     prisma.$transaction(async (tx) => {
       const saved = await tx.driver.update({
         where: { id: driverId },
         data: { ...details, licenceRemindedAt: null },
-        select: { legalName: true, licenceNumber: true, licenceExpiresOn: true, userId: true, user: { select: { name: true } } },
+        select: { legalName: true, licenceNumber: true, licenceExpiresOn: true, userId: true, user: { select: { name: true, email: true } } },
       });
-      if (!saved.user.name?.trim()) await tx.user.update({ where: { id: saved.userId }, data: { name: details.legalName } });
+      await takeLicenceName(tx, saved.userId, saved.user, details.legalName, accountName);
       return { legalName: saved.legalName, licenceNumber: saved.licenceNumber, licenceExpiresOn: saved.licenceExpiresOn };
     }),
 
   /** The name on the licence alone (the application no longer asks for its number or expiry); also their name when they have none. */
-  saveName: (driverId: string, legalName: string) =>
+  saveName: (driverId: string, legalName: string, accountName: AccountName = onlyWhenNameless) =>
     prisma.$transaction(async (tx) => {
       const saved = await tx.driver.update({
         where: { id: driverId },
         data: { legalName },
-        select: { userId: true, user: { select: { name: true } } },
+        select: { userId: true, user: { select: { name: true, email: true } } },
       });
-      if (!saved.user.name?.trim()) await tx.user.update({ where: { id: saved.userId }, data: { name: legalName } });
+      await takeLicenceName(tx, saved.userId, saved.user, legalName, accountName);
     }),
 
   /**
