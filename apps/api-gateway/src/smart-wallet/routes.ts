@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { prisma } from '@wheleers/db';
+import QRCode from 'qrcode';
 import { verifyWalletPageToken } from '../auth/local';
 import { authenticateHttpUser, extractBearerToken } from '../http/authenticate';
 import { keepRegistration, registrationOptions } from '../http/passkey.route';
@@ -31,6 +32,7 @@ import { SmartWalletError, type SmartWallet } from './service';
  * forwarded, so on the page making a passkey and making the wallet also need
  * the wallet PIN (moves are signed by a passkey either way):
  *   GET  /wallet/crypto/page                 { hasPin, pinLockedUntil, firstName }
+ *   GET  /wallet/crypto/page/qr              { qr }  the wallet address as a PNG data URL (the app draws its own)
  *   POST /wallet/crypto/page/pin             { pin }  first PIN, only when there is none
  *   POST /wallet/crypto/page/passkey/options { pin }  a challenge to make a passkey in this browser
  *   POST /wallet/crypto/page/passkey/verify  { response }  the new passkey, kept → { credentialId }
@@ -123,6 +125,17 @@ export async function handleSmartWalletRoute(req: IncomingMessage, res: ServerRe
       }
       const security = await getSecuritySummary(user.id);
       sendJson(res, 200, { hasPin: security.hasPin, pinLockedUntil: security.pinLockedUntil, firstName: user.name?.trim().split(/\s+/)[0] ?? '' });
+      return true;
+    }
+    if (path === '/wallet/crypto/page/qr' && req.method === 'GET') {
+      if (!page) {
+        sendJson(res, 404, { error: 'Not found' });
+        return true;
+      }
+      // The app draws its own; the page gets the wallet's own address as a picture (never any other text).
+      const address = await wallet.readyAddress(user);
+      if (!address) throw new SmartWalletError('NOT_READY', 'Your wallet is still being made. Try again in a minute.', 409);
+      sendJson(res, 200, { qr: await QRCode.toDataURL(address, { type: 'image/png', width: 480, margin: 1, errorCorrectionLevel: 'M' }) });
       return true;
     }
     if (path === '/wallet/crypto/rate' && req.method === 'GET') {

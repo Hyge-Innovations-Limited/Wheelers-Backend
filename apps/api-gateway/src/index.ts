@@ -190,7 +190,7 @@ import { smartWalletConfigFromEnv } from "./smart-wallet/config";
 import { createSorobanRpc } from "./smart-wallet/rpc";
 import { createChain } from "./smart-wallet/chain";
 import { createSmartWallet, redisSequence } from "./smart-wallet/service";
-import { createArrivalWatcher } from "./smart-wallet/arrivals";
+import { arrivalTeller, createArrivalWatcher } from "./smart-wallet/arrivals";
 import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { createFx } from "./smart-wallet/fx";
 import { setMainnetWallet } from "./stellar-mainnet/registry";
@@ -206,7 +206,7 @@ import {
   startLocationHistoryCleanup,
 } from "./http/live-map.route";
 import { sendMetaWhatsappMessage, setBidsOnChain } from "./whatsapp-flows/whatsapp-notifier";
-import { lookupPhoneByUserId, lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
+import { isRidePageOpen, lookupPhoneByUserId, lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
 import { ridePageUrl } from "./whatsapp/trip";
 import { handleLateBidsRoute } from "./http/late-bids.route";
 import { sendFreshRideLink } from "./whatsapp/form-fallback";
@@ -837,10 +837,11 @@ async function bootstrap(): Promise<void> {
         const metaToken = gatewayEnv.META_ACCESS_TOKEN;
         const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
         const tellRider = metaToken && metaPhoneId
-          ? async (userId: string, text: string) => {
-              const phone = await lookupPhoneByUserId(redisCommandClient, userId);
-              if (phone) await sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text);
-            }
+          ? arrivalTeller({
+              onRidePage: (userId) => isRidePageOpen(redisCommandClient, userId),
+              chatPhone: (userId) => lookupPhoneByUserId(redisCommandClient, userId),
+              send: (phone, text) => sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text),
+            })
           : undefined;
         const arrivals = createArrivalWatcher({ rpc, redis: redisCommandClient, tokens: smartWalletConfig.tokens, network: smartWalletConfig.network });
         return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, fx: createFx(), origins: passkeyOrigins, rpId: passkeyRpId, arrivals, tellRider });

@@ -455,8 +455,21 @@
 
   /* ── receive ───────────────────────────────────────────────────────── */
 
+  var qrFor = null;
   function openReceive() {
     $('address').textContent = wallet().address;
+    // The same QR code as the app's Receive screen, drawn by the server from the wallet's own address.
+    var img = $('address-qr');
+    if (qrFor !== wallet().address) {
+      W.show(img, false);
+      W.api('GET', '/wallet/crypto/page/qr').then(function (r) {
+        if (r && typeof r.qr === 'string' && r.qr.indexOf('data:image/png;base64,') === 0) {
+          img.src = r.qr;
+          qrFor = wallet().address;
+          W.show(img, true);
+        }
+      }, function () {});
+    }
     W.go('receive');
   }
   $('copy-address').addEventListener('click', function () {

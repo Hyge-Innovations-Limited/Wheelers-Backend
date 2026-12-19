@@ -44,3 +44,5 @@ button.card { width: 100%; text-align: left; font: inherit; color: inherit; curs
 .small-btn.danger { border-color: var(--bad); color: var(--bad); }
 .small-btn[disabled] { opacity: .45; }
 a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.qr { display: block; width: 200px; height: 200px; margin: 4px auto 12px; image-rendering: pixelated; border-radius: 12px; background: #fff; }
+[data-view="receive"] .card.state-box { padding: 16px; }

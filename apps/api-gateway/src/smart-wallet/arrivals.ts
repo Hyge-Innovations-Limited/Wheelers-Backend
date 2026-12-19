@@ -139,3 +139,19 @@ export function createArrivalWatcher(deps: { rpc: Pick<SorobanRpc, 'latestLedger
 }
 
 export type ArrivalWatcher = ReturnType<typeof createArrivalWatcher>;
+
+/**
+ * The WhatsApp side of an arrival: only to a rider who uses the chat (their phone is known from it),
+ * and never while they are on the ride page (the same rules as a naira top-up message).
+ */
+export function arrivalTeller(deps: {
+  onRidePage: (userId: string) => Promise<boolean>;
+  chatPhone: (userId: string) => Promise<string | null>;
+  send: (phone: string, text: string) => Promise<void>;
+}) {
+  return async (userId: string, text: string): Promise<void> => {
+    if (await deps.onRidePage(userId).catch(() => false)) return;
+    const phone = await deps.chatPhone(userId);
+    if (phone) await deps.send(phone, text);
+  };
+}

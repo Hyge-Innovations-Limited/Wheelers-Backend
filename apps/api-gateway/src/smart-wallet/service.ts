@@ -221,8 +221,29 @@ export function createSmartWallet(deps: SmartWalletDeps) {
   async function create(user: User, body: Record<string, unknown>) {
     mustBeAllowed(user);
     const signer = await passkeySigner(user.id, body['credentialId']);
+    // One create at a time per rider (the app and the page tapped together would deploy twice,
+    // and the loser's failure would mark a wallet that exists as FAILED).
+    const lock = `smart-wallet:create:${user.id}`;
+    const token = randomUUID();
+    if (!(await redis.setIfNotExists(lock, token, 60))) return summary(user);
+    try {
+      return await createOnce(user, signer);
+    } finally {
+      if ((await redis.get(lock)) === token) await redis.del(lock);
+    }
+  }
+
+  async function createOnce(user: User, signer: Awaited<ReturnType<typeof passkeySigner>>) {
     let w = await walletOf(user.id);
     if (w && w.status !== 'FAILED') return summary(user);
+    if (w) {
+      // Marked FAILED, but there on the network after all (a slow network, not a failure): it is made.
+      const ids = await chain.read<number[]>(w.address, 'rule_ids', []).catch(() => null);
+      if (Array.isArray(ids) && ids.length) {
+        await prisma.smartWallet.update({ where: { id: w.id }, data: { status: 'READY', readyAt: now(), ruleIds: ids.map(Number) } });
+        return summary(user);
+      }
+    }
     if (!w) {
       const salt = newSalt();
       w = await prisma.smartWallet.create({
@@ -322,7 +343,9 @@ export function createSmartWallet(deps: SmartWalletDeps) {
       if (same) throw new SmartWalletError('ALREADY_DONE', 'This was already sent. Check your history.', 409);
     }
     const since = new Date(now().getTime() - 24 * 3600 * 1000);
-    if ((await prisma.walletMove.count({ where: { walletId: w.id, createdAt: { gte: since }, status: { in: ['SUBMITTED', 'SUCCESS'] } } })) >= config.movesPerDay) {
+    // Every move that reached the network counts, failed ones too: the relayer paid for them
+    // (two "send all" signed together: the second fails on the network and still costs a fee).
+    if ((await prisma.walletMove.count({ where: { walletId: w.id, createdAt: { gte: since }, OR: [{ status: { in: ['SUBMITTING', 'SUBMITTED', 'SUCCESS'] } }, { txHash: { not: null } }] } })) >= config.movesPerDay) {
       throw new SmartWalletError('TOO_MANY_TODAY', 'That is the most moves for today. Try again tomorrow.', 429);
     }
     const [usdcRule, xlmRule, settingsRule] = w.ruleIds;
@@ -508,7 +531,7 @@ export function createSmartWallet(deps: SmartWalletDeps) {
     }
     if (s.status === 'FAILED') {
       await prisma.walletMove.update({ where: { id: m.id }, data: { status: 'FAILED', feeStroops: s.feeStroops, error: 'failed on the network' } });
-      if (m.kind === 'create') await prisma.smartWallet.update({ where: { id: m.walletId }, data: { status: 'FAILED' } });
+      if (m.kind === 'create') await prisma.smartWallet.updateMany({ where: { id: m.walletId, status: { not: 'READY' } }, data: { status: 'FAILED' } });
       return;
     }
     await prisma.walletMove.update({ where: { id: m.id }, data: { status: 'SUCCESS', feeStroops: s.feeStroops } });
@@ -622,7 +645,14 @@ export function createSmartWallet(deps: SmartWalletDeps) {
     }
   }
 
-  return { allowed, summary, usdcRate, create, prepare, submit, move, runJobs };
+  /** The rider's wallet address once it is made (for the page's QR code), else null. */
+  async function readyAddress(user: User): Promise<string | null> {
+    if (!allowed(user)) return null;
+    const w = await walletOf(user.id);
+    return w?.status === 'READY' ? w.address : null;
+  }
+
+  return { allowed, summary, usdcRate, create, prepare, submit, move, runJobs, readyAddress };
 }
 
 export type SmartWallet = ReturnType<typeof createSmartWallet>;
