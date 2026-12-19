@@ -194,6 +194,7 @@ import { arrivalTeller, createArrivalWatcher } from "./smart-wallet/arrivals";
 import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { createFx } from "./smart-wallet/fx";
 import { ownWalletConfigFromEnv } from "./own-wallet/config";
+import { createBalanceReader } from "./own-wallet/arrivals";
 import { chainClients } from "./own-wallet/chains";
 import { swapClients } from "./own-wallet/swaps";
 import { createCoinPrices } from "./own-wallet/prices";
@@ -865,7 +866,18 @@ async function bootstrap(): Promise<void> {
     ? (() => {
         const chains = chainClients(ownWalletConfig);
         const swaps = swapClients(ownWalletConfig, chains, redisCommandClient);
-        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient });
+        // Coins arriving: one WhatsApp line to a rider who uses the chat, never while on the ride page (as the passkey wallet and a naira top-up).
+        const metaToken = gatewayEnv.META_ACCESS_TOKEN;
+        const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
+        const tellRider = metaToken && metaPhoneId
+          ? arrivalTeller({
+              onRidePage: (userId) => isRidePageOpen(redisCommandClient, userId),
+              chatPhone: (userId) => lookupPhoneByUserId(redisCommandClient, userId),
+              send: (phone, text) => sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text),
+            })
+          : undefined;
+        const reader = createBalanceReader({ config: ownWalletConfig, chains });
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider });
       })()
     : null;
   if (ownWalletConfig && ownWallet) {

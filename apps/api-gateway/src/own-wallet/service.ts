@@ -8,6 +8,7 @@ import { OwnWalletError, type ChainBalance, type ChainClient } from './chains';
 import { otherCoin, type SwapClient } from './swaps';
 import { normalAddress, proofMessage, proves } from './proof';
 import { USDC_RATE_WINDOW_MS, createWindowRate, type CoinPrices } from './prices';
+import { WALLETS_PER_MINUTE, arrivalText, increases, seenStore, type BalanceReader } from './arrivals';
 
 /**
  * The own-key wallet's rules (riders only). The phone holds the keys and
@@ -23,6 +24,9 @@ export interface OwnWalletDeps {
   redis: RedisClient;
   /** Swaps on each chain (swaps.ts); without them the swap calls say "not on yet". */
   swaps?: Record<ChainName, SwapClient>;
+  /** Coins arriving (arrivals.ts): with tellRider, each one is a WhatsApp line. */
+  reader?: BalanceReader;
+  tellRider?: (userId: string, text: string) => Promise<void>;
   now?: () => Date;
 }
 
@@ -463,6 +467,72 @@ export function createOwnWallet(deps: OwnWalletDeps) {
       take: 50,
     });
     for (const row of waiting) await settle(row);
+    await tellArrivals().catch((e) => console.warn('[own-wallet] arrivals', { error: e instanceof Error ? e.message : String(e) }));
+  }
+
+  /**
+   * "₦8,150 in USDC arrived in your crypto wallet." (Timi, 19 Dec 2026): what
+   * went up since the last read, once, to riders who may use the wallet. Not
+   * for a coin the rider just swapped into, nothing under ₦100, at most 10 a
+   * day per rider. One gateway at a time (a lock), so it is never told twice.
+   */
+  async function tellArrivals() {
+    if (!deps.reader || !deps.tellRider) return;
+    const lock = `own-wallet:arrivals:lock:${network}`;
+    if (!(await redis.setIfNotExists(lock, '1', 55))) return;
+    // In turn: at most WALLETS_PER_MINUTE riders a minute, carrying on next minute after the last one read.
+    const cursorKey = `own-wallet:arrivals:after:${network}`;
+    const after = (await redis.get(cursorKey)) ?? '';
+    const turn = (
+      await prisma.cryptoAddress.findMany({
+        where: { network, ...(after ? { userId: { gt: after } } : {}) },
+        distinct: ['userId'],
+        orderBy: { userId: 'asc' },
+        take: WALLETS_PER_MINUTE,
+        select: { userId: true },
+      })
+    ).map((r) => r.userId);
+    await redis.set(cursorKey, turn.length < WALLETS_PER_MINUTE ? '' : turn[turn.length - 1], 24 * 3600);
+    if (!turn.length) return;
+    const rows = await prisma.cryptoAddress.findMany({ where: { network, userId: { in: turn } }, select: { userId: true, chain: true, address: true } });
+
+    const users = await prisma.user.findMany({ where: { id: { in: turn } }, select: { id: true, phone: true, role: true } });
+    const may = new Set(users.filter((u) => allowed(u)).map((u) => u.id));
+    const mine = rows.filter((r) => may.has(r.userId) && isChain(r.chain));
+    if (!mine.length) return;
+
+    // A swap into a coin raises it too: not an arrival. Recent or still on its way, on that chain.
+    const since = new Date(now().getTime() - 15 * 60_000);
+    const swaps = await prisma.cryptoSend.findMany({
+      where: { network, kind: 'swap', userId: { in: [...may] }, OR: [{ status: 'SUBMITTED' }, { createdAt: { gte: since } }, { settledAt: { gte: since } }] },
+      select: { userId: true, chain: true, toCoin: true },
+    });
+    const swappedInto = new Set(swaps.map((w) => `${w.userId}:${w.chain}:${w.toCoin}`));
+
+    const seen = seenStore(redis, network);
+    const { rate, usdPer } = await worth();
+    for (const chain of CHAINS) {
+      const here = mine.filter((r) => r.chain === chain);
+      if (!here.length) continue;
+      const reads = await deps.reader[chain](here.map((r) => r.address));
+      for (const r of here) {
+        const after = reads.get(r.address);
+        if (!after) continue; // not read just now: try again next turn, from the same start
+        const before = await seen.get(chain, r.address);
+        await seen.set(chain, r.address, after);
+        if (!before) continue; // the first read only sets where it starts
+        for (const up of increases(chain, before, after)) {
+          if (swappedInto.has(`${r.userId}:${chain}:${up.coin}`)) continue;
+          const decimals = DECIMALS[chain][up.coin] ?? 6;
+          const usd = usdPer(up.coin);
+          const ngn = usd === null || !rate ? null : (Number(up.units) / 10 ** decimals) * usd * rate.ngnPerUsd;
+          const text = arrivalText(chain, up.coin, up.units, ngn);
+          if (!text) continue;
+          if (await overLimit(redis, `own-wallet:arrival-msgs:${r.userId}`, 10, 24 * 3600)) continue;
+          await deps.tellRider(r.userId, text).catch((e) => console.warn('[own-wallet] arrival message', { userId: r.userId, error: e instanceof Error ? e.message : String(e) }));
+        }
+      }
+    }
   }
 
   /**

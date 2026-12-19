@@ -352,3 +352,96 @@ test('swaps: after the first deposit only; kept as a swap back into the wallet; 
   assert.equal(summary.wallet.history[0].kind, 'swap');
 });
 
+
+test('arrivals: the first read only sets the start; a deposit is told once in naira; dust, a swap in, an unread network, drivers and the 11th of a day are not', async () => {
+  const redis = memoryRedis();
+  const { chains } = fakeChains();
+  const bal = new Map(); // address → balances; missing: not read
+  const read = (chain) => async (addresses) => new Map(addresses.map((a) => [a, bal.has(`${chain}:${a}`) ? { ...bal.get(`${chain}:${a}`) } : null]));
+  const told = [];
+  let clock = Date.now();
+  const wallet = createOwnWallet({
+    config,
+    chains,
+    now: () => new Date((clock += 11_000)),
+    fx: { ngnPerUsd: async () => 1500 },
+    prices: { usd: async () => ({ XLM: 0.4, SOL: 150, ETH: 3000 }) },
+    redis,
+    reader: { stellar: read('stellar'), solana: read('solana'), base: read('base') },
+    tellRider: async (userId, text) => { told.push({ userId, text }); },
+  });
+  const tick = async () => {
+    redis.store.delete(`own-wallet:arrivals:lock:${config.network}`); // the next minute
+    await wallet.runJobs();
+  };
+  const user = await rider();
+  const keys = await withWallet(wallet, user);
+  const { stellar, solana, base } = keys.addresses;
+  bal.set(`base:${base}`, { USDC: 0n, ETH: 0n });
+  bal.set(`stellar:${stellar}`, { USDC: 0n, XLM: 20_000_000n });
+  bal.set(`solana:${solana}`, { USDC: 0n, SOL: 0n });
+  const mine = () => told.filter((t) => t.userId === user.id).map((t) => t.text);
+
+  await tick();
+  assert.deepEqual(mine(), [], 'the first read is where it starts (2 XLM already there is not news)');
+
+  bal.set(`base:${base}`, { USDC: 3_250_000n, ETH: 0n });
+  bal.set(`stellar:${stellar}`, { USDC: 0n, XLM: 120_000_000n });
+  await tick();
+  assert.deepEqual(mine().sort(), ['₦4,875 in USDC arrived in your crypto wallet.', '₦6,000 in XLM arrived in your crypto wallet.']);
+  await tick();
+  assert.equal(mine().length, 2, 'told once');
+
+  // A second gateway in the same minute does nothing.
+  bal.set(`base:${base}`, { USDC: 4_250_000n, ETH: 0n });
+  await wallet.runJobs();
+  assert.equal(mine().length, 2, 'the lock');
+  await tick();
+  assert.equal(mine().at(-1), '₦1,500 in USDC arrived in your crypto wallet.');
+
+  // Dust: 0.05 USDC is ₦75.
+  bal.set(`base:${base}`, { USDC: 4_300_000n, ETH: 0n });
+  await tick();
+  assert.equal(mine().length, 3);
+
+  // Sending out is never an arrival.
+  bal.set(`base:${base}`, { USDC: 1_000_000n, ETH: 0n });
+  await tick();
+  assert.equal(mine().length, 3);
+
+  // The rider's own swap into ETH raises ETH: not told. USDC arriving in the same minute is.
+  await prisma.cryptoSend.create({ data: { userId: user.id, chain: 'base', network: config.network, kind: 'swap', coin: 'USDC', units: '1000000', toAddress: base, toCoin: 'ETH', toUnits: '300000000000000', txHash: `0x${crypto.randomBytes(32).toString('hex')}`, status: 'SUBMITTED' } });
+  bal.set(`base:${base}`, { USDC: 3_000_000n, ETH: 300_000_000_000_000n });
+  await tick();
+  assert.deepEqual(mine().slice(3), ['₦3,000 in USDC arrived in your crypto wallet.']);
+
+  // A network that does not answer: nothing, and its start is kept, so the coins are told once it answers.
+  bal.delete(`solana:${solana}`);
+  await tick();
+  assert.equal(mine().length, 4);
+  bal.set(`solana:${solana}`, { USDC: 0n, SOL: 20_000_000n });
+  await tick();
+  assert.equal(mine().at(-1), '₦4,500 in SOL arrived in your crypto wallet.');
+  bal.delete(`solana:${solana}`);
+  await tick();
+  bal.set(`solana:${solana}`, { USDC: 2_000_000n, SOL: 20_000_000n });
+  await tick();
+  assert.equal(mine().at(-1), '₦3,000 in USDC arrived in your crypto wallet.');
+
+  // Ten a day at most.
+  for (let i = 1; i <= 8; i++) {
+    bal.set(`solana:${solana}`, { USDC: 2_000_000n + BigInt(i) * 1_000_000n, SOL: 20_000_000n });
+    await tick();
+  }
+  assert.equal(mine().length, 10, 'the 11th line of the day is not sent');
+
+  // A driver's addresses (never made through the app, but if there): nothing.
+  const driver = await rider('DRIVER');
+  const dAddress = `0x${crypto.randomBytes(20).toString('hex')}`;
+  await prisma.cryptoAddress.create({ data: { userId: driver.id, chain: 'base', network: config.network, address: dAddress } });
+  bal.set(`base:${dAddress}`, { USDC: 0n, ETH: 0n });
+  await tick();
+  bal.set(`base:${dAddress}`, { USDC: 9_000_000n, ETH: 0n });
+  await tick();
+  assert.equal(told.filter((t) => t.userId === driver.id).length, 0);
+});
