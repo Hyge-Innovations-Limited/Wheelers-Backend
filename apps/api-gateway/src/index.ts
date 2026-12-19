@@ -190,6 +190,7 @@ import { smartWalletConfigFromEnv } from "./smart-wallet/config";
 import { createSorobanRpc } from "./smart-wallet/rpc";
 import { createChain } from "./smart-wallet/chain";
 import { createSmartWallet, redisSequence } from "./smart-wallet/service";
+import { createArrivalWatcher } from "./smart-wallet/arrivals";
 import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { createFx } from "./smart-wallet/fx";
 import { setMainnetWallet } from "./stellar-mainnet/registry";
@@ -205,7 +206,7 @@ import {
   startLocationHistoryCleanup,
 } from "./http/live-map.route";
 import { sendMetaWhatsappMessage, setBidsOnChain } from "./whatsapp-flows/whatsapp-notifier";
-import { lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
+import { lookupPhoneByUserId, lookupUserIdByPhone } from "./whatsapp-flows/bid-state";
 import { ridePageUrl } from "./whatsapp/trip";
 import { handleLateBidsRoute } from "./http/late-bids.route";
 import { sendFreshRideLink } from "./whatsapp/form-fallback";
@@ -831,7 +832,18 @@ async function bootstrap(): Promise<void> {
         });
         // XLM's dollar price from the public network, read-only; naira per dollar from fx.ts (the market crypto apps use).
         const prices = mainnetPrices ?? createMainnetPrices(createMainnetHorizon("https://horizon.stellar.org"));
-        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, fx: createFx(), origins: passkeyOrigins, rpId: passkeyRpId });
+        const rpc = createSorobanRpc(smartWalletConfig.rpcUrl);
+        // Coins arriving: one WhatsApp line to a rider who uses the chat (as a naira top-up does); nothing to the bot's menus.
+        const metaToken = gatewayEnv.META_ACCESS_TOKEN;
+        const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
+        const tellRider = metaToken && metaPhoneId
+          ? async (userId: string, text: string) => {
+              const phone = await lookupPhoneByUserId(redisCommandClient, userId);
+              if (phone) await sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text);
+            }
+          : undefined;
+        const arrivals = createArrivalWatcher({ rpc, redis: redisCommandClient, tokens: smartWalletConfig.tokens, network: smartWalletConfig.network });
+        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, fx: createFx(), origins: passkeyOrigins, rpId: passkeyRpId, arrivals, tellRider });
       })()
     : null;
   if (smartWalletConfig && smartWallet) {

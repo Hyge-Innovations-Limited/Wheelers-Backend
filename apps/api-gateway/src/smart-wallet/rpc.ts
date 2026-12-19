@@ -25,11 +25,34 @@ export interface TxStatus {
   resultXdr?: string;
 }
 
+/** One contract event as getEvents gives it: topics and value are base64 ScVal XDR. */
+export interface RpcEvent {
+  id: string;
+  ledger: number;
+  contractId: string;
+  txHash: string;
+  topic: string[];
+  value: string;
+  inSuccessfulContractCall?: boolean;
+}
+
+export interface EventsQuery {
+  /** First ledger (ignored when cursor is given). */
+  startLedger?: number;
+  /** Up to, not including, this ledger (ignored when cursor is given). */
+  endLedger?: number;
+  cursor?: string;
+  /** At most 5 filters, each with at most 5 topic patterns (base64 ScVal or "*"). */
+  filters: Array<{ contractIds: string[]; topics: string[][] }>;
+  limit: number;
+}
+
 export interface SorobanRpc {
   simulate(txXdr: string, enforceAuth?: boolean): Promise<Simulated>;
   send(txXdr: string): Promise<SentTx>;
   status(hash: string): Promise<TxStatus>;
   latestLedger(): Promise<number>;
+  events(query: EventsQuery): Promise<{ events: RpcEvent[]; cursor?: string; oldestLedger?: number }>;
 }
 
 export class RpcError extends Error {}
@@ -60,5 +83,12 @@ export function createSorobanRpc(url: string, fetchImpl: typeof fetch = fetch, t
     send: (transaction) => call<SentTx>('sendTransaction', { transaction }),
     status: (hash) => call<TxStatus>('getTransaction', { hash }),
     latestLedger: async () => (await call<{ sequence: number }>('getLatestLedger', {})).sequence,
+    events: (q) =>
+      call('getEvents', {
+        // A cursor carries its own place: the node refuses a ledger range beside it.
+        ...(q.cursor ? {} : { startLedger: q.startLedger, ...(q.endLedger ? { endLedger: q.endLedger } : {}) }),
+        filters: q.filters.map((f) => ({ type: 'contract', contractIds: f.contractIds, topics: f.topics })),
+        pagination: { limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) },
+      }),
   };
 }

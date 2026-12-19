@@ -277,3 +277,70 @@ test('a challenge given on the crypto page only makes a wallet-only passkey, and
   assert.equal(fromApp.ok, false);
   assert.equal(fromApp.code, 'PASSKEY_EXPIRED');
 });
+
+test('coins arriving: only our coins, to our wallets, real amounts; dust says nothing', () => {
+  const { arrivalsFromEvents, arrivalText } = require('../apps/api-gateway/dist/smart-wallet/arrivals.js');
+  const { xdr, Address, StrKey, nativeToScVal } = require('../apps/api-gateway/node_modules/@stellar/stellar-sdk');
+  const tokens = TOKENS.testnet;
+  const ours = StrKey.encodeContract(crypto.randomBytes(32));
+  const other = StrKey.encodeContract(crypto.randomBytes(32));
+  const sender = Keypair.random().publicKey();
+  const sym = (s) => xdr.ScVal.scvSymbol(s).toXDR('base64');
+  const addr = (a) => new Address(a).toScVal().toXDR('base64');
+  const str = (s) => xdr.ScVal.scvString(s).toXDR('base64');
+  const amt = (n) => nativeToScVal(n, { type: 'i128' }).toXDR('base64');
+  let n = 0;
+  const ev = (contractId, topic, value, extra = {}) => ({ id: `e${++n}`, ledger: 100, contractId, txHash: 'ab', topic, value, ...extra });
+  const events = [
+    ev(tokens.USDC, [sym('transfer'), addr(sender), addr(ours), str('USDC:G…')], amt(57_100_000n)),
+    ev(tokens.XLM, [sym('mint'), addr(ours), str('native')], amt(100_000_000n)),
+    ev(tokens.USDC, [sym('transfer'), addr(sender), addr(other), str('USDC')], amt(5n)), // not ours
+    ev(tokens.USDC, [sym('transfer'), addr(ours), addr(ours), str('USDC')], amt(5n)), // to itself
+    ev(StrKey.encodeContract(crypto.randomBytes(32)), [sym('transfer'), addr(sender), addr(ours), str('X')], amt(5n)), // another coin
+    ev(tokens.USDC, [sym('burn'), addr(ours), str('USDC')], amt(5n)),
+    ev(tokens.USDC, [sym('transfer'), addr(sender), addr(ours), str('USDC')], amt(0n)),
+    ev(tokens.USDC, [sym('transfer'), addr(sender), addr(ours), str('USDC')], amt(9n), { inSuccessfulContractCall: false }),
+    ev(tokens.USDC, [sym('transfer'), addr(sender), addr(ours), str('USDC')], nativeToScVal({ amount: 20_000_000n, to_muxed_id: 7n }, { type: { amount: ['symbol', 'i128'], to_muxed_id: ['symbol', 'u64'] } }).toXDR('base64')),
+    ev(tokens.USDC, ['not-xdr', 'x', 'y', 'z'], 'zz'),
+  ];
+  const got = arrivalsFromEvents(events, tokens, new Set([ours]));
+  assert.deepEqual(got.map((a) => [a.coin, a.units.toString(), a.from]), [['USDC', '57100000', sender], ['XLM', '100000000', null], ['USDC', '20000000', sender]]);
+
+  assert.equal(arrivalText('USDC', 57_100_000n, 8585), '₦8,585 in USDC arrived in your crypto wallet.');
+  assert.equal(arrivalText('USDC', 500_000n, 75), null, 'under ₦100 is dust');
+  assert.equal(arrivalText('USDC', 57_190_000n, null), '5.71 USDC arrived in your crypto wallet.', 'no rate: rounded down, never more than arrived');
+  assert.equal(arrivalText('XLM', 5_000_000n, null), null, 'no rate and under 1 XLM: dust');
+});
+
+test('the arrival watch: starts now, asks for our wallets only, and a flooded wallet cannot hide another rider\'s coins', async () => {
+  const { createArrivalWatcher } = require('../apps/api-gateway/dist/smart-wallet/arrivals.js');
+  const { StrKey } = require('../apps/api-gateway/node_modules/@stellar/stellar-sdk');
+  const store = new Map();
+  const redis = { get: async (k) => store.get(k) ?? null, set: async (k, v) => { store.set(k, String(v)); } };
+  const asked = [];
+  let pages = () => ({ events: [] });
+  const rpc = { latestLedger: async () => 1000, events: async (q) => { asked.push(q); return pages(q); } };
+  const w = createArrivalWatcher({ rpc, redis, tokens: TOKENS.testnet, network: 'testnet' });
+  const wallets = Array.from({ length: 13 }, () => StrKey.encodeContract(crypto.randomBytes(32)));
+
+  await w.scan(wallets);
+  assert.equal(asked[0].startLedger, 1000, 'the first look starts now: old payments are never announced');
+  assert.equal(asked.length, 2, '13 wallets: two requests of at most 12');
+  for (const q of asked) {
+    assert.ok(q.filters.length <= 5 && q.filters.every((f) => f.topics.length <= 5), 'the network allows 5 filters of 5');
+    assert.ok(q.filters.every((f) => f.topics.every((t) => t[0] !== '*')), 'never every payment on the network');
+  }
+  assert.equal(store.get('smart-wallet:arrivals:from:testnet'), '1001');
+
+  // Next minute, a stranger floods: every page is full and the batch is not finished by the last page.
+  asked.length = 0;
+  rpc.latestLedger = async () => 1100;
+  pages = () => ({ events: Array.from({ length: 200 }, (_, i) => ({ id: `f${i}`, ledger: 1050, contractId: 'C?', txHash: 'x', topic: [], value: '' })), cursor: 'c' });
+  await w.scan(wallets.slice(0, 1));
+  assert.equal(asked[0].startLedger, 1001);
+  assert.equal(store.get('smart-wallet:arrivals:from:testnet'), '1050', 'next time it reads again from where the flood stopped it');
+  // A flood inside a single ledger still moves the watch on.
+  store.set('smart-wallet:arrivals:from:testnet', '1050');
+  await w.scan(wallets.slice(0, 1));
+  assert.equal(store.get('smart-wallet:arrivals:from:testnet'), '1051');
+});

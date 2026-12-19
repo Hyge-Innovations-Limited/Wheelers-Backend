@@ -5,6 +5,8 @@ import type { RedisClient } from '../redis/client';
 import { ChainError, newSalt, type Chain } from './chain';
 import { COINS, DECIMALS, isCoin, phoneKey, type Coin, type SmartWalletConfig } from './config';
 import type { FxSource } from './fx';
+import { arrivalText, type ArrivalWatcher } from './arrivals';
+import { overLimit } from '../trip-chat/limits';
 import {
   addressVal,
   boolVal,
@@ -59,6 +61,9 @@ export interface SmartWalletDeps {
   origins: () => string[];
   /** The passkeys' site (PASSKEY_RP_ID, wheelersng.com). */
   rpId: () => string;
+  /** Coins sent to riders' wallets (arrivals.ts); with tellRider, each one is a WhatsApp line. */
+  arrivals?: ArrivalWatcher;
+  tellRider?: (userId: string, text: string) => Promise<void>;
   now?: () => Date;
 }
 
@@ -575,8 +580,34 @@ export function createSmartWallet(deps: SmartWalletDeps) {
         if (busy) continue;
         await relayerCall(u.walletId, 'apply-upgrade', 'apply_upgrade', [], { upgradeMoveId: u.id, wasmHash: detail.wasmHash ?? null });
       }
+      await tellArrivals().catch((e) => console.warn('[smart-wallet] arrivals', { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       if ((await redis.get(JOBS_LOCK)) === token) await redis.del(JOBS_LOCK);
+    }
+  }
+
+  /** "₦8,150 in USDC arrived in your crypto wallet." once per arrival, at most 10 a day per rider, nothing for dust. */
+  async function tellArrivals() {
+    if (!deps.arrivals || !deps.tellRider) return;
+    const wallets = await prisma.smartWallet.findMany({ where: { ...net, status: { in: ['CREATING', 'READY'] } }, select: { address: true, userId: true } });
+    const owner = new Map(wallets.map((w) => [w.address, w.userId] as const));
+    // Scanned even with no wallets, so the first wallet's arrivals start from now, not from long ago.
+    const found = await deps.arrivals.scan([...owner.keys()]);
+    if (!found.length) return;
+    // The rate once per minute, not once per arrival: naira for a million of each coin, so rounding stays out of small amounts.
+    const MILLION = 1_000_000n * 10n ** BigInt(DECIMALS);
+    const perMillion = new Map((await nairaOf({ USDC: MILLION, XLM: MILLION } as Record<Coin, bigint>)).coins.map((c) => [c.coin, c.ngn] as const));
+    for (const a of found) {
+      const userId = owner.get(a.to);
+      if (!userId) continue;
+      const per = perMillion.get(a.coin) ?? null;
+      const ngn = per === null ? null : Math.round(((Number(a.units) / 10 ** DECIMALS) * per) / 1_000_000);
+      // Dust is dropped before anything is stored, so a stranger's spray costs us nothing.
+      const text = arrivalText(a.coin, a.units, ngn);
+      if (!text) continue;
+      if (!(await redis.setIfNotExists(`smart-wallet:arrival:${a.eventId}`, '1', 8 * 24 * 3600))) continue;
+      if (await overLimit(redis, `smart-wallet:arrival-msgs:${userId}`, 10, 24 * 3600)) continue;
+      await deps.tellRider(userId, text).catch((e) => console.warn('[smart-wallet] arrival message', { userId, error: e instanceof Error ? e.message : String(e) }));
     }
   }
 
