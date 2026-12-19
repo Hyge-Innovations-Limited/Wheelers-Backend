@@ -35,7 +35,7 @@
   <section data-view="empty" hidden>
     <div class="head"><h1 class="title">Crypto wallet</h1></div>
     <div class="card ink feature">
-      <div class="coins"><span class="coin usdc">$</span><span class="coin xlm">✦</span><span class="coin sol">◎</span><span class="coin eth">Ξ</span></div>
+      <div class="coins"><span class="coin"><img src="../shared/coins/usdc.png" alt=""></span><span class="coin"><img src="../shared/coins/xlm.png" alt=""></span><span class="coin"><img src="../shared/coins/sol.png" alt=""></span><span class="coin"><img src="../shared/coins/eth.png" alt=""></span></div>
       <p class="heading on-ink">Your crypto wallet</p>
       <p class="small on-ink-muted">Make your crypto wallet in the Wheelers app first.</p>
     </div>
@@ -54,6 +54,9 @@
         <button class="action" type="button" data-go="receive"><span class="action-dot"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M112 268l144 144 144-144M256 392V100"/></svg></span><span class="action-label">Receive</span></button>
       </div>
     </div>
+    <div class="card line-card" id="rate-row" hidden>
+      <div class="grow"><p class="body-bold">Rides in USDC</p><p class="small muted" id="rate-sub"></p></div><span class="body-bold tab" id="rate-value"></span>
+    </div>
     <div class="card line-card" id="start-row" hidden>
       <span class="notice-icon"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M176 262.62L256 342l80-79.38M256 330.97V170"/><path fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="32" d="M256 64C150 64 64 150 64 256s86 192 192 192 192-86 192-192S362 64 256 64z"/></svg></span>
       <div class="grow"><p class="body-bold" id="start-title"></p><p class="small muted" id="start-sub"></p></div>
@@ -64,9 +67,6 @@
     </div>
     <div class="card list" id="tokens"></div>
     <div class="card list" id="activity" hidden></div>
-    <div class="card line-card" id="rate-row" hidden>
-      <div class="grow"><p class="body-bold">Rides in USDC</p><p class="small muted" id="rate-sub"></p></div><span class="body-bold tab" id="rate-value"></span>
-    </div>
   </section>
 
   <!-- One coin (app/crypto-wallet/asset.tsx). -->
@@ -91,17 +91,19 @@
     </div>
   </section>
 
-  <section data-view="receive" hidden>
+  <!-- Receive, one network at a time (app/crypto-wallet/receive.tsx): the network first, then its address. -->
+  <section data-view="receive-pick" hidden>
     <div class="head"><h1 class="title">Receive</h1></div>
-    <div class="tabs" role="tablist" id="chain-tabs">
-      <button type="button" role="tab" data-chain="stellar" aria-selected="false"><span class="coin xs xlm">✦</span>Stellar</button>
-      <button type="button" role="tab" data-chain="solana" aria-selected="false"><span class="coin xs sol">◎</span>Solana</button>
-      <button type="button" role="tab" data-chain="base" aria-selected="true"><span class="coin xs base">B</span>Base</button>
-    </div>
-    <div class="card state-box">
+    <p class="body-bold muted">Choose a network</p>
+    <div class="card list" id="receive-nets"></div>
+  </section>
+
+  <section data-view="receive" hidden>
+    <div class="head"><h1 class="title" id="receive-title">Receive</h1></div>
+    <div class="card state-box receive-card">
       <img class="qr" id="address-qr" alt="QR code of your wallet address" width="200" height="200" hidden>
-      <p class="small-bold muted" id="address-label">Your Base address</p>
-      <p class="address" id="address"></p>
+      <div class="takes" id="receive-takes"></div>
+      <button class="address-box" type="button" id="address-box" aria-label="Copy address"><span class="address" id="address"></span><svg viewBox="0 0 512 512" aria-hidden="true"><rect x="128" y="128" width="336" height="336" rx="57" ry="57" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="32"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M383.5 128l.5-24a56.16 56.16 0 00-56-56H112a64.19 64.19 0 00-64 64v216a56.16 56.16 0 0056 56h24"/></svg></button>
       <div class="pair">
         <button class="btn md dark" type="button" id="copy-address">Copy</button>
         <button class="btn md ghost" type="button" id="share-address">Share</button>

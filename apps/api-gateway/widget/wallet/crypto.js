@@ -15,8 +15,10 @@
 
   var CHAINS = ['stellar', 'solana', 'base'];
   var CHAIN_NAME = { stellar: 'Stellar', solana: 'Solana', base: 'Base' };
-  var CHAIN_MARK = { stellar: '✦', solana: '◎', base: 'B' };
-  var COIN_LOOK = { USDC: ['usdc', '$'], XLM: ['xlm', '✦'], SOL: ['sol', '◎'], ETH: ['eth', 'Ξ'] };
+  // Each coin's and network's own logo (the app's assets/coins, Trust Wallet's assets), on white.
+  var COIN_LOGO = { USDC: 'usdc', XLM: 'xlm', SOL: 'sol', ETH: 'eth' };
+  var CHAIN_LOGO = { stellar: 'xlm', solana: 'sol', base: 'base' };
+  var TAKES = { base: ['USDC', 'ETH'], solana: ['USDC', 'SOL'], stellar: ['USDC', 'XLM'] };
   // Where a send can be looked at: only these sites, whatever the server says.
   var EXPLORER = /^https:\/\/(stellar\.expert|explorer\.solana\.com|(sepolia\.)?basescan\.org)\//;
 
@@ -35,7 +37,7 @@
   var shownCoin = null;
 
   W.firstView = 'home';
-  W.backFrom = { receive: 'home', asset: 'home' };
+  W.backFrom = { receive: 'home', 'receive-pick': 'home', asset: 'home' };
 
   /* ── small helpers (same text as the app: components/own-wallet-bits.tsx, lib/own-wallet/assets.ts, amounts.ts) ── */
 
@@ -81,17 +83,25 @@
   function chainsOf(coin) { return coin === 'USDC' ? ['base', 'solana', 'stellar'] : [HOME[coin]]; }
   function decimalsOf(c, coin) { return (DECIMALS[c] && DECIMALS[c][coin]) || 6; }
 
+  function logo(name, cls) {
+    var dot = el('span', 'coin ' + (cls || ''));
+    var img = el('img');
+    img.src = '../shared/coins/' + name + '.png';
+    img.alt = '';
+    dot.appendChild(img);
+    return dot;
+  }
+  function chainDot(c, cls) { return logo(CHAIN_LOGO[c], cls); }
   function coinDot(coin, onChain, cls) {
-    var look = COIN_LOOK[coin] || ['xlm', '•'];
-    var dot = el('span', 'coin ' + (cls || '') + ' ' + look[0], look[1]);
-    if (coin === 'USDC' && onChain) dot.appendChild(el('span', 'badge coin ' + onChain, CHAIN_MARK[onChain]));
+    var dot = logo(COIN_LOGO[coin] || 'usdc', cls);
+    if (coin === 'USDC' && onChain) dot.appendChild(chainDot(onChain, 'badge'));
     return dot;
   }
   /** USDC on several networks: its mark with the networks' marks, small, behind. */
   function usdcStack(cls) {
     var box = coinDot('USDC', null, cls);
     var stack = el('span', 'stack');
-    ['base', 'solana', 'stellar'].forEach(function (c) { stack.appendChild(el('span', 'coin ' + c, CHAIN_MARK[c])); });
+    ['base', 'solana', 'stellar'].forEach(function (c) { stack.appendChild(chainDot(c)); });
     box.appendChild(stack);
     return box;
   }
@@ -172,7 +182,7 @@
 
   function netMark(f, size) {
     if (f === 'all') { var g = el('span', 'globe'); g.innerHTML = GLOBE; return g; } // fixed markup above
-    return el('span', 'coin ' + (size || 'xs') + ' ' + f, CHAIN_MARK[f]);
+    return chainDot(f, size || 'xs');
   }
 
   function renderHome() {
@@ -214,7 +224,7 @@
 
     fillMoves($('activity'), movesFor(null, filter === 'all' ? null : filter));
 
-    var showRate = tab === 'tokens' && rate && rate.enabled && rate.show && rate.ngnPerUsd;
+    var showRate = rate && rate.enabled && rate.show && rate.ngnPerUsd;
     W.show($('rate-row'), Boolean(showRate));
     if (showRate) {
       $('rate-value').textContent = '₦' + Number(rate.ngnPerUsd).toLocaleString('en-NG', { maximumFractionDigits: 2 }) + ' / $1';
@@ -274,7 +284,7 @@
     if (many) {
       asset.holdings.forEach(function (h) {
         var line = el('div', 'token-row');
-        line.appendChild(el('span', 'coin md ' + h.chain, CHAIN_MARK[h.chain]));
+        line.appendChild(chainDot(h.chain, 'md'));
         var mid = el('div', 'grow');
         mid.appendChild(el('p', 'body-bold', CHAIN_NAME[h.chain]));
         if (h.chain === 'stellar' && h.usdcReady === false) mid.appendChild(el('p', 'small muted', 'Not switched on'));
@@ -289,15 +299,6 @@
     fillMoves($('asset-activity'), movesFor(coin, only));
     W.go('asset');
   }
-  /** Where Receive opens from a coin: the network picked, the coin's own, or (USDC) the network holding the most. */
-  function mainChain(coin) {
-    if (filter !== 'all') return filter;
-    if (coin !== 'USDC') return HOME[coin];
-    var a = assetsOf('all').filter(function (x) { return x.coin === 'USDC'; })[0];
-    var best = a ? a.holdings.slice().sort(function (x, y) { return (y.ngn || 0) - (x.ngn || 0); })[0] : null;
-    return best && best.ngn ? best.chain : 'base';
-  }
-
   /* ── the network sheet (components/own-wallet-bits.tsx NetworkPill) ── */
 
   function openSheet() {
@@ -344,9 +345,11 @@
   document.addEventListener('click', function (event) {
     var target = event.target.closest ? event.target.closest('[data-go]') : null;
     if (!target || target.getAttribute('data-go') !== 'receive') return;
-    var fromAsset = currentViewName() === 'asset';
-    W.backFrom.receive = fromAsset ? 'asset' : 'home';
-    openReceive(fromAsset ? mainChain(shownCoin) : filter === 'all' ? 'base' : filter);
+    var from = currentViewName() === 'asset' ? 'asset' : 'home';
+    // One network already known (a network picked, or a coin on one network): straight to it; else the networks first.
+    var one = filter !== 'all' ? filter : from === 'asset' && shownCoin !== 'USDC' ? HOME[shownCoin] : null;
+    if (one) { W.backFrom.receive = from; openReceive(one); }
+    else openPick(from);
   });
 
   /* ── receive (app/crypto-wallet/receive.tsx) ───────────────────────── */
@@ -368,10 +371,11 @@
   function paintReceive() {
     var r = row(chain);
     if (!r) return;
-    var tabs = $('chain-tabs').children;
-    for (var i = 0; i < tabs.length; i++) tabs[i].setAttribute('aria-selected', String(tabs[i].getAttribute('data-chain') === chain));
-    $('address-label').textContent = 'Your ' + CHAIN_NAME[chain] + ' address';
+    $('receive-title').textContent = 'Receive on ' + CHAIN_NAME[chain];
     $('address').textContent = r.address;
+    var takes = $('receive-takes'); clear(takes);
+    TAKES[chain].forEach(function (k) { takes.appendChild(coinDot(k, null, 'sm')); });
+    takes.appendChild(el('span', 'small-bold muted', TAKES[chain].join(' · ')));
 
     var img = $('address-qr');
     var want = chain;
@@ -403,14 +407,45 @@
     paintReceive();
     W.go('receive');
   }
-  $('chain-tabs').addEventListener('click', function (event) {
-    var b = event.target.closest ? event.target.closest('[data-chain]') : null;
+  /** The networks to receive on, each with its logo and the coins it takes. */
+  function openPick(from) {
+    var w = wallet();
+    if (!w) return;
+    W.backFrom['receive-pick'] = from;
+    var list = $('receive-nets'); clear(list);
+    ['base', 'solana', 'stellar'].forEach(function (c) {
+      if (!row(c)) return;
+      var b = el('button', 'token-row');
+      b.type = 'button';
+      b.setAttribute('data-pick', c);
+      b.setAttribute('aria-label', CHAIN_NAME[c] + ': ' + TAKES[c].join(', '));
+      b.appendChild(chainDot(c, 'lg'));
+      var mid = el('div', 'grow');
+      mid.appendChild(el('p', 'body-bold', CHAIN_NAME[c]));
+      var coins = el('p', 'small muted takes-line');
+      TAKES[c].forEach(function (k) { coins.appendChild(coinDot(k, null, 'xs')); });
+      coins.appendChild(el('span', '', TAKES[c].join(' · ')));
+      mid.appendChild(coins);
+      b.appendChild(mid);
+      b.appendChild(el('span', 'chev', '›'));
+      list.appendChild(b);
+    });
+    W.go('receive-pick');
+  }
+  $('receive-nets').addEventListener('click', function (event) {
+    var b = event.target.closest ? event.target.closest('[data-pick]') : null;
     if (!b) return;
-    var c = b.getAttribute('data-chain');
-    if (CHAINS.indexOf(c) < 0 || c === chain) return;
-    chain = c;
-    paintReceive();
+    var c = b.getAttribute('data-pick');
+    if (CHAINS.indexOf(c) < 0) return;
+    W.backFrom.receive = 'receive-pick';
+    openReceive(c);
   });
+  function copyAddress() {
+    var r = row(chain);
+    if (!r) return;
+    W.copy(r.address).then(function (ok) { W.toast(ok ? 'Address copied' : 'Could not copy. Press and hold the address.'); });
+  }
+  $('address-box').addEventListener('click', copyAddress);
   $('copy-address').addEventListener('click', function () {
     var r = row(chain);
     if (!r) return;
