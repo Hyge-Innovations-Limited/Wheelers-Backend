@@ -35,13 +35,18 @@ test('joined names from emails are split; one-person names are never split', () 
     Madukenneth: 'Madu Kenneth',
     Ageraternenge: 'Agera Ternenge',
     Olowutimilehin: 'Olowu Timilehin',
+    // Drivers waiting for KYC, 19 Dec 2026.
+    Kingsleymamah: 'Kingsley Mamah',
+    Obiagwuarinze: 'Obiagwu Arinze',
+    Fabiannnanna: 'Fabian Nnanna',
   };
   for (const [joined, want] of Object.entries(split)) assert.equal(splitJoinedName(joined), want, joined);
 
   // Real single names, and words it cannot read: left exactly as they were.
   for (const one of ['Temitope', 'Babatunde', 'Oluwaseun', 'Oluwafemi', 'Funmilayo', 'Chukwuemeka', 'Toluwalope',
     'Oluwadamilare', 'Femisola', 'Temitayo', 'Abdulrasheed', 'Olamilekan', 'Oluwakemisola', 'Olaoluwakitan',
-    'Ifeoluwaposi', 'Adedayo', 'Adebayohsy', 'Sammist', 'Dakarabuja', 'Unclejoemum', 'Drivertest', 'Mailkatchy']) {
+    'Ifeoluwaposi', 'Adedayo', 'Adebayohsy', 'Sammist', 'Dakarabuja', 'Unclejoemum', 'Drivertest', 'Mailkatchy',
+    'Ifeanyichukwu', 'Kenechukwu', 'Somtochukwu', 'Uchechukwu', 'Onyekachukwu', 'Jaquadam', 'Ezekennedy']) {
     assert.equal(splitJoinedName(one), one, one);
   }
   assert.equal(splitJoinedName('ADEDAYO'), 'Adedayo', 'capitalised as before');

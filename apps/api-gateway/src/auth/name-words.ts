@@ -50,6 +50,8 @@ stanley stella stephen suleiman sulaimon sunday sylvester tajudeen taiwo temiday
 ternenge theophilus thomas timilehin timothy titilayo tobi tobiloba tochukwu tolu toluwalope toluwani tomiwa
 tomisin tope tosin toyin tunde tunji udoh uche uchenna ugochukwu ugonna umar umaru usman uzoma victor victoria
 vincent wale waleola wasiu william williams willy wuraola yakubu yemisi yetunde yinka yusuf yussuf zainab zubair
+amadi anozie arinze ebere ejike fabian felix frank ifeanyichukwu jude kelvin kenechukwu kennedy kevin nnadi nnanna
+obiagwu obioma obiora onyekachukwu somtochukwu uchechukwu
 `.split(/\s+/).filter((word) => word.length >= 4));
 
 /** Only ever the start of a name (Oluwa-seun, Chukwu-emeka): never a piece on its own. */
