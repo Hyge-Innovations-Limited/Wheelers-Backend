@@ -3032,13 +3032,17 @@ model CryptoSend {
   userId    String
   chain     String
   network   String
-  /// "send", or "enable-usdc" (Stellar: the account starts holding USDC; nothing leaves it but the fee).
+  /// "send", "swap" (one coin for the other on the same chain, back into the rider's own wallet),
+  /// or "enable-usdc" (Stellar: the account starts holding USDC; nothing leaves it but the fee).
   kind      String    @default("send")
   /// USDC, XLM, SOL or ETH.
   coin      String
   /// In the coin's smallest unit on that chain.
   units     String
   toAddress String
+  /// A swap: the coin it buys, and the least it can get (smallest unit), as signed.
+  toCoin    String?
+  toUnits   String?
   txHash    String
   /// SUBMITTED, SUCCESS or FAILED.
   status    String    @default("SUBMITTED")

@@ -5,6 +5,7 @@ import type { FxSource } from '../smart-wallet/fx';
 import { overLimit } from '../trip-chat/limits';
 import { CHAINS, COINS_ON, DECIMALS, NATIVE, isChain, phoneKey, type ChainName, type CoinName, type OwnWalletConfig } from './config';
 import { OwnWalletError, type ChainBalance, type ChainClient } from './chains';
+import { otherCoin, type SwapClient } from './swaps';
 import { normalAddress, proofMessage, proves } from './proof';
 import { USDC_RATE_WINDOW_MS, createWindowRate, type CoinPrices } from './prices';
 
@@ -20,6 +21,8 @@ export interface OwnWalletDeps {
   fx: FxSource;
   prices: CoinPrices;
   redis: RedisClient;
+  /** Swaps on each chain (swaps.ts); without them the swap calls say "not on yet". */
+  swaps?: Record<ChainName, SwapClient>;
   now?: () => Date;
 }
 
@@ -232,9 +235,10 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     };
   }
 
-  function view(s: { id: string; chain: string; kind: string; coin: string; units: string; toAddress: string; txHash: string; status: string; createdAt: Date }) {
+  function view(s: { id: string; chain: string; kind: string; coin: string; units: string; toAddress: string; toCoin?: string | null; toUnits?: string | null; txHash: string; status: string; createdAt: Date }) {
     const chain = s.chain as ChainName;
     const decimals = DECIMALS[chain]?.[s.coin as CoinName] ?? 0;
+    const toDecimals = s.toCoin ? (DECIMALS[chain]?.[s.toCoin as CoinName] ?? 0) : 0;
     return {
       id: s.id,
       chain,
@@ -243,6 +247,10 @@ export function createOwnWallet(deps: OwnWalletDeps) {
       units: s.units,
       amount: amountText(BigInt(s.units), decimals),
       to: s.toAddress,
+      /** A swap: the coin bought and the least it gets. */
+      toCoin: s.toCoin ?? null,
+      toUnits: s.toUnits ?? null,
+      toAmount: s.toCoin && s.toUnits ? amountText(BigInt(s.toUnits), toDecimals) : null,
       status: s.status,
       txHash: s.txHash,
       link: config.explorers[chain]?.(s.txHash) ?? null,
@@ -298,43 +306,132 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     if (detail.kind === 'send') await startedOrSay(user.id);
     if (detail.kind === 'send' && detail.units <= 0n) throw new OwnWalletError('NOT_A_SEND', 'Enter an amount above 0.', 400);
 
+    return keepAndSubmit(user.id, chain, address, {
+      kind: detail.kind,
+      coin: detail.coin,
+      units: detail.units,
+      toAddress: detail.to,
+      hash: detail.hash,
+      requestId,
+      signed: [signed],
+    });
+  }
+
+  /**
+   * The rider's 40 a day (5 a minute), then kept before it goes, so a move that
+   * reached the network is never missing from the history, and the same signed
+   * move tapped twice reaches the network once (its id is unique). `signed`
+   * goes in order (a Base approval before its swap); only the last is the move.
+   */
+  async function keepAndSubmit(
+    userId: string,
+    chain: ChainName,
+    address: string,
+    m: { kind: string; coin: CoinName; units: bigint; toAddress: string; hash: string; requestId: string | null; signed: string[]; toCoin?: CoinName; toUnits?: bigint },
+  ) {
     const dayAgo = new Date(now().getTime() - 24 * 3600 * 1000);
-    const today = await prisma.cryptoSend.count({ where: { userId: user.id, createdAt: { gte: dayAgo } } });
-    if (today >= config.sendsPerDay || (await overLimit(redis, `own-wallet:sends:${user.id}`, 5, 60))) {
+    const today = await prisma.cryptoSend.count({ where: { userId, createdAt: { gte: dayAgo } } });
+    if (today >= config.sendsPerDay || (await overLimit(redis, `own-wallet:sends:${userId}`, 5, 60))) {
       throw new OwnWalletError('TOO_MANY_TODAY', 'Too many sends for now. Try again later.', 429);
     }
 
-    // Kept before it goes, so a send that reached the network is never missing from the history,
-    // and the same signed send tapped twice reaches the network once (its id is unique).
     let row;
     try {
       row = await prisma.cryptoSend.create({
-        data: { userId: user.id, chain, network, kind: detail.kind, coin: detail.coin, units: detail.units.toString(), toAddress: detail.to, txHash: detail.hash, requestId },
+        data: {
+          userId,
+          chain,
+          network,
+          kind: m.kind,
+          coin: m.coin,
+          units: m.units.toString(),
+          toAddress: m.toAddress,
+          toCoin: m.toCoin ?? null,
+          toUnits: m.toUnits === undefined ? null : m.toUnits.toString(),
+          txHash: m.hash,
+          requestId: m.requestId,
+        },
       });
     } catch (error) {
       if ((error as { code?: string }).code !== 'P2002') throw error;
-      const same = await prisma.cryptoSend.findFirst({ where: { userId: user.id, OR: [{ chain, network, txHash: detail.hash }, ...(requestId ? [{ requestId }] : [])] } });
+      const same = await prisma.cryptoSend.findFirst({ where: { userId, OR: [{ chain, network, txHash: m.hash }, ...(m.requestId ? [{ requestId: m.requestId }] : [])] } });
       if (!same) throw new OwnWalletError('NOT_A_SEND', 'That is not a send from your wallet.', 400);
       return view(same);
     }
 
-    const sent = await chains[chain].submit(signed).catch((error) => {
-      console.warn('[own-wallet] submit failed', { chain, error: error instanceof Error ? error.message : String(error) });
-      return null;
-    });
+    let sent: Awaited<ReturnType<ChainClient['submit']>> | null = null;
+    for (const one of m.signed) {
+      sent = await chains[chain].submit(one).catch((error) => {
+        console.warn('[own-wallet] submit failed', { chain, error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      // A step before the last refused: the last never goes.
+      if (!sent || sent.status === 'FAILED') break;
+    }
     // No answer: it may or may not have gone. The minute job asks the network and settles it.
     if (!sent) return view(row);
     if (sent.status === 'FAILED') {
       // Refused: nothing to show in the history; the rider sees why now and can try again.
-      console.info('[own-wallet] send refused by the network', { chain, error: sent.error });
+      console.info('[own-wallet] refused by the network', { chain, kind: m.kind, error: sent.error });
       await prisma.cryptoSend.delete({ where: { id: row.id } }).catch(() => undefined);
       throw new OwnWalletError('NETWORK_REFUSED', refusedText(chain, sent.error ?? ''), 400);
     }
     balanceCache.delete(`${chain}:${address}`);
-    if (sent.status === 'SUCCESS') {
+    if (sent.status === 'SUCCESS' && sent.hash === m.hash) {
       row = await prisma.cryptoSend.update({ where: { id: row.id }, data: { status: 'SUCCESS', settledAt: now() } });
     }
     return view(row);
+  }
+
+  /**
+   * A swap's price (and what the phone needs to build it): one coin for the
+   * other on the same chain. Like a send, only after the first deposit.
+   */
+  async function swapQuote(user: User, query: Record<string, string>) {
+    mustBeAllowed(user);
+    const { chain, address } = await addressOn(user, query['chain']);
+    const from = query['from'] as CoinName;
+    if (!COINS_ON[chain].includes(from) || !otherCoin(chain, from)) throw new OwnWalletError('BAD_COIN', 'Pick a coin on that network.', 400);
+    const units = /^\d{1,30}$/.test(query['units'] ?? '') ? BigInt(query['units']) : 0n;
+    if (units <= 0n) throw new OwnWalletError('BAD_AMOUNT', 'Enter an amount above 0.', 400);
+    await startedOrSay(user.id);
+    if (!deps.swaps) throw new OwnWalletError('NOT_AVAILABLE', 'Swaps are not on yet.', 403);
+    try {
+      return await deps.swaps[chain].quote(address, from, units);
+    } catch (error) {
+      if (error instanceof OwnWalletError) throw error;
+      console.warn('[own-wallet] swap quote failed', { chain, error: error instanceof Error ? error.message : String(error) });
+      throw new OwnWalletError('NETWORK_DOWN', 'The network did not answer. Try again.', 503);
+    }
+  }
+
+  /** Passes on a swap the phone signed (checked: back into the rider's own address, at least the price less 0.5%). */
+  async function swap(user: User, body: Record<string, unknown>) {
+    mustBeAllowed(user);
+    const { chain, address } = await addressOn(user, body['chain']);
+    if (!deps.swaps) throw new OwnWalletError('NOT_AVAILABLE', 'Swaps are not on yet.', 403);
+    const raw = Array.isArray(body['signed']) ? body['signed'] : [body['signed']];
+    const signed = raw.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 4000).map((x) => x.trim());
+    if (!signed.length || signed.length !== raw.length || signed.length > 2) throw new OwnWalletError('NOT_A_SWAP', 'That is not a swap in your wallet.', 400);
+    const requestId = typeof body['requestId'] === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(body['requestId']) ? body['requestId'] : null;
+    if (requestId) {
+      const again = await prisma.cryptoSend.findUnique({ where: { userId_requestId: { userId: user.id, requestId } } });
+      if (again) return view(again);
+    }
+    const quoteId = typeof body['quoteId'] === 'string' ? body['quoteId'] : undefined;
+    const detail = await deps.swaps[chain].inspect(address, signed, quoteId);
+    await startedOrSay(user.id);
+    return keepAndSubmit(user.id, chain, address, {
+      kind: 'swap',
+      coin: detail.from,
+      units: detail.inUnits,
+      toAddress: address,
+      hash: detail.hash,
+      requestId,
+      signed: detail.before ? [detail.before, signed[signed.length - 1]] : [signed[signed.length - 1]],
+      toCoin: detail.to,
+      toUnits: detail.minOutUnits,
+    });
   }
 
   async function settle(row: { id: string; chain: string; txHash: string; createdAt: Date }) {
@@ -394,11 +491,15 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     return CHAINS.every((c) => addresses[c]) ? (addresses as Record<ChainName, string>) : null;
   }
 
-  return { allowed, challenge, keepAddresses, summary, sendInfo, send, move, runJobs, usdcRate, receiveAddresses };
+  return { allowed, challenge, keepAddresses, summary, sendInfo, send, swapQuote, swap, move, runJobs, usdcRate, receiveAddresses };
 }
 
 /** The network's refusal in words a rider understands; the code itself goes to the log. */
 function refusedText(chain: ChainName, error: string): string {
+  // A swap's price moved past the 0.5% it allows (Stellar, Uniswap, Jupiter's own words for it).
+  if (/under_dest_min|too_few_offers|Too little received|0x1771|SlippageToleranceExceeded/i.test(error)) {
+    return 'The price moved. Get a new price and try again.';
+  }
   if (/underfunded|insufficient|InsufficientFunds|pay transaction fees|0x1\b/i.test(error)) {
     return `Not enough to send that and pay the network fee. Keep a little ${NATIVE[chain]} for fees.`;
   }

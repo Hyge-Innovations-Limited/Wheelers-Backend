@@ -75,6 +75,20 @@ function fakeChains() {
   return { state, chains: { stellar: chain('stellar'), solana: chain('solana'), base: chain('base') } };
 }
 
+/** Stand-in swaps: "swap:<from>" a plain swap, "approve+swap" Base's two steps. */
+function fakeSwaps() {
+  const swap = (name) => ({
+    async quote(address, from, units) { return { chain: name, from, to: from === 'USDC' ? { stellar: 'XLM', solana: 'SOL', base: 'ETH' }[name] : 'USDC', inUnits: String(units), outUnits: '5', minOutUnits: '4', feeUnits: '1', build: {} }; },
+    async inspect(address, signed) {
+      const last = signed[signed.length - 1];
+      if (!last.startsWith('swap')) throw new OwnWalletError('NOT_A_SWAP', 'That is not a swap in your wallet.');
+      const hash = crypto.createHash('sha256').update(`${name}:${last}`).digest('hex');
+      return { hash, from: 'USDC', inUnits: 2_000_000n, to: 'ETH', minOutUnits: 400_000_000_000_000n, ...(signed.length === 2 ? { before: signed[0] } : {}) };
+    },
+  });
+  return { stellar: swap('stellar'), solana: swap('solana'), base: swap('base') };
+}
+
 function setup() {
   const redis = memoryRedis();
   const { state, chains } = fakeChains();
@@ -87,6 +101,7 @@ function setup() {
     fx: { ngnPerUsd: async () => 1500 },
     prices: { usd: async () => ({ XLM: 0.4, SOL: 150, ETH: 3000 }) },
     redis,
+    swaps: fakeSwaps(),
   });
   return { redis, state, wallet };
 }
@@ -282,7 +297,7 @@ test('a WhatsApp crypto link only reads: balance and the QR of the rider\'s own 
   assert.equal(qr.statusCode, 200);
   assert.equal(qr.body.address, keys.addresses.solana);
   assert.match(qr.body.qr, /^data:image\/png;base64,/);
-  for (const [method, path] of [['POST', '/wallet/own/challenge'], ['POST', '/wallet/own/addresses'], ['POST', '/wallet/own/send'], ['GET', '/wallet/own/send-info?chain=base']]) {
+  for (const [method, path] of [['POST', '/wallet/own/challenge'], ['POST', '/wallet/own/addresses'], ['POST', '/wallet/own/send'], ['GET', '/wallet/own/send-info?chain=base'], ['GET', '/wallet/own/swap-quote?chain=base&from=USDC&units=1'], ['POST', '/wallet/own/swap']]) {
     assert.equal((await call(method, path)).statusCode, 404, `${method} ${path} refused to a link`);
   }
   // A deposit link opens nothing here.
@@ -292,3 +307,48 @@ test('a WhatsApp crypto link only reads: balance and the QR of the rider\'s own 
   // Not our path.
   assert.equal(await handleOwnWalletRoute({ method: 'GET', headers: {} }, res(), { jwtSecret: secret, wallet, redis }, new URL('http://x/wallet/owners')), false);
 });
+
+test('swaps: after the first deposit only; kept as a swap back into the wallet; Base approves first; a refused approval sends nothing', async () => {
+  const { state, wallet } = setup();
+  const user = await rider();
+  const keys = await withWallet(wallet, user);
+  await assert.rejects(wallet.swapQuote(user, { chain: 'base', from: 'USDC', units: '2000000' }), (e) => e.code === 'NOT_STARTED');
+  state.coins.base.USDC = 5_000_000n;
+  await wallet.summary(user); // $5: started
+  const q = await wallet.swapQuote(user, { chain: 'base', from: 'USDC', units: '2000000' });
+  assert.equal(q.to, 'ETH');
+  await assert.rejects(wallet.swapQuote(user, { chain: 'base', from: 'SOL', units: '1' }), (e) => e.code === 'BAD_COIN', 'SOL is not on Base');
+  await assert.rejects(wallet.swapQuote(user, { chain: 'base', from: 'USDC', units: '0' }), (e) => e.code === 'BAD_AMOUNT');
+  await assert.rejects(wallet.swapQuote(user, { chain: 'base', from: 'USDC', units: '-5' }), (e) => e.code === 'BAD_AMOUNT');
+
+  state.submitted.length = 0;
+  const move = await wallet.swap(user, { chain: 'base', signed: ['approve-1', 'swap-1'], requestId: 'swap-request-1' });
+  assert.deepEqual(state.submitted, ['approve-1', 'swap-1'], 'the approval goes first');
+  assert.equal(move.kind, 'swap');
+  assert.equal(move.coin, 'USDC');
+  assert.equal(move.amount, '2');
+  assert.equal(move.toCoin, 'ETH');
+  assert.equal(move.toAmount, '0.0004');
+  assert.equal(move.to, keys.addresses.base, 'back into the rider\'s own wallet');
+  const again = await wallet.swap(user, { chain: 'base', signed: ['approve-1', 'swap-1'], requestId: 'swap-request-1' });
+  assert.equal(again.id, move.id, 'tapped twice: once');
+  assert.equal(state.submitted.length, 2);
+
+  // The approval refused: the swap never goes, and nothing is left in the history.
+  state.submitted.length = 0;
+  state.next = { hash: 'x', status: 'FAILED', error: 'insufficient funds for gas' };
+  await assert.rejects(wallet.swap(user, { chain: 'base', signed: ['approve-2', 'swap-2'], requestId: 'swap-request-2' }), (e) => e.code === 'NETWORK_REFUSED' && /network fee/.test(e.message));
+  assert.deepEqual(state.submitted, ['approve-2']);
+  state.next = { hash: 'x', status: 'FAILED', error: 'tx_failed,op_under_dest_min' };
+  await assert.rejects(wallet.swap(user, { chain: 'stellar', signed: 'swap-3', requestId: 'swap-request-3' }), (e) => e.message === 'The price moved. Get a new price and try again.');
+  state.next = null;
+  assert.equal(await prisma.cryptoSend.count({ where: { userId: user.id, kind: 'swap' } }), 1);
+
+  // Not a swap, three at once, junk: refused before anything goes.
+  await assert.rejects(wallet.swap(user, { chain: 'base', signed: 'send-1' }), (e) => e.code === 'NOT_A_SWAP');
+  await assert.rejects(wallet.swap(user, { chain: 'base', signed: ['a', 'b', 'swap'] }), (e) => e.code === 'NOT_A_SWAP');
+  await assert.rejects(wallet.swap(user, { chain: 'base', signed: [5, 'swap'] }), (e) => e.code === 'NOT_A_SWAP');
+  const summary = await wallet.summary(user);
+  assert.equal(summary.wallet.history[0].kind, 'swap');
+});
+

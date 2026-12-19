@@ -12,6 +12,8 @@
  *   CRYPTO_OWN_BASE_RPC_URL                 Base RPC; test has a default, main must be set
  *   CRYPTO_MIN_FIRST_DEPOSIT_USD            the first deposit's minimum in dollars (default 3)
  *   CRYPTO_USDC_FEE_PERCENT                 the partner's fee on a ride paid in USDC (default 1, shared with the passkey wallet)
+ *   CRYPTO_OWN_JUPITER_URL                  Solana swaps (main only; Jupiter has no devnet). Default https://lite-api.jup.ag/swap/v1
+ *   CRYPTO_OWN_JUPITER_KEY                  Jupiter API key, when the URL is the keyed one (api.jup.ag)
  *
  * Main needs its three addresses set on purpose (a paid provider), so a
  * missing setting can never point real money at a public test default.
@@ -52,6 +54,14 @@ export const USDC: Record<OwnNetwork, { stellarIssuer: string; solanaMint: strin
 /** Base's chain ids: Sepolia (test) and Base (main). */
 export const BASE_CHAIN_ID: Record<OwnNetwork, number> = { test: 84532, main: 8453 };
 
+/** Uniswap v3 on Base (SwapRouter02 + QuoterV2), checked on-chain 19 Dec 2026; WETH is Base's own. */
+export const UNISWAP: Record<OwnNetwork, { router: string; quoter: string; weth: string }> = {
+  test: { router: '0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4', quoter: '0xC5290058841028F1614F3A6F0F5816cAd0df5E27', weth: '0x4200000000000000000000000000000000000006' },
+  main: { router: '0x2626664c2603336E57B271c5C0b26F421741e481', quoter: '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a', weth: '0x4200000000000000000000000000000000000006' },
+};
+/** A swap may get at most 0.5% less than its price (or it does not happen). */
+export const SWAP_SLIPPAGE_BPS = 50;
+
 const DEFAULTS: Record<'horizon' | 'solana' | 'base', string> = {
   horizon: 'https://horizon-testnet.stellar.org',
   solana: 'https://api.devnet.solana.com',
@@ -73,6 +83,9 @@ export interface OwnWalletConfig {
   explorers: Record<ChainName, (tx: string) => string>;
   /** Sends a rider may pass through us a day (each one is their own fee; this only stops a flood). */
   sendsPerDay: number;
+  uniswap: (typeof UNISWAP)[OwnNetwork];
+  /** Solana swaps: Jupiter (null on test: it has no devnet). */
+  jupiter: { url: string; key: string | null } | null;
 }
 
 export const phoneKey = (phone: string) => phone.replace(/\D/g, '').replace(/^0(?=\d{10}$)/, '234');
@@ -114,6 +127,8 @@ export function ownWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ow
   if (!Number.isFinite(fee) || fee < 0 || fee > 10) return off('CRYPTO_USDC_FEE_PERCENT must be a number from 0 to 10');
 
   const main = network === 'main';
+  const jupiterUrl = (env.CRYPTO_OWN_JUPITER_URL ?? 'https://lite-api.jup.ag/swap/v1').trim().replace(/\/+$/, '');
+  if (main && !/^https:\/\//.test(jupiterUrl)) return off('CRYPTO_OWN_JUPITER_URL must be an https address');
   return {
     mode: raw,
     network,
@@ -132,5 +147,7 @@ export function ownWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ow
       base: (tx) => `https://${main ? '' : 'sepolia.'}basescan.org/tx/${tx}`,
     },
     sendsPerDay: 40,
+    uniswap: UNISWAP[network],
+    jupiter: main ? { url: jupiterUrl, key: (env.CRYPTO_OWN_JUPITER_KEY ?? '').trim() || null } : null,
   };
 }

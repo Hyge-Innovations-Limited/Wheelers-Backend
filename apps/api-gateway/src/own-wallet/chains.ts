@@ -65,13 +65,13 @@ export function unitsFromDecimal(text: string, decimals: number): bigint {
   return BigInt(whole) * 10n ** BigInt(decimals) + BigInt((frac + '0'.repeat(decimals)).slice(0, decimals) || '0');
 }
 
-async function getJson(fetchImpl: Fetch, url: string, init?: RequestInit): Promise<{ status: number; body: any }> {
+export async function getJson(fetchImpl: Fetch, url: string, init?: RequestInit): Promise<{ status: number; body: any }> {
   const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(15_000), headers: { accept: 'application/json', ...(init?.headers ?? {}) } });
   const body = await res.json().catch(() => null);
   return { status: res.status, body };
 }
 
-function jsonRpc(fetchImpl: Fetch, url: string) {
+export function jsonRpc(fetchImpl: Fetch, url: string) {
   let id = 0;
   return async function call<T>(method: string, params: unknown[]): Promise<T> {
     const { status, body } = await getJson(fetchImpl, url, {
@@ -264,7 +264,7 @@ export function readSolanaTx(bytes: Uint8Array): SolanaTx | null {
   }
 }
 
-const u64le = (d: Uint8Array, o: number) => {
+export const u64le = (d: Uint8Array, o: number) => {
   let v = 0n;
   for (let i = 7; i >= 0; i -= 1) v = (v << 8n) | BigInt(d[o + i]);
   return v;
@@ -351,8 +351,8 @@ export function solanaClient(config: OwnWalletConfig, fetchImpl: Fetch = fetch):
     },
 
     async submit(signed) {
-      const tx = readSolanaTx(Uint8Array.from(Buffer.from(signed, 'base64')))!;
-      const hash = base58Encode(tx.signatures[0]);
+      // The first signature is the id (a send, or a Jupiter swap with lookup tables: both start "1 signature, 64 bytes").
+      const hash = base58Encode(Uint8Array.from(Buffer.from(signed, 'base64')).subarray(1, 65));
       try {
         await rpc<string>('sendTransaction', [signed, { encoding: 'base64', preflightCommitment: 'confirmed', maxRetries: 5 }]);
         return { hash, status: 'SUBMITTED' };

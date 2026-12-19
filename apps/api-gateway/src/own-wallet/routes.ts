@@ -20,6 +20,8 @@ import type { OwnWallet } from './service';
  *   POST /wallet/own/addresses      { code, addresses: [{ chain, address, signature }] × 3 }
  *   GET  /wallet/own/send-info      ?chain=&coin=&to=&toTokenAccount=  what the phone needs to build a send
  *   POST /wallet/own/send           { chain, signed, requestId, to? }  a send the phone signed → passed to the network
+ *   GET  /wallet/own/swap-quote     ?chain=&from=&units=  a swap's price + what the phone needs to build it
+ *   POST /wallet/own/swap           { chain, signed (Base USDC→ETH: [approve, swap]), requestId, quoteId? }
  *   GET  /wallet/own/moves/:id      where a send is: SUBMITTED, SUCCESS, FAILED
  *
  * The WhatsApp page (a 'crypto' page link, 30 minutes) only reads: GET /wallet/own
@@ -120,6 +122,15 @@ export async function handleOwnWalletRoute(req: IncomingMessage, res: ServerResp
       sendJson(res, 200, (await wallet.sendInfo(user, query)) as Record<string, unknown>);
       return true;
     }
+    if (path === '/wallet/own/swap-quote' && req.method === 'GET') {
+      const query: Record<string, string> = {};
+      for (const k of ['chain', 'from', 'units']) {
+        const v = url.searchParams.get(k);
+        if (v && v.length <= 40) query[k] = v;
+      }
+      sendJson(res, 200, (await wallet.swapQuote(user, query)) as unknown as Record<string, unknown>);
+      return true;
+    }
     const moveMatch = /^\/wallet\/own\/moves\/([0-9a-f-]{36})$/.exec(path);
     if (moveMatch && req.method === 'GET') {
       sendJson(res, 200, { move: await wallet.move(user, moveMatch[1]) });
@@ -141,6 +152,11 @@ export async function handleOwnWalletRoute(req: IncomingMessage, res: ServerResp
     }
     if (path === '/wallet/own/send') {
       const move = await wallet.send(user, body);
+      sendJson(res, move.status === 'SUCCESS' ? 200 : 202, { move });
+      return true;
+    }
+    if (path === '/wallet/own/swap') {
+      const move = await wallet.swap(user, body);
       sendJson(res, move.status === 'SUCCESS' ? 200 : 202, { move });
       return true;
     }

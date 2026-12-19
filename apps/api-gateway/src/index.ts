@@ -195,6 +195,7 @@ import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { createFx } from "./smart-wallet/fx";
 import { ownWalletConfigFromEnv } from "./own-wallet/config";
 import { chainClients } from "./own-wallet/chains";
+import { swapClients } from "./own-wallet/swaps";
 import { createCoinPrices } from "./own-wallet/prices";
 import { createOwnWallet } from "./own-wallet/service";
 import { handleOwnWalletRoute } from "./own-wallet/routes";
@@ -861,7 +862,11 @@ async function bootstrap(): Promise<void> {
   // The own-key crypto wallet (19 Dec 2026, riders only): off unless CRYPTO_OWN_KEYS=testers|on. The phone holds the keys; we hold none and pay no fee.
   const ownWalletConfig = ownWalletConfigFromEnv();
   const ownWallet = ownWalletConfig
-    ? createOwnWallet({ config: ownWalletConfig, chains: chainClients(ownWalletConfig), fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient })
+    ? (() => {
+        const chains = chainClients(ownWalletConfig);
+        const swaps = swapClients(ownWalletConfig, chains, redisCommandClient);
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient });
+      })()
     : null;
   if (ownWalletConfig && ownWallet) {
     console.info("[own-wallet] on", { mode: ownWalletConfig.mode, network: ownWalletConfig.network, testers: ownWalletConfig.testers.size });
