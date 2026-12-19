@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import { prisma } from '@wheleers/db';
 import type { RedisClient } from '../redis/client';
-import type { FxSource } from '../smart-wallet/fx';
+import type { FxSource } from './fx';
 import { overLimit } from '../trip-chat/limits';
 import { CHAINS, COINS_ON, DECIMALS, NATIVE, isChain, phoneKey, type ChainName, type CoinName, type OwnWalletConfig } from './config';
 import { OwnWalletError, type ChainBalance, type ChainClient } from './chains';

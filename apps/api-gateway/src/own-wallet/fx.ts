@@ -45,7 +45,7 @@ export function createFx(opts: { fetch?: Fetch; now?: () => number; log?: (msg: 
       const v = Number(j['usd-coin']?.ngn);
       value = sane(v) ? v : null;
     } catch (error) {
-      log('[smart-wallet] official rate failed', { error: error instanceof Error ? error.message : String(error) });
+      log('[own-wallet] official rate failed', { error: error instanceof Error ? error.message : String(error) });
     }
     official = { value, at: now() };
     return value;
@@ -56,7 +56,7 @@ export function createFx(opts: { fetch?: Fetch; now?: () => number; log?: (msg: 
     try {
       t = ((await json(QUIDAX)) as { data?: { ticker?: { last?: string; low?: string; high?: string } } }).data?.ticker;
     } catch (error) {
-      log('[smart-wallet] market rate failed', { error: error instanceof Error ? error.message : String(error) });
+      log('[own-wallet] market rate failed', { error: error instanceof Error ? error.message : String(error) });
       return null;
     }
     const lastTrade = Number(t?.last);
@@ -64,12 +64,12 @@ export function createFx(opts: { fetch?: Fetch; now?: () => number; log?: (msg: 
     const high = Number(t?.high);
     if (!sane(lastTrade)) return null;
     if (sane(low) && sane(high) && (lastTrade < low * 0.98 || lastTrade > high * 1.02)) {
-      log('[smart-wallet] market rate outside the day', { lastTrade, low, high });
+      log('[own-wallet] market rate outside the day', { lastTrade, low, high });
       return null;
     }
     const ref = await officialRate();
     if (ref !== null && (lastTrade < ref * 0.95 || lastTrade > ref * 1.35)) {
-      log('[smart-wallet] market rate far from official', { lastTrade, official: ref });
+      log('[own-wallet] market rate far from official', { lastTrade, official: ref });
       return null;
     }
     return Math.round(lastTrade * 100) / 100;

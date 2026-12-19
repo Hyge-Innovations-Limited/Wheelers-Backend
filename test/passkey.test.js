@@ -146,14 +146,3 @@ test('signed in: a challenge to make one, the list, removing one; signing out ev
   assert.equal(await prisma.passkey.count({ where: { userId: user.id } }), 0);
   assert.equal((await call('GET', '/auth/passkeys')).status, 401, 'nothing for someone not signed in');
 });
-
-test('a passkey made on the WhatsApp crypto page never signs in, even when everything else about it is right', async () => {
-  const { user } = await rider();
-  const key = phoneKey();
-  await prisma.passkey.create({ data: { userId: user.id, credentialId: key.credentialId, publicKey: key.cose, counter: 0n, transports: ['internal'], deviceName: 'iPhone', walletOnly: true } });
-  const asked = await call('POST', '/auth/passkey/login/options');
-  const tried = await call('POST', '/auth/passkey/login/verify', { body: { challengeId: asked.body.challengeId, response: sign(key, asked.body.options.challenge, { counter: 1, userId: user.id }) } });
-  assert.equal(tried.status, 401);
-  assert.equal(tried.body.code, 'PASSKEY_REFUSED');
-  assert.equal(tried.body.accessToken, undefined);
-});

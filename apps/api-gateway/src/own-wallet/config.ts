@@ -11,7 +11,7 @@
  *   CRYPTO_OWN_SOLANA_RPC_URL               Solana RPC; test has a default, main must be set
  *   CRYPTO_OWN_BASE_RPC_URL                 Base RPC; test has a default, main must be set
  *   CRYPTO_MIN_FIRST_DEPOSIT_USD            the first deposit's minimum in dollars (default 3)
- *   CRYPTO_USDC_FEE_PERCENT                 the partner's fee on a ride paid in USDC (default 1, shared with the passkey wallet)
+ *   CRYPTO_USDC_FEE_PERCENT                 the partner's fee on a ride paid in USDC (default 1)
  *
  * Main needs its three addresses set on purpose (a paid provider), so a
  * missing setting can never point real money at a public test default.

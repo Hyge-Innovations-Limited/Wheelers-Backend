@@ -42,8 +42,7 @@ const TTL_SECONDS = 120;
  * wallet PIN confirms. (A stopgap until adding a passkey asks for the PIN or an existing passkey.)
  */
 const PASSKEY_SETTLES_MS = 24 * 60 * 60_000;
-/** Settled, and not a crypto-page passkey (those sign the passkey wallet only). */
-const settled = () => ({ walletOnly: false, createdAt: { lte: new Date(Date.now() - PASSKEY_SETTLES_MS) } });
+const settled = () => ({ createdAt: { lte: new Date(Date.now() - PASSKEY_SETTLES_MS) } });
 const key = (challengeId: string) => `stellar-mainnet:approve:${challengeId}`;
 export const intentHash = (intent: string) => createHash('sha256').update(intent).digest('hex');
 
@@ -78,7 +77,7 @@ export function createApprovals(deps: ApprovalDeps) {
         }
         const credentialId = approval.response['id'];
         const passkey = typeof credentialId === 'string' ? await prisma.passkey.findUnique({ where: { credentialId } }) : null;
-        if (!passkey || passkey.userId !== userId || passkey.walletOnly) throw new ApprovalError('APPROVAL_REFUSED', 'That passkey is not on your account.');
+        if (!passkey || passkey.userId !== userId) throw new ApprovalError('APPROVAL_REFUSED', 'That passkey is not on your account.');
         if (passkey.createdAt.getTime() > Date.now() - PASSKEY_SETTLES_MS) {
           throw new ApprovalError('PASSKEY_TOO_NEW', 'That passkey was added less than a day ago. Confirm with your wallet PIN.');
         }

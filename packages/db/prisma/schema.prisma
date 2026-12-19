@@ -1073,89 +1073,6 @@ model StellarTransfer {
 /// Dec 2026): they fund it themselves (3 XLM opens it), Wheelers keeps the key
 /// (derived from STELLAR_MAINNET_SEED and the number below, never stored) and
 /// signs only what the person confirms. Apart from the testnet StellarAccount.
-/// Passkey crypto wallet (Timi, 19 Dec 2026; riders only). One Soroban wallet contract per rider;
-/// only the passkeys on their phones can move its coins. Wheelers' relayer only pays network fees.
-/// Plan: memory/plans/2026-12-19-passkey-smart-wallet.md. Off unless CRYPTO_WALLET=testers|on.
-model SmartWallet {
-  id         String    @id @default(uuid())
-  userId     String
-  /// "stellar" today; other chains would get their own rows.
-  chain      String    @default("stellar")
-  /// "testnet" or "mainnet".
-  network    String
-  /// The wallet contract (C…). Known before it exists: it comes from the relayer and the salt.
-  address    String    @unique
-  salt       Bytes
-  /// CREATING until the network shows it, then READY; FAILED when the deploy failed (a retry uses the same salt).
-  status     String    @default("CREATING")
-  createHash String?
-  version    Int       @default(1)
-  /// The wallet code it runs (hex). Differs from CRYPTO_WALLET_WASM_HASH when an update is available.
-  wasmHash   String
-  /// The contract's context rule ids, in order: USDC, XLM, settings.
-  ruleIds    Int[]
-  createdAt  DateTime  @default(now())
-  readyAt    DateTime?
-
-  @@unique([userId, chain, network])
-}
-
-/// A passkey that signs for a SmartWallet. Adding or removing one waits 24 h on-chain and can be cancelled.
-model WalletSigner {
-  id           String    @id @default(uuid())
-  walletId     String
-  /// The passkey's credential id (base64url), as in Passkey.credentialId.
-  credentialId String
-  /// 65-byte uncompressed P-256 key.
-  publicKey    Bytes
-  /// The exact key data held by the contract (key, then credential id).
-  keyData      Bytes
-  /// ACTIVE, ADDING, REMOVING, REMOVED, CANCELLED
-  status       String
-  /// The contract's change id while ADDING or REMOVING.
-  changeId     Int?
-  readyAt      DateTime?
-  deviceName   String?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-
-  @@index([walletId])
-  @@index([status, readyAt])
-}
-
-/// Something the wallet did or was asked to do: a send, a phone change, an upgrade, and the relayer's follow-ups.
-model WalletMove {
-  id              String   @id @default(uuid())
-  walletId        String
-  userId          String
-  /// create, send, add-phone, remove-phone, cancel-change, upgrade, cancel-upgrade, apply-change, apply-upgrade
-  kind            String
-  coin            String?
-  /// In the coin's smallest unit (7 decimals), as text.
-  amount          String?
-  toAddress       String?
-  /// PREPARED (waiting for the passkey), SUBMITTED, SUCCESS, FAILED, EXPIRED
-  status          String   @default("PREPARED")
-  /// The app's id for this request: the same one twice is the same move.
-  requestId       String?
-  txXdr           String?
-  authXdr         String?
-  /// The WebAuthn challenge (base64url).
-  challenge       String?
-  ruleIds         Int[]
-  expiresAtLedger Int?
-  txHash          String?
-  feeStroops      Int?
-  error           String?
-  detail          Json?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-
-  @@unique([userId, requestId])
-  @@index([walletId, createdAt])
-  @@index([status])
-}
-
 model MainnetAccount {
   id              String    @id @default(uuid())
   userId          String    @unique
@@ -2058,8 +1975,6 @@ model Passkey {
   transports   String[]
   /// What it was made on, to tell them apart in settings: "iPhone", "Android phone".
   deviceName   String?
-  /// Made on the WhatsApp crypto wallet page (19 Dec 2026): it signs crypto wallet moves only, never an app sign-in, so a forwarded link cannot become a login.
-  walletOnly   Boolean   @default(false)
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)

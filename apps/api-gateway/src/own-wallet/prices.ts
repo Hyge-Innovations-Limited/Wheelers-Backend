@@ -1,5 +1,5 @@
 import type { RedisClient } from '../redis/client';
-import type { FxSource } from '../smart-wallet/fx';
+import type { FxSource } from './fx';
 
 /**
  * Dollar prices of the chains' own coins (XLM, SOL, ETH), for showing worth and
@@ -45,7 +45,7 @@ export function createCoinPrices(opts: { fetch?: Fetch; now?: () => number } = {
   };
 }
 
-/** Ride prices in USDC hold for 30 minutes, the same for every rider (as the passkey wallet: same Redis keys, so both show one rate). */
+/** Ride prices in USDC hold for 30 minutes, the same for every rider. */
 export const USDC_RATE_WINDOW_MS = 30 * 60 * 1000;
 const RATE_KEEP_MS = 2 * 3600 * 1000;
 export type Rate = { ngnPerUsd: number; at: number };
@@ -65,18 +65,18 @@ export function createWindowRate(deps: { fx: FxSource; redis: RedisClient; now?:
   return async function windowRate(): Promise<Rate | null> {
     const t = now().getTime();
     const windowStart = Math.floor(t / USDC_RATE_WINDOW_MS) * USDC_RATE_WINDOW_MS;
-    const key = `smart-wallet:usdc-rate:${windowStart}`;
+    const key = `own-wallet:usdc-rate:${windowStart}`;
     const set = await read(key);
     if (set) return set;
     const ngnPerUsd = await deps.fx.ngnPerUsd().catch(() => null);
     if (ngnPerUsd) {
       const fresh: Rate = { ngnPerUsd, at: windowStart };
       if (await deps.redis.setIfNotExists(key, JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000))) {
-        await deps.redis.set('smart-wallet:usdc-rate:last', JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000)).catch(() => undefined);
+        await deps.redis.set('own-wallet:usdc-rate:last', JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000)).catch(() => undefined);
       }
       return (await read(key)) ?? fresh;
     }
-    const last = await read('smart-wallet:usdc-rate:last');
+    const last = await read('own-wallet:usdc-rate:last');
     return last && t - last.at < RATE_KEEP_MS ? last : null;
   };
 }
