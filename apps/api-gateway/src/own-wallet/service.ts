@@ -428,8 +428,7 @@ export function createOwnWallet(deps: OwnWalletDeps) {
       const again = await prisma.cryptoSend.findUnique({ where: { userId_requestId: { userId: user.id, requestId } } });
       if (again) return view(again);
     }
-    const quoteId = typeof body['quoteId'] === 'string' ? body['quoteId'] : undefined;
-    const detail = await deps.swaps[chain].inspect(address, signed, quoteId);
+    const detail = await deps.swaps[chain].inspect(address, signed);
     await startedOrSay(user.id);
     return keepAndSubmit(user.id, chain, address, {
       kind: 'swap',

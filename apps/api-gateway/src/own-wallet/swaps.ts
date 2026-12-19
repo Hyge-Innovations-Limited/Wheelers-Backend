@@ -1,9 +1,8 @@
-import { createHash, randomBytes } from 'crypto';
+import { createHash } from 'crypto';
 import { Asset, FeeBumpTransaction, Keypair, TransactionBuilder, type Transaction } from '@stellar/stellar-sdk';
 import { Interface, Transaction as EvmTransaction, getAddress } from 'ethers';
-import type { RedisClient } from '../redis/client';
 import { NATIVE, SWAP_SLIPPAGE_BPS, type ChainName, type CoinName, type OwnWalletConfig } from './config';
-import { OwnWalletError, getJson, jsonRpc, unitsFromDecimal, type ChainClient } from './chains';
+import { OwnWalletError, getJson, jsonRpc, u64le, unitsFromDecimal, type ChainClient } from './chains';
 import { base58Decode, base58Encode, ed25519Verify } from './proof';
 
 /**
@@ -16,8 +15,8 @@ import { base58Decode, base58Encode, ed25519Verify } from './proof';
  *   Solana   SOL ⇄ USDC  through Jupiter (main network only: Jupiter has no devnet)
  *
  * Before passing a swap on we check it pays back into the rider's own address
- * and gets at least the price less 0.5%. A Solana swap is built by Jupiter, so
- * it must be exactly the transaction we fetched for this rider minutes before.
+ * and gets at least the price less 0.5%. A Solana swap is built by Jupiter for
+ * the phone, so we read it whole: only Jupiter and Solana's own programs.
  */
 
 type Fetch = typeof fetch;
@@ -48,11 +47,10 @@ export interface SwapDetail {
 
 export interface SwapClient {
   quote(address: string, from: CoinName, units: bigint): Promise<SwapQuote>;
-  inspect(address: string, signed: string[], quoteId?: string): Promise<SwapDetail>;
+  inspect(address: string, signed: string[]): Promise<SwapDetail>;
 }
 
 const NOT_SWAP = () => new OwnWalletError('NOT_A_SWAP', 'That is not a swap in your wallet.', 400);
-const PRICE_GONE = () => new OwnWalletError('QUOTE_EXPIRED', 'That price ran out. Get a new one.', 409);
 const NO_ROUTE = () => new OwnWalletError('NO_ROUTE', 'No one is swapping that just now. Try a different amount.', 409);
 
 export const otherCoin = (chain: ChainName, coin: CoinName): CoinName | null =>
@@ -280,115 +278,226 @@ export function baseSwaps(config: OwnWalletConfig, fetchImpl: Fetch = fetch): Sw
 /* ------------------------------------------------------------------ Solana */
 
 const WSOL = 'So11111111111111111111111111111111111111112';
-const QUOTE_SECONDS = 120;
+const SYSTEM = '11111111111111111111111111111111';
+const SPL_TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const COMPUTE_BUDGET = 'ComputeBudget111111111111111111111111111111';
+export const JUPITER = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+/** The most a Solana swap may pay to be picked up sooner (what the phone asks Jupiter for). */
+export const SOLANA_MAX_PRIORITY_LAMPORTS = 200_000n;
+const MAX_COMPUTE_UNITS = 1_400_000n;
 
-/** A Solana transaction's signatures and message (any version, lookup tables allowed: we compare the message, not read it). */
-export function splitSolanaTx(bytes: Uint8Array): { signatures: Uint8Array[]; message: Uint8Array; requiredSignatures: number; feePayer: string } | null {
+/**
+ * Jupiter's two swap instructions (exact amount in), and where the rider, the
+ * rider's coin account in and out, and the unused slots (Jupiter's own id)
+ * sit among their accounts. Both end: amount in u64, quoted out u64,
+ * slippage u16, platform fee u8.
+ */
+const JUPITER_ROUTES: Record<string, { signer: number; source: number; destination: number; unused: number[] }> = {
+  e517cb977ae3ad2a: { signer: 1, source: 2, destination: 3, unused: [4, 6] }, // route
+  c1209b3341d69c81: { signer: 2, source: 3, destination: 6, unused: [9] }, // shared_accounts_route
+};
+
+// ed25519: is this 32-byte value a point on the curve? (A Solana account address worked out from seeds must not be.)
+const P = 2n ** 255n - 19n;
+const powMod = (b: bigint, e: bigint) => {
+  let r = 1n;
+  b %= P;
+  for (; e > 0n; e >>= 1n) {
+    if (e & 1n) r = (r * b) % P;
+    b = (b * b) % P;
+  }
+  return r;
+};
+const D = (P - ((121665n * powMod(121666n, P - 2n)) % P)) % P;
+function onCurve(bytes: Uint8Array): boolean {
+  let y = 0n;
+  for (let i = 31; i >= 0; i -= 1) y = (y << 8n) | BigInt(i === 31 ? bytes[i] & 0x7f : bytes[i]);
+  y %= P;
+  const y2 = (y * y) % P;
+  const u = (y2 - 1n + P) % P;
+  const v = (D * y2 + 1n) % P;
+  if (u === 0n) return true;
+  return powMod((u * powMod(v, P - 2n)) % P, (P - 1n) / 2n) === 1n;
+}
+
+/** Someone's account for a token on Solana (their "associated token account"): always the same address for the same person and token. */
+export function tokenAccountOf(owner: string, mint: string): string {
+  const seeds = Buffer.concat([base58Decode(owner)!, base58Decode(SPL_TOKEN)!, base58Decode(mint)!]);
+  for (let bump = 255; bump >= 0; bump -= 1) {
+    const h = createHash('sha256').update(seeds).update(Uint8Array.of(bump)).update(base58Decode(ATA)!).update('ProgramDerivedAddress').digest();
+    if (!onCurve(h)) return base58Encode(h);
+  }
+  throw new Error('no token account address');
+}
+
+export interface JupiterSwap {
+  signature: Uint8Array;
+  message: Uint8Array;
+  from: CoinName;
+  to: CoinName;
+  inUnits: bigint;
+  quotedOutUnits: bigint;
+  /** The least it gets: written in the swap itself (quoted out less the slippage). */
+  minOutUnits: bigint;
+  /** What it pays to be picked up sooner, on top of the 5,000 lamport fee. */
+  priorityLamports: bigint;
+}
+
+/**
+ * Reads a Jupiter swap (signed or not) and returns it only if it is a plain
+ * SOL ⇄ USDC swap for this rider: the rider alone signs and pays; nothing but
+ * Solana's own programs and one Jupiter swap; the coins leave from and come
+ * back to the rider's own accounts; no platform fee; slippage at most 0.5%;
+ * priority fee within the cap. The phone runs the same check before signing.
+ */
+export function readJupiterSwap(bytes: Uint8Array, owner: string, usdcMint: string): JupiterSwap | null {
+  let at = 0;
+  const byte = () => {
+    if (at >= bytes.length) throw new Error('short');
+    return bytes[at++];
+  };
+  const take = (n: number) => {
+    if (at + n > bytes.length) throw new Error('short');
+    const out = bytes.subarray(at, at + n);
+    at += n;
+    return out;
+  };
+  const shortVec = () => {
+    let len = 0;
+    for (let shift = 0; shift < 21; shift += 7) {
+      const b = byte();
+      len |= (b & 0x7f) << shift;
+      if (!(b & 0x80)) return len;
+    }
+    throw new Error('bad length');
+  };
   try {
-    let at = 0;
-    let count = 0;
-    for (let shift = 0; ; shift += 7) {
-      const b = bytes[at++];
-      count |= (b & 0x7f) << shift;
-      if (!(b & 0x80)) break;
-      if (shift > 14) return null;
+    if (shortVec() !== 1) return null;
+    const signature = take(64);
+    const start = at;
+    let first = byte();
+    const versioned = Boolean(first & 0x80);
+    if (versioned) {
+      if ((first & 0x7f) !== 0) return null;
+      first = byte();
     }
-    if (count < 1 || count > 8) return null;
-    const signatures = Array.from({ length: count }, (_, i) => bytes.subarray(at + i * 64, at + (i + 1) * 64));
-    at += count * 64;
-    const message = bytes.subarray(at);
-    let h = 0;
-    if (message[0] & 0x80) {
-      if ((message[0] & 0x7f) !== 0) return null; // v0 only
-      h = 1;
+    if (first !== 1) return null; // the rider alone signs
+    byte();
+    byte();
+    const keyCount = shortVec();
+    if (keyCount < 2 || keyCount > 64) return null;
+    const keys = Array.from({ length: keyCount }, () => base58Encode(take(32)));
+    if (keys[0] !== owner) return null; // and pays
+    take(32); // recent blockhash
+    const ixCount = shortVec();
+    if (ixCount < 1 || ixCount > 16) return null;
+    const instructions: { program: string; accounts: (string | null)[]; data: Uint8Array }[] = [];
+    for (let i = 0; i < ixCount; i += 1) {
+      const p = byte();
+      if (p >= keyCount) return null;
+      const n = shortVec();
+      // An account from a lookup table is not known here (null): never one the rules below need.
+      const accounts = Array.from(take(n), (k) => (k < keyCount ? keys[k] : versioned ? null : undefined));
+      if (accounts.includes(undefined)) return null;
+      instructions.push({ program: keys[p], accounts: accounts as (string | null)[], data: take(shortVec()) });
     }
-    const requiredSignatures = message[h];
-    const keysAt = h + 3;
-    if (message[keysAt] === 0 || message[keysAt] >= 0x80) return null;
-    const feePayer = base58Encode(message.subarray(keysAt + 1, keysAt + 33));
-    if (signatures.some((s) => s.length !== 64) || message.length < keysAt + 33) return null;
-    return { signatures, message, requiredSignatures, feePayer };
+    if (versioned) {
+      const tables = shortVec();
+      if (tables > 8) return null;
+      for (let t = 0; t < tables; t += 1) {
+        take(32);
+        take(shortVec());
+        take(shortVec());
+      }
+    }
+    if (at !== bytes.length) return null;
+
+    const usdcAccount = tokenAccountOf(owner, usdcMint);
+    const solAccount = tokenAccountOf(owner, WSOL);
+    const mine = (a: string | null | undefined) => a === usdcAccount || a === solAccount;
+    let limit: bigint | null = null;
+    let price: bigint | null = null;
+    let wrapped = 0n;
+    let swap: Omit<JupiterSwap, 'signature' | 'message' | 'priorityLamports'> | null = null;
+    for (const { program, accounts: a, data: d } of instructions) {
+      if (program === COMPUTE_BUDGET) {
+        if (d.length === 5 && d[0] === 2 && limit === null) limit = BigInt(d[1] | (d[2] << 8) | (d[3] << 16)) + (BigInt(d[4]) << 24n);
+        else if (d.length === 9 && d[0] === 3 && price === null) price = u64le(d, 1);
+        else return null;
+        continue;
+      }
+      if (program === ATA) {
+        // Open the rider's own USDC or wrapped SOL account, paid by the rider: [payer, account, owner, mint, system, token].
+        if (d.length > 1 || (d.length === 1 && d[0] > 1) || a[0] !== owner || a[2] !== owner || !mine(a[1])) return null;
+        continue;
+      }
+      if (program === SYSTEM) {
+        // Wrapping SOL: a transfer into the rider's own wrapped SOL account.
+        if (d.length !== 12 || d[0] !== 2 || d[1] || d[2] || d[3] || a[0] !== owner || a[1] !== solAccount) return null;
+        wrapped += u64le(d, 4);
+        continue;
+      }
+      if (program === SPL_TOKEN) {
+        if (d.length === 1 && d[0] === 17 && a[0] === solAccount) continue; // sync the wrapped SOL
+        if (d.length === 1 && d[0] === 9 && a[0] === solAccount && a[1] === owner && a[2] === owner) continue; // unwrap, back to the rider
+        return null;
+      }
+      if (program === JUPITER && !swap) {
+        const r = d.length >= 8 + 19 ? JUPITER_ROUTES[Buffer.from(d.subarray(0, 8)).toString('hex')] : undefined;
+        if (!r || a[0] !== SPL_TOKEN || a[r.signer] !== owner || r.unused.some((i) => a[i] !== JUPITER)) return null;
+        const source = a[r.source];
+        const destination = a[r.destination];
+        if (!mine(source) || !mine(destination) || source === destination) return null;
+        const t = d.length - 19;
+        const slippage = d[t + 16] | (d[t + 17] << 8);
+        if (d[t + 18] !== 0 || slippage > SWAP_SLIPPAGE_BPS) return null;
+        const quotedOutUnits = u64le(d, t + 8);
+        const from: CoinName = source === usdcAccount ? 'USDC' : 'SOL';
+        swap = { from, to: from === 'USDC' ? 'SOL' : 'USDC', inUnits: u64le(d, t), quotedOutUnits, minOutUnits: (quotedOutUnits * BigInt(10_000 - slippage)) / 10_000n };
+        continue;
+      }
+      return null;
+    }
+    if (!swap || swap.inUnits <= 0n || swap.minOutUnits <= 0n) return null;
+    if (swap.from === 'SOL' ? wrapped > swap.inUnits : wrapped !== 0n) return null;
+    const units = limit ?? MAX_COMPUTE_UNITS;
+    if (units > MAX_COMPUTE_UNITS) return null;
+    const priorityLamports = (units * (price ?? 0n) + 999_999n) / 1_000_000n;
+    if (priorityLamports > SOLANA_MAX_PRIORITY_LAMPORTS) return null;
+    return { ...swap, signature, message: bytes.subarray(start), priorityLamports };
   } catch {
     return null;
   }
 }
 
-export function solanaSwaps(config: OwnWalletConfig, redis: RedisClient, fetchImpl: Fetch = fetch): SwapClient {
-  const mint = config.usdc.solanaMint;
-  const headers: Record<string, string> = config.jupiter?.key ? { 'x-api-key': config.jupiter.key } : {};
-  const keyFor = (address: string, quoteId: string) => `own-wallet:jupiter:${address}:${quoteId}`;
-
+/**
+ * Solana swaps through Jupiter (main network only: Jupiter has no devnet).
+ * The phone asks Jupiter for the price and the swap itself (Timi, 19 Dec 2026),
+ * checks it and signs it; our server never builds one. Before passing it on we
+ * read it again: what it swaps and the least it gets come from the signed swap,
+ * not from anything the phone says.
+ */
+export function solanaSwaps(config: OwnWalletConfig): SwapClient {
+  const onTest = () => new OwnWalletError('NOT_ON_TEST', 'Swaps on Solana work on the main network only.', 409);
   return {
-    async quote(address, from, units) {
-      if (!config.jupiter) throw new OwnWalletError('NOT_ON_TEST', 'Swaps on Solana work on the main network only.', 409);
-      const to = otherCoin('solana', from)!;
-      const inputMint = from === 'SOL' ? WSOL : mint;
-      const outputMint = from === 'SOL' ? mint : WSOL;
-      const q = await getJson(
-        fetchImpl,
-        `${config.jupiter.url}/quote?inputMint=${inputMint}&outputMint=${outputMint}&amount=${units}&slippageBps=${SWAP_SLIPPAGE_BPS}&restrictIntermediateTokens=true`,
-        { headers },
-      );
-      if (q.status !== 200 || !q.body?.outAmount) {
-        if (q.status === 400) throw NO_ROUTE();
-        throw new Error(`jupiter quote answered ${q.status}`);
-      }
-      if (q.body.inputMint !== inputMint || q.body.outputMint !== outputMint || String(q.body.inAmount) !== units.toString()) throw NO_ROUTE();
-      const s = await getJson(fetchImpl, `${config.jupiter.url}/swap`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
-        body: JSON.stringify({
-          quoteResponse: q.body,
-          userPublicKey: address,
-          wrapAndUnwrapSol: true,
-          dynamicComputeUnitLimit: true,
-          prioritizationFeeLamports: { priorityLevelWithMaxLamports: { maxLamports: 200_000, priorityLevel: 'medium' } },
-        }),
-      });
-      const unsigned = typeof s.body?.swapTransaction === 'string' ? s.body.swapTransaction : null;
-      if (s.status !== 200 || !unsigned) throw new Error(`jupiter swap answered ${s.status}`);
-      const parts = splitSolanaTx(Uint8Array.from(Buffer.from(unsigned, 'base64')));
-      // Only the rider signs, and the rider pays: anything else is not a swap we pass on.
-      if (!parts || parts.requiredSignatures !== 1 || parts.feePayer !== address) throw NO_ROUTE();
-      const minOut = BigInt(q.body.otherAmountThreshold);
-      const quoteId = randomBytes(12).toString('hex');
-      const kept = {
-        message: createHash('sha256').update(parts.message).digest('hex'),
-        from,
-        to,
-        inUnits: units.toString(),
-        minOutUnits: minOut.toString(),
-      };
-      await redis.set(keyFor(address, quoteId), JSON.stringify(kept), QUOTE_SECONDS);
-      const priority = BigInt(Number(s.body?.prioritizationFeeLamports ?? 0) || 0);
-      return {
-        chain: 'solana',
-        from,
-        to,
-        inUnits: units.toString(),
-        outUnits: String(q.body.outAmount),
-        minOutUnits: minOut.toString(),
-        feeUnits: (5000n + priority).toString(),
-        build: { tx: unsigned, quoteId, lastValidBlockHeight: s.body?.lastValidBlockHeight ?? null },
-      };
+    async quote() {
+      if (config.network !== 'main') throw onTest();
+      throw new OwnWalletError('UPDATE_APP', 'Update the app to swap on Solana.', 409);
     },
 
-    async inspect(address, signed, quoteId) {
-      if (signed.length !== 1 || !quoteId || !/^[0-9a-f]{24}$/.test(quoteId)) throw NOT_SWAP();
+    async inspect(address, signed) {
+      if (config.network !== 'main') throw onTest();
+      if (signed.length !== 1) throw NOT_SWAP();
       const raw = /^[A-Za-z0-9+/]+={0,2}$/.test(signed[0]) && signed[0].length < 4000 ? Uint8Array.from(Buffer.from(signed[0], 'base64')) : null;
-      const parts = raw ? splitSolanaTx(raw) : null;
-      if (!parts || parts.requiredSignatures !== 1 || parts.signatures.length !== 1 || parts.feePayer !== address) throw NOT_SWAP();
-      const keptRaw = await redis.get(keyFor(address, quoteId));
-      if (!keptRaw) throw PRICE_GONE();
-      const kept = JSON.parse(keptRaw) as { message: string; from: CoinName; to: CoinName; inUnits: string; minOutUnits: string };
-      if (createHash('sha256').update(parts.message).digest('hex') !== kept.message) throw NOT_SWAP();
-      if (!ed25519Verify(base58Decode(address)!, parts.message, parts.signatures[0])) throw new OwnWalletError('NOT_SIGNED', 'That swap is not signed by your wallet.', 400);
-      return { hash: base58Encode(parts.signatures[0]), from: kept.from, inUnits: BigInt(kept.inUnits), to: kept.to, minOutUnits: BigInt(kept.minOutUnits) };
+      const s = raw ? readJupiterSwap(raw, address, config.usdc.solanaMint) : null;
+      if (!s) throw NOT_SWAP();
+      if (!ed25519Verify(base58Decode(address)!, s.message, s.signature)) throw new OwnWalletError('NOT_SIGNED', 'That swap is not signed by your wallet.', 400);
+      return { hash: base58Encode(s.signature), from: s.from, inUnits: s.inUnits, to: s.to, minOutUnits: s.minOutUnits };
     },
   };
 }
 
-export function swapClients(config: OwnWalletConfig, chains: Record<ChainName, ChainClient>, redis: RedisClient, fetchImpl: Fetch = fetch): Record<ChainName, SwapClient> {
-  return { stellar: stellarSwaps(config, chains.stellar, fetchImpl), solana: solanaSwaps(config, redis, fetchImpl), base: baseSwaps(config, fetchImpl) };
+export function swapClients(config: OwnWalletConfig, chains: Record<ChainName, ChainClient>, fetchImpl: Fetch = fetch): Record<ChainName, SwapClient> {
+  return { stellar: stellarSwaps(config, chains.stellar, fetchImpl), solana: solanaSwaps(config), base: baseSwaps(config, fetchImpl) };
 }
-

@@ -865,7 +865,7 @@ async function bootstrap(): Promise<void> {
   const ownWallet = ownWalletConfig
     ? (() => {
         const chains = chainClients(ownWalletConfig);
-        const swaps = swapClients(ownWalletConfig, chains, redisCommandClient);
+        const swaps = swapClients(ownWalletConfig, chains);
         // Coins arriving: one WhatsApp line to a rider who uses the chat, never while on the ride page (as the passkey wallet and a naira top-up).
         const metaToken = gatewayEnv.META_ACCESS_TOKEN;
         const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;

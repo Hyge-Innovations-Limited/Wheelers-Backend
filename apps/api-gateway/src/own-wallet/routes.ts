@@ -21,7 +21,7 @@ import type { OwnWallet } from './service';
  *   GET  /wallet/own/send-info      ?chain=&coin=&to=&toTokenAccount=  what the phone needs to build a send
  *   POST /wallet/own/send           { chain, signed, requestId, to? }  a send the phone signed → passed to the network
  *   GET  /wallet/own/swap-quote     ?chain=&from=&units=  a swap's price + what the phone needs to build it
- *   POST /wallet/own/swap           { chain, signed (Base USDC→ETH: [approve, swap]), requestId, quoteId? }
+ *   POST /wallet/own/swap           { chain, signed (Base USDC→ETH: [approve, swap]), requestId }
  *   GET  /wallet/own/moves/:id      where a send is: SUBMITTED, SUCCESS, FAILED
  *
  * The WhatsApp page (a 'crypto' page link, 30 minutes) only reads: GET /wallet/own

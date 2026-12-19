@@ -12,8 +12,6 @@
  *   CRYPTO_OWN_BASE_RPC_URL                 Base RPC; test has a default, main must be set
  *   CRYPTO_MIN_FIRST_DEPOSIT_USD            the first deposit's minimum in dollars (default 3)
  *   CRYPTO_USDC_FEE_PERCENT                 the partner's fee on a ride paid in USDC (default 1, shared with the passkey wallet)
- *   CRYPTO_OWN_JUPITER_URL                  Solana swaps (main only; Jupiter has no devnet). Default https://lite-api.jup.ag/swap/v1
- *   CRYPTO_OWN_JUPITER_KEY                  Jupiter API key, when the URL is the keyed one (api.jup.ag)
  *
  * Main needs its three addresses set on purpose (a paid provider), so a
  * missing setting can never point real money at a public test default.
@@ -84,8 +82,6 @@ export interface OwnWalletConfig {
   /** Sends a rider may pass through us a day (each one is their own fee; this only stops a flood). */
   sendsPerDay: number;
   uniswap: (typeof UNISWAP)[OwnNetwork];
-  /** Solana swaps: Jupiter (null on test: it has no devnet). */
-  jupiter: { url: string; key: string | null } | null;
 }
 
 export const phoneKey = (phone: string) => phone.replace(/\D/g, '').replace(/^0(?=\d{10}$)/, '234');
@@ -127,8 +123,6 @@ export function ownWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ow
   if (!Number.isFinite(fee) || fee < 0 || fee > 10) return off('CRYPTO_USDC_FEE_PERCENT must be a number from 0 to 10');
 
   const main = network === 'main';
-  const jupiterUrl = (env.CRYPTO_OWN_JUPITER_URL ?? 'https://lite-api.jup.ag/swap/v1').trim().replace(/\/+$/, '');
-  if (main && !/^https:\/\//.test(jupiterUrl)) return off('CRYPTO_OWN_JUPITER_URL must be an https address');
   return {
     mode: raw,
     network,
@@ -148,6 +142,5 @@ export function ownWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Ow
     },
     sendsPerDay: 40,
     uniswap: UNISWAP[network],
-    jupiter: main ? { url: jupiterUrl, key: (env.CRYPTO_OWN_JUPITER_KEY ?? '').trim() || null } : null,
   };
 }

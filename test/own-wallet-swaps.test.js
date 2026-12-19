@@ -13,7 +13,7 @@ const { ed25519 } = require('@noble/curves/ed25519');
 const { Wallet, Interface, Transaction } = require('ethers');
 const { ownWalletConfigFromEnv } = require('../apps/api-gateway/dist/own-wallet/config.js');
 const { base58Encode } = require('../apps/api-gateway/dist/own-wallet/proof.js');
-const { stellarSwaps, baseSwaps, solanaSwaps, splitSolanaTx, otherCoin, ROUTER } = require('../apps/api-gateway/dist/own-wallet/swaps.js');
+const { stellarSwaps, baseSwaps, solanaSwaps, readJupiterSwap, tokenAccountOf, otherCoin, ROUTER } = require('../apps/api-gateway/dist/own-wallet/swaps.js');
 
 const quiet = (fn) => { const e = console.error; console.error = () => {}; try { return fn(); } finally { console.error = e; } };
 const config = ownWalletConfigFromEnv({ CRYPTO_OWN_KEYS: 'testers' });
@@ -21,18 +21,12 @@ const mainConfig = quiet(() =>
   ownWalletConfigFromEnv({ CRYPTO_OWN_KEYS: 'on', CRYPTO_OWN_NETWORK: 'main', CRYPTO_OWN_HORIZON_URL: 'https://horizon.example', CRYPTO_OWN_SOLANA_RPC_URL: 'https://sol.example', CRYPTO_OWN_BASE_RPC_URL: 'https://base.example' }),
 );
 
-function fakeRedis() {
-  const m = new Map();
-  return { m, async set(k, v) { m.set(k, v); }, async get(k) { return m.has(k) ? m.get(k) : null; }, async setIfNotExists(k, v) { if (m.has(k)) return false; m.set(k, v); return true; } };
-}
 const refused = (code) => (e) => e.code === code;
 
-test('pairs: each chain only swaps its own coin and USDC; Jupiter only on main', () => {
+test('pairs: each chain only swaps its own coin and USDC', () => {
   assert.equal(otherCoin('stellar', 'XLM'), 'USDC');
   assert.equal(otherCoin('base', 'USDC'), 'ETH');
   assert.equal(otherCoin('solana', 'ETH'), null);
-  assert.equal(config.jupiter, null);
-  assert.equal(mainConfig.jupiter.url, 'https://lite-api.jup.ag/swap/v1');
   assert.equal(mainConfig.uniswap.router, '0x2626664c2603336E57B271c5C0b26F421741e481');
 });
 
@@ -194,60 +188,113 @@ test('Base quote: the best of the four pools; USDC → ETH asks for an approval 
 
 /* ---------------------------------------------------------------- Solana */
 
-/** A v0 transaction with one signer and a lookup table section (what Jupiter sends). */
-function v0(feePayer, extra = 0) {
-  const keys = [feePayer, ...Array.from({ length: 2 }, () => ed25519.getPublicKey(ed25519.utils.randomPrivateKey()))];
-  const message = Buffer.concat([
-    Buffer.from([0x80, 1, 0, 1, keys.length]),
-    ...keys.map(Buffer.from),
-    Buffer.alloc(32, 7 + extra), // blockhash
-    Buffer.from([1, 2, 1, 1, 1, 9]), // one instruction
-    Buffer.from([1]), Buffer.alloc(32, 3), Buffer.from([1, 0, 1, 1]), // one lookup table
-  ]);
-  return message;
+// Two real Jupiter swaps, built for a throwaway key and never sent (test/fixtures/jupiter-swaps.json).
+const jup = require('./fixtures/jupiter-swaps.json');
+const jupSecret = createHash('sha256').update('wheelers jupiter fixture').digest();
+const JUP = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+
+/** Where each instruction sits in a transaction's bytes (to change one thing and sign again). */
+function layout(bytes) {
+  let at = 1 + 64;
+  const sv = () => { let v = 0; for (let s = 0; ; s += 7) { const b = bytes[at++]; v |= (b & 0x7f) << s; if (!(b & 0x80)) return v; } };
+  const start = at;
+  at += bytes[at] & 0x80 ? 4 : 3;
+  const keyCount = sv();
+  const keysAt = at;
+  at += keyCount * 32 + 32;
+  const keys = Array.from({ length: keyCount }, (_, i) => base58Encode(bytes.subarray(keysAt + i * 32, keysAt + i * 32 + 32)));
+  const ixs = Array.from({ length: sv() }, () => {
+    const programAt = at++;
+    const n = sv(); const accountsAt = at; at += n;
+    const len = sv(); const dataAt = at; at += len;
+    return { program: keys[bytes[programAt]], programAt, accountsAt, n, dataAt, len };
+  });
+  return { start, keys, ixs };
 }
-const withSig = (message, sig) => Buffer.concat([Buffer.from([1]), Buffer.from(sig), message]).toString('base64');
+const signedTx = (bytes, secret = jupSecret) => {
+  const out = Buffer.from(bytes);
+  const { start } = layout(out);
+  Buffer.from(ed25519.sign(out.subarray(start), secret)).copy(out, 1);
+  return out.toString('base64');
+};
+const unsignedOf = (s) => Buffer.from(s.tx, 'base64');
 
-test('Solana: exactly the transaction fetched from Jupiter for this rider, signed by the rider, within 2 minutes', async () => {
-  const secret = ed25519.utils.randomPrivateKey();
-  const pub = ed25519.getPublicKey(secret);
-  const me = base58Encode(pub);
-  const message = v0(pub);
-  const unsigned = withSig(message, new Uint8Array(64));
-  assert.equal(splitSolanaTx(Buffer.from(unsigned, 'base64')).feePayer, me);
+test('Solana: token account addresses come out as the network works them out', () => {
+  // Read off a real Jupiter swap for the owner below.
+  assert.equal(tokenAccountOf('DBndnfays8dAArRfmCVFcDJpoEnEnMQASXL5akAjhng6', mainConfig.usdc.solanaMint), '8SSDADMsjYsyRgAqPhqFVFPgMJFQJpVU6LiC9BuEQqXs');
+  assert.equal(tokenAccountOf('DBndnfays8dAArRfmCVFcDJpoEnEnMQASXL5akAjhng6', 'So11111111111111111111111111111111111111112'), '6kWqLWsuEsPiPmmcWqjaM2Bas5hyU15X5E7zYQkBgc1Q');
+});
 
-  const redis = fakeRedis();
-  const fetchImpl = async (url, init) => {
-    if (String(url).includes('/quote')) {
-      return new Response(JSON.stringify({ inputMint: 'So11111111111111111111111111111111111111112', outputMint: mainConfig.usdc.solanaMint, inAmount: '10000000', outAmount: '600000', otherAmountThreshold: '597000' }), { status: 200 });
+test('Solana: a real Jupiter swap reads back as what it swaps and the least it gets, from the swap itself', () => {
+  assert.equal(base58Encode(ed25519.getPublicKey(jupSecret)), jup.owner);
+  for (const s of jup.swaps) {
+    const r = readJupiterSwap(unsignedOf(s), jup.owner, mainConfig.usdc.solanaMint);
+    assert.ok(r, s.from);
+    assert.equal(r.from, s.from);
+    assert.equal(r.to, s.from === 'SOL' ? 'USDC' : 'SOL');
+    assert.equal(r.inUnits, BigInt(s.inUnits));
+    assert.equal(r.quotedOutUnits, BigInt(s.outAmount));
+    assert.ok(r.minOutUnits <= BigInt(s.otherAmountThreshold) && r.minOutUnits >= BigInt(s.otherAmountThreshold) - 1n, `${r.minOutUnits} vs ${s.otherAmountThreshold}`);
+    assert.ok(r.priorityLamports - BigInt(s.prioritizationFeeLamports) <= 1n && r.priorityLamports <= 200_000n);
+    // Built for someone else, or with another USDC: not this rider's swap.
+    assert.equal(readJupiterSwap(unsignedOf(s), 'DBndnfays8dAArRfmCVFcDJpoEnEnMQASXL5akAjhng6', mainConfig.usdc.solanaMint), null);
+    assert.equal(readJupiterSwap(unsignedOf(s), jup.owner, config.usdc.solanaMint), null);
+  }
+});
+
+test('Solana: our server passes on a Jupiter swap signed by the rider; it builds none, and none on test', async () => {
+  const swaps = solanaSwaps(mainConfig);
+  const [sol, usd] = jup.swaps;
+  const d = await swaps.inspect(jup.owner, [signedTx(unsignedOf(sol))]);
+  assert.deepEqual({ from: d.from, to: d.to, inUnits: d.inUnits }, { from: 'SOL', to: 'USDC', inUnits: 10_000_000n });
+  assert.equal(d.hash, base58Encode(Buffer.from(signedTx(unsignedOf(sol)), 'base64').subarray(1, 65)));
+  const back = await swaps.inspect(jup.owner, [signedTx(unsignedOf(usd))]);
+  assert.equal(back.from, 'USDC');
+  assert.equal(back.to, 'SOL');
+
+  await assert.rejects(swaps.inspect(jup.owner, [sol.tx]), refused('NOT_SIGNED')); // not signed at all
+  await assert.rejects(swaps.inspect(jup.owner, [signedTx(unsignedOf(sol), ed25519.utils.randomPrivateKey())]), refused('NOT_SIGNED'));
+  await assert.rejects(swaps.inspect('DBndnfays8dAArRfmCVFcDJpoEnEnMQASXL5akAjhng6', [signedTx(unsignedOf(sol))]), refused('NOT_A_SWAP'));
+  await assert.rejects(swaps.inspect(jup.owner, [signedTx(unsignedOf(sol)), signedTx(unsignedOf(usd))]), refused('NOT_A_SWAP'));
+  await assert.rejects(swaps.inspect(jup.owner, ['not a swap']), refused('NOT_A_SWAP'));
+  await assert.rejects(swaps.quote(jup.owner, 'SOL', 1n), refused('UPDATE_APP'));
+  await assert.rejects(solanaSwaps(config).quote(jup.owner, 'SOL', 1n), refused('NOT_ON_TEST'));
+  await assert.rejects(solanaSwaps(config).inspect(jup.owner, [signedTx(unsignedOf(sol))]), refused('NOT_ON_TEST'));
+});
+
+test('Solana: a Jupiter swap changed in any way that could cost the rider is refused, even signed', () => {
+  const read = (bytes) => readJupiterSwap(Buffer.from(signedTx(bytes), 'base64'), jup.owner, mainConfig.usdc.solanaMint);
+  for (const s of jup.swaps) {
+    const base = unsignedOf(s);
+    const { keys, ixs } = layout(base);
+    const jupIx = ixs.find((i) => i.program === JUP);
+    const edit = (fn) => { const b = Buffer.from(base); fn(b); return read(b); };
+    assert.ok(read(base), 'the swap as Jupiter built it');
+    // A platform fee, more slippage, or a bigger quoted amount on the same "least" (the least is worked out, so it follows).
+    assert.equal(edit((b) => { b[jupIx.dataAt + jupIx.len - 1] = 50; }), null);
+    assert.equal(edit((b) => { b.writeUInt16LE(100, jupIx.dataAt + jupIx.len - 3); }), null);
+    // The coins sent somewhere else: the destination pointed at another account in the swap.
+    const dest = Buffer.from(base.subarray(jupIx.dataAt, jupIx.dataAt + 8)).toString('hex') === 'e517cb977ae3ad2a' ? 3 : 6;
+    const riders = [jup.owner, tokenAccountOf(jup.owner, mainConfig.usdc.solanaMint), tokenAccountOf(jup.owner, 'So11111111111111111111111111111111111111112')];
+    const elsewhere = keys.findIndex((k) => !riders.includes(k) && !ixs.some((i) => i.program === k));
+    assert.ok(elsewhere > 0);
+    assert.equal(edit((b) => { b[jupIx.accountsAt + dest] = elsewhere; }), null);
+    // Another program called instead of Jupiter.
+    const notJupiter = keys.indexOf('11111111111111111111111111111111');
+    assert.equal(edit((b) => { b[jupIx.programAt] = notJupiter; }), null);
+    // A token instruction turned into something else (an unwrap that is not back to the rider).
+    const close = ixs.find((i) => i.program === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' && base[i.dataAt] === 9);
+    assert.equal(edit((b) => { b[close.dataAt] = 3; }), null);
+    assert.equal(edit((b) => { b[close.accountsAt + 1] = elsewhere; }), null);
+    // A priority fee over the cap.
+    const price = ixs.find((i) => i.program === 'ComputeBudget111111111111111111111111111111' && base[i.dataAt] === 3);
+    assert.equal(edit((b) => { b.writeBigUInt64LE(10_000_000n, price.dataAt + 1); }), null);
+    // Another signer.
+    assert.equal(edit((b) => { b[layout(base).start + (base[layout(base).start] & 0x80 ? 1 : 0)] = 2; }), null);
+    if (s.from === 'SOL') {
+      // Wrapping more SOL than the swap uses.
+      const wrap = ixs.find((i) => i.program === '11111111111111111111111111111111');
+      assert.equal(edit((b) => { b.writeBigUInt64LE(BigInt(s.inUnits) + 1n, wrap.dataAt + 4); }), null);
     }
-    assert.equal(JSON.parse(init.body).userPublicKey, me);
-    return new Response(JSON.stringify({ swapTransaction: unsigned, prioritizationFeeLamports: 1000 }), { status: 200 });
-  };
-  const swaps = solanaSwaps(mainConfig, redis, fetchImpl);
-  const q = await swaps.quote(me, 'SOL', 10000000n);
-  assert.equal(q.minOutUnits, '597000');
-  assert.equal(q.feeUnits, '6000');
-
-  const signed = withSig(message, ed25519.sign(message, secret));
-  const d = await swaps.inspect(me, [signed], q.build.quoteId);
-  assert.deepEqual({ from: d.from, to: d.to, inUnits: d.inUnits, minOutUnits: d.minOutUnits }, { from: 'SOL', to: 'USDC', inUnits: 10000000n, minOutUnits: 597000n });
-
-  // Another message (even one byte), someone else's signature, an unknown or used-up price: refused.
-  const changed = v0(pub, 1);
-  await assert.rejects(swaps.inspect(me, [withSig(changed, ed25519.sign(changed, secret))], q.build.quoteId), refused('NOT_A_SWAP'));
-  await assert.rejects(swaps.inspect(me, [withSig(message, ed25519.sign(message, ed25519.utils.randomPrivateKey()))], q.build.quoteId), refused('NOT_SIGNED'));
-  await assert.rejects(swaps.inspect(me, [signed], 'ab'.repeat(12)), refused('QUOTE_EXPIRED'));
-  redis.m.clear();
-  await assert.rejects(swaps.inspect(me, [signed], q.build.quoteId), refused('QUOTE_EXPIRED'));
-
-  // A Jupiter answer paid by someone else is never offered.
-  const other = v0(ed25519.getPublicKey(ed25519.utils.randomPrivateKey()));
-  const wrong = async (url) => String(url).includes('/quote')
-    ? new Response(JSON.stringify({ inputMint: 'So11111111111111111111111111111111111111112', outputMint: mainConfig.usdc.solanaMint, inAmount: '10000000', outAmount: '1', otherAmountThreshold: '1' }), { status: 200 })
-    : new Response(JSON.stringify({ swapTransaction: withSig(other, new Uint8Array(64)) }), { status: 200 });
-  await assert.rejects(solanaSwaps(mainConfig, fakeRedis(), wrong).quote(me, 'SOL', 10000000n), refused('NO_ROUTE'));
-  // On the test network: no Jupiter.
-  await assert.rejects(solanaSwaps(config, fakeRedis()).quote(me, 'SOL', 1n), refused('NOT_ON_TEST'));
-  assert.equal(createHash('sha256').update(message).digest('hex').length, 64);
+  }
 });
