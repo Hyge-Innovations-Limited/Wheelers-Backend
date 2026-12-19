@@ -1,7 +1,8 @@
 /* The crypto wallet page for WhatsApp riders (19 Dec 2026): the app's Crypto
  * tab in a browser, READ ONLY. Signed in by the link (a 'crypto' page token,
- * 30 min). It shows the balance on Stellar, Solana and Base and the addresses
- * to receive on; nothing more. The wallet's 12 words live only on the rider's
+ * 30 min). MetaMask style like the app (Timi, 19 Dec 2026): a network pill,
+ * the naira total, Tokens (USDC one row across networks) and Activity, a page
+ * per coin, and the addresses to receive on; nothing more. The wallet's 12 words live only on the rider's
  * phone, in the app, so making the wallet and sending are app only (the server
  * refuses both to a link). Everything from the server is written as text,
  * never as HTML. */
@@ -19,14 +20,24 @@
   // Where a send can be looked at: only these sites, whatever the server says.
   var EXPLORER = /^https:\/\/(stellar\.expert|explorer\.solana\.com|(sepolia\.)?basescan\.org)\//;
 
+  var CHAIN_NAME_ALL = { all: 'All networks', base: 'Base', solana: 'Solana', stellar: 'Stellar' };
+  var DECIMALS = { stellar: { USDC: 7, XLM: 7 }, solana: { USDC: 6, SOL: 9 }, base: { USDC: 6, ETH: 18 } };
+  var COIN_NAME = { USDC: 'USD Coin', XLM: 'Stellar Lumens', SOL: 'Solana', ETH: 'Ether' };
+  var ORDER = ['USDC', 'SOL', 'ETH', 'XLM'];
+  var HOME = { XLM: 'stellar', SOL: 'solana', ETH: 'base' };
+  var FILTERS = ['all', 'base', 'solana', 'stellar'];
+
   var me = null;    // GET /wallet/own
   var rate = null;  // GET /wallet/own/rate
-  var chain = 'stellar';
+  var chain = 'base';
+  var filter = 'all';
+  var tab = 'tokens';
+  var shownCoin = null;
 
   W.firstView = 'home';
-  W.backFrom = { receive: 'home' };
+  W.backFrom = { receive: 'home', asset: 'home' };
 
-  /* ── small helpers (same text as the app: components/crypto-wallet-body.tsx, lib/own-wallet/amounts.ts) ── */
+  /* ── small helpers (same text as the app: components/own-wallet-bits.tsx, lib/own-wallet/assets.ts, amounts.ts) ── */
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -38,23 +49,93 @@
   function short(addr, keep) { keep = keep || 4; return addr && addr.length > keep * 2 + 1 ? addr.slice(0, keep) + '…' + addr.slice(-keep) : (addr || ''); }
   function nairaText(v) { return v == null ? '₦—' : '₦' + Math.round(v).toLocaleString('en-NG'); }
   function dollars(n) { return '$' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
-  /** Whole units ("1500000", 6 decimals) → "1.5", grouped, at most 6 places. String maths: no BigInt needed. */
+  function digits(units) { return units != null && /^\d+$/.test(String(units)) ? String(units).replace(/^0+(?=\d)/, '') : null; }
+  /** Whole units ("1500000", 6 decimals) → "1.5", grouped, at most 6 places; a speck shows as "<0.000001", never 0. String maths only. */
   function coinText(units, decimals) {
-    if (units == null || !/^\d+$/.test(String(units))) return '—';
-    var s = String(units).replace(/^0+(?=\d)/, '');
+    var s = digits(units);
+    if (s == null) return '—';
     while (s.length <= decimals) s = '0' + s;
-    var whole = s.slice(0, s.length - decimals);
-    var frac = s.slice(s.length - decimals);
-    return Number(whole + '.' + frac).toLocaleString('en-NG', { minimumFractionDigits: 0, maximumFractionDigits: 6 });
+    var whole = s.slice(0, s.length - decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    var frac = s.slice(s.length - decimals).slice(0, 6).replace(/0+$/, '');
+    if (!frac && /^0$/.test(whole) && /[1-9]/.test(s)) return '<0.000001';
+    return whole + (frac ? '.' + frac : '');
+  }
+  /** Adds whole-unit strings of different decimals (USDC: 7 on Stellar, 6 elsewhere) in the finest; null if any is missing. */
+  function addUp(parts) {
+    if (parts.some(function (p) { return digits(p.units) == null; })) return null;
+    var d = Math.max.apply(null, parts.map(function (p) { return p.decimals; }));
+    var sum = '0';
+    parts.forEach(function (p) { sum = addDigits(sum, digits(p.units) + new Array(d - p.decimals + 1).join('0')); });
+    return { units: sum, decimals: d };
+  }
+  function addDigits(x, y) {
+    var out = '', carry = 0, i = x.length - 1, j = y.length - 1;
+    while (i >= 0 || j >= 0 || carry) {
+      var t = (i >= 0 ? +x[i--] : 0) + (j >= 0 ? +y[j--] : 0) + carry;
+      out = (t % 10) + out; carry = t >= 10 ? 1 : 0;
+    }
+    return out.replace(/^0+(?=\d)/, '');
   }
   function wallet() { return me && me.enabled && me.wallet ? me.wallet : null; }
   function row(c) { var w = wallet(); return w ? w.chains.filter(function (x) { return x.chain === c; })[0] : null; }
+  function chainsOf(coin) { return coin === 'USDC' ? ['base', 'solana', 'stellar'] : [HOME[coin]]; }
+  function decimalsOf(c, coin) { return (DECIMALS[c] && DECIMALS[c][coin]) || 6; }
 
   function coinDot(coin, onChain, cls) {
     var look = COIN_LOOK[coin] || ['xlm', '•'];
-    var dot = el('span', 'coin ' + (cls || 'sm') + ' ' + look[0], look[1]);
+    var dot = el('span', 'coin ' + (cls || '') + ' ' + look[0], look[1]);
     if (coin === 'USDC' && onChain) dot.appendChild(el('span', 'badge coin ' + onChain, CHAIN_MARK[onChain]));
     return dot;
+  }
+  /** USDC on several networks: its mark with the networks' marks, small, behind. */
+  function usdcStack(cls) {
+    var box = coinDot('USDC', null, cls);
+    var stack = el('span', 'stack');
+    ['base', 'solana', 'stellar'].forEach(function (c) { stack.appendChild(el('span', 'coin ' + c, CHAIN_MARK[c])); });
+    box.appendChild(stack);
+    return box;
+  }
+
+  /** The coins for a network (or all), biggest naira first, as in the app (lib/own-wallet/assets.ts assetsOf). */
+  function assetsOf(f) {
+    var w = wallet();
+    var list = [];
+    ORDER.forEach(function (coin) {
+      var holdings = chainsOf(coin).filter(function (c) { return f === 'all' || f === c; }).map(function (c) {
+        var r = row(c);
+        var k = r ? r.coins.filter(function (x) { return x.coin === coin; })[0] : null;
+        return {
+          chain: c,
+          units: r && r.read && k && k.units != null ? String(k.units) : null,
+          decimals: (k && k.decimals) || decimalsOf(c, coin),
+          ngn: r && r.read && k && k.ngn != null ? k.ngn : null,
+          usdcReady: r ? r.usdcReady : null,
+        };
+      });
+      if (!holdings.length) return;
+      var total = addUp(holdings);
+      var known = holdings.every(function (h) { return h.ngn !== null; });
+      list.push({
+        coin: coin,
+        amount: total ? coinText(total.units, total.decimals) : null,
+        ngn: known ? holdings.reduce(function (s, h) { return s + h.ngn; }, 0) : null,
+        holdings: holdings,
+      });
+    });
+    return w ? list.sort(function (a, b) { return (b.ngn || 0) - (a.ngn || 0) || ORDER.indexOf(a.coin) - ORDER.indexOf(b.coin); }) : [];
+  }
+  function totalNgn(assets) { return assets.every(function (a) { return a.ngn !== null; }) ? assets.reduce(function (s, a) { return s + a.ngn; }, 0) : null; }
+  function ngnPerCoin(coin) {
+    var cs = chainsOf(coin);
+    for (var i = 0; i < cs.length; i++) {
+      var r = row(cs[i]);
+      var k = r ? r.coins.filter(function (x) { return x.coin === coin; })[0] : null;
+      if (k && k.ngn != null && /[1-9]/.test(String(k.units || ''))) return k.ngn / (Number(k.units) / Math.pow(10, k.decimals));
+    }
+    return null;
+  }
+  function movesFor(coin, c) {
+    return wallet().history.filter(function (m) { return (!coin || m.coin === coin || m.toCoin === coin) && (!c || m.chain === c); });
   }
 
   /* ── loading ───────────────────────────────────────────────────────── */
@@ -80,12 +161,27 @@
     return v ? v.getAttribute('data-view') : '';
   }
 
-  /* ── the wallet ────────────────────────────────────────────────────── */
+  /* ── the wallet (components/crypto-wallet-body.tsx) ────────────────── */
+
+  var GLOBE = '<svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="32" d="M256 48C141.13 48 48 141.13 48 256s93.13 208 208 208 208-93.13 208-208S370.87 48 256 48z"/><path fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="32" d="M256 48c-58.07 0-112.67 93.13-112.67 208S197.93 464 256 464s112.67-93.13 112.67-208S314.07 48 256 48z"/><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M117.33 117.33c38.24 27.15 86.38 43.34 138.67 43.34s100.43-16.19 138.67-43.34M394.67 394.67c-38.24-27.15-86.38-43.34-138.67-43.34s-100.43 16.19-138.67 43.34"/><path fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="32" d="M256 48v416M464 256H48"/></svg>';
+  var MOVE_ICON = {
+    send: '<svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M112 244l144-144 144 144M256 120v292"/></svg>',
+    swap: '<svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M304 48l112 112-112 112M398.87 160H96M208 464L96 352l112-112M114 352h302"/></svg>',
+    usdc: '<svg viewBox="0 0 512 512" aria-hidden="true"><circle cx="352" cy="256" r="64" fill="none" stroke="currentColor" stroke-width="32"/><rect x="48" y="160" width="416" height="192" rx="96" fill="none" stroke="currentColor" stroke-width="32"/></svg>',
+  };
+
+  function netMark(f, size) {
+    if (f === 'all') { var g = el('span', 'globe'); g.innerHTML = GLOBE; return g; } // fixed markup above
+    return el('span', 'coin ' + (size || 'xs') + ' ' + f, CHAIN_MARK[f]);
+  }
 
   function renderHome() {
     var w = wallet();
     W.show($('testnet'), me.network === 'test');
-    $('worth').textContent = nairaText(w.totalNgn);
+    var assets = assetsOf(filter);
+    $('worth').textContent = nairaText(totalNgn(assets));
+    $('net-label').textContent = CHAIN_NAME_ALL[filter];
+    var mark = $('net-mark'); clear(mark); mark.appendChild(netMark(filter));
 
     // The first deposit: at least $3 across the three chains before the wallet can send.
     W.show($('start-row'), !w.started);
@@ -94,62 +190,163 @@
       $('start-sub').textContent = w.addMoreUsd != null && w.addMoreUsd < me.minFirstDepositUsd ? 'Add ' + dollars(w.addMoreUsd) + ' more to start.' : 'It pays your network fees.';
     }
 
-    var chains = $('chains');
-    clear(chains);
-    w.chains.forEach(function (c) {
-      var card = el('div', 'card');
-      var head = el('div', 'chain-head');
-      head.appendChild(el('span', 'coin chain ' + c.chain, CHAIN_MARK[c.chain] || '•'));
-      head.appendChild(el('p', 'body-bold grow', CHAIN_NAME[c.chain] || c.chain));
-      head.appendChild(el('p', 'small muted', c.read ? short(c.address, 4) : 'Not read just now'));
-      card.appendChild(head);
-      c.coins.forEach(function (k) {
-        var line = el('div', 'coin-row');
-        line.appendChild(coinDot(k.coin, c.chain));
-        line.appendChild(el('p', 'body-bold grow', k.coin));
-        var right = el('div', 'right');
-        right.appendChild(el('p', 'body-bold tab', coinText(k.units, k.decimals)));
-        right.appendChild(el('p', 'small muted', nairaText(k.ngn)));
-        line.appendChild(right);
-        card.appendChild(line);
-      });
-      chains.appendChild(card);
-    });
+    var tabs = $('home-tabs').children;
+    for (var i = 0; i < tabs.length; i++) tabs[i].setAttribute('aria-selected', String(tabs[i].getAttribute('data-tab') === tab));
+    W.show($('tokens'), tab === 'tokens');
+    W.show($('activity'), tab === 'activity');
 
-    var showRate = rate && rate.enabled && rate.show && rate.ngnPerUsd;
+    var tokens = $('tokens');
+    clear(tokens);
+    assets.forEach(function (a) {
+      var only = filter !== 'all' ? filter : a.holdings.length === 1 ? a.holdings[0].chain : null;
+      var item = el('button', 'token-row');
+      item.type = 'button';
+      item.setAttribute('data-coin', a.coin);
+      item.appendChild(a.coin === 'USDC' && !only ? usdcStack('lg') : coinDot(a.coin, a.coin === 'USDC' ? only : null, 'lg'));
+      var mid = el('div', 'grow');
+      mid.appendChild(el('p', 'body-bold one-line', COIN_NAME[a.coin]));
+      mid.appendChild(el('p', 'small muted one-line', (a.amount == null ? '—' : a.amount) + ' ' + a.coin));
+      item.appendChild(mid);
+      item.appendChild(el('span', 'body-bold tab', nairaText(a.ngn)));
+      tokens.appendChild(item);
+    });
+    if (w.chains.some(function (c) { return !c.read; })) tokens.appendChild(el('p', 'small muted list-note', 'Some networks did not answer. Pull to refresh.'));
+
+    fillMoves($('activity'), movesFor(null, filter === 'all' ? null : filter));
+
+    var showRate = tab === 'tokens' && rate && rate.enabled && rate.show && rate.ngnPerUsd;
     W.show($('rate-row'), Boolean(showRate));
     if (showRate) {
       $('rate-value').textContent = '₦' + Number(rate.ngnPerUsd).toLocaleString('en-NG', { maximumFractionDigits: 2 }) + ' / $1';
       $('rate-sub').textContent = rate.feePercent + '% fee · next rate ' + new Date(rate.nextAt).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' });
     }
+  }
 
-    var history = $('history');
-    clear(history);
-    if (!w.history.length) history.appendChild(el('p', 'small muted', 'Nothing yet.'));
-    w.history.forEach(function (m) {
+  /** Sends, swaps and USDC switch-ons (components/own-wallet-bits.tsx MoveRow). Opens the network's explorer. */
+  function fillMoves(box, moves) {
+    clear(box);
+    if (!moves.length) box.appendChild(el('p', 'small muted list-note', 'Nothing yet.'));
+    moves.forEach(function (m) {
       var usdcOn = m.kind === 'enable-usdc';
+      var swap = m.kind === 'swap';
       var link = typeof m.link === 'string' && EXPLORER.test(m.link) ? m.link : null;
       var item = el(link ? 'a' : 'div', 'move-row');
       if (link) { item.href = link; item.target = '_blank'; item.rel = 'noopener noreferrer'; }
-      item.appendChild(el('span', 'move-icon', usdcOn ? '⇄' : '↑'));
+      var icon = el('span', 'move-icon');
+      icon.innerHTML = MOVE_ICON[usdcOn ? 'usdc' : swap ? 'swap' : 'send']; // fixed markup above
+      item.appendChild(icon);
       var mid = el('div', 'grow');
-      mid.appendChild(el('p', 'body-bold one-line', usdcOn ? 'USDC switched on' : 'Sent to ' + short(m.to)));
+      mid.appendChild(el('p', 'body-bold one-line', usdcOn ? 'USDC switched on' : swap ? 'Swapped ' + m.coin + ' for ' + (m.toCoin || '') : 'Sent ' + m.coin + ' to ' + short(m.to)));
       var when = new Date(m.at).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       var status = m.status === 'SUBMITTED' ? 'On its way' : m.status === 'FAILED' ? 'Did not go through' : null;
       mid.appendChild(el('p', 'small one-line ' + (m.status === 'FAILED' ? 'bad' : 'muted'), status || when + ' · ' + (CHAIN_NAME[m.chain] || m.chain)));
       item.appendChild(mid);
       if (!usdcOn) {
-        var held = row(m.chain);
-        var k = held ? held.coins.filter(function (x) { return x.coin === m.coin; })[0] : null;
-        item.appendChild(el('span', 'small-bold tab', '−' + (k ? coinText(m.units, k.decimals) : m.amount) + ' ' + m.coin));
+        var right = el('div', 'right');
+        right.appendChild(el('p', 'small-bold tab', '−' + coinText(m.units, decimalsOf(m.chain, m.coin)) + ' ' + m.coin));
+        if (swap && m.toUnits && m.toCoin) right.appendChild(el('p', 'small tab good', '+' + coinText(m.toUnits, decimalsOf(m.chain, m.toCoin)) + ' ' + m.toCoin));
+        item.appendChild(right);
       }
-      history.appendChild(item);
+      box.appendChild(item);
     });
   }
 
+  /* ── one coin (app/crypto-wallet/asset.tsx) ────────────────────────── */
+
+  function openAsset(coin) {
+    if (ORDER.indexOf(coin) < 0 || !wallet()) return;
+    shownCoin = coin;
+    var only = filter === 'all' ? null : filter;
+    var asset = assetsOf(filter).filter(function (a) { return a.coin === coin; })[0];
+    if (!asset) return;
+    $('asset-title').textContent = COIN_NAME[coin];
+    var mark = $('asset-mark'); clear(mark);
+    mark.appendChild(coin === 'USDC' && !only ? usdcStack('xl') : coinDot(coin, coin === 'USDC' ? only : null, 'xl'));
+    $('asset-amount').textContent = (asset.amount == null ? '—' : asset.amount) + ' ' + coin;
+    $('asset-ngn').textContent = nairaText(asset.ngn);
+    var per = ngnPerCoin(coin);
+    W.show($('asset-rate'), Boolean(per));
+    if (per) $('asset-rate').textContent = '1 ' + coin + ' ≈ ' + nairaText(per);
+
+    var many = coin === 'USDC' && !only;
+    W.show($('asset-networks-box'), many);
+    var list = $('asset-networks'); clear(list);
+    if (many) {
+      asset.holdings.forEach(function (h) {
+        var line = el('div', 'token-row');
+        line.appendChild(el('span', 'coin md ' + h.chain, CHAIN_MARK[h.chain]));
+        var mid = el('div', 'grow');
+        mid.appendChild(el('p', 'body-bold', CHAIN_NAME[h.chain]));
+        if (h.chain === 'stellar' && h.usdcReady === false) mid.appendChild(el('p', 'small muted', 'Not switched on'));
+        line.appendChild(mid);
+        var right = el('div', 'right');
+        right.appendChild(el('p', 'body-bold tab', h.units == null ? '—' : coinText(h.units, h.decimals)));
+        right.appendChild(el('p', 'small muted', nairaText(h.ngn)));
+        line.appendChild(right);
+        list.appendChild(line);
+      });
+    }
+    fillMoves($('asset-activity'), movesFor(coin, only));
+    W.go('asset');
+  }
+  /** Where Receive opens from a coin: the network picked, the coin's own, or (USDC) the network holding the most. */
+  function mainChain(coin) {
+    if (filter !== 'all') return filter;
+    if (coin !== 'USDC') return HOME[coin];
+    var a = assetsOf('all').filter(function (x) { return x.coin === 'USDC'; })[0];
+    var best = a ? a.holdings.slice().sort(function (x, y) { return (y.ngn || 0) - (x.ngn || 0); })[0] : null;
+    return best && best.ngn ? best.chain : 'base';
+  }
+
+  /* ── the network sheet (components/own-wallet-bits.tsx NetworkPill) ── */
+
+  function openSheet() {
+    var list = $('net-list'); clear(list);
+    FILTERS.forEach(function (f) {
+      var b = el('button', 'sheet-row');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(f === filter));
+      b.setAttribute('data-filter', f);
+      b.appendChild(f === 'all' ? el('span', 'all-dot') : netMark(f, 'md'));
+      if (f === 'all') b.firstChild.appendChild(netMark('all'));
+      b.appendChild(el('span', 'body-bold grow', CHAIN_NAME_ALL[f]));
+      if (f === filter) b.appendChild(el('span', 'tick', '✓'));
+      list.appendChild(b);
+    });
+    W.show($('net-sheet'), true);
+  }
+  function closeSheet() { W.show($('net-sheet'), false); }
+  $('net-pill').addEventListener('click', openSheet);
+  $('net-sheet').addEventListener('click', function (event) {
+    var b = event.target.closest ? event.target.closest('[data-filter]') : null;
+    if (b) {
+      var f = b.getAttribute('data-filter');
+      if (FILTERS.indexOf(f) >= 0) { filter = f; renderHome(); }
+      closeSheet();
+    } else if (event.target === $('net-sheet')) closeSheet();
+  });
+  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeSheet(); });
+
+  $('home-tabs').addEventListener('click', function (event) {
+    var b = event.target.closest ? event.target.closest('[data-tab]') : null;
+    if (!b) return;
+    var t = b.getAttribute('data-tab');
+    if (t !== 'tokens' && t !== 'activity') return;
+    tab = t;
+    renderHome();
+  });
+  $('tokens').addEventListener('click', function (event) {
+    var b = event.target.closest ? event.target.closest('[data-coin]') : null;
+    if (b) openAsset(b.getAttribute('data-coin'));
+  });
+
   document.addEventListener('click', function (event) {
     var target = event.target.closest ? event.target.closest('[data-go]') : null;
-    if (target && target.getAttribute('data-go') === 'receive') openReceive();
+    if (!target || target.getAttribute('data-go') !== 'receive') return;
+    var fromAsset = currentViewName() === 'asset';
+    W.backFrom.receive = fromAsset ? 'asset' : 'home';
+    openReceive(fromAsset ? mainChain(shownCoin) : filter === 'all' ? 'base' : filter);
   });
 
   /* ── receive (app/crypto-wallet/receive.tsx) ───────────────────────── */
@@ -200,8 +397,9 @@
       box.appendChild(note);
     });
   }
-  function openReceive() {
+  function openReceive(c) {
     if (!wallet()) return;
+    if (CHAINS.indexOf(c) >= 0) chain = c;
     paintReceive();
     W.go('receive');
   }

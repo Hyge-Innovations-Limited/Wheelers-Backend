@@ -1,42 +1,90 @@
 /* The crypto wallet page: what wallet.css does not already have. The app's
- * Crypto tab (Wheelersapp components/crypto-wallet-body.tsx, components/own-wallet-bits.tsx); change both together. */
+ * Crypto tab (Wheelersapp components/crypto-wallet-body.tsx, components/own-wallet-bits.tsx,
+ * app/crypto-wallet/asset.tsx); change both together. */
 
 .coins { display: flex; gap: 6px; }
 .coin { position: relative; width: 36px; height: 36px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; font-weight: 700; font-size: 15px; flex: none; }
-.coin.sm { width: 30px; height: 30px; border-radius: 15px; font-size: 13px; }
 .coin.xs { width: 18px; height: 18px; border-radius: 9px; font-size: 10px; }
-.coin.chain { width: 22px; height: 22px; border-radius: 11px; font-size: 11px; }
+.coin.md { width: 30px; height: 30px; border-radius: 15px; font-size: 13px; }
+.coin.lg { width: 40px; height: 40px; border-radius: 20px; font-size: 17px; }
+.coin.xl { width: 56px; height: 56px; border-radius: 28px; font-size: 24px; }
 .coin.usdc { background: #2775CA; }
 .coin.xlm, .coin.stellar { background: #111111; }
-.card.ink .coin.xlm { box-shadow: inset 0 0 0 1.5px var(--ink-line); }
+.card.ink .coin.xlm, .card.ink .coin.stellar { box-shadow: inset 0 0 0 1.5px var(--ink-line); }
 .coin.sol, .coin.solana { background: #7B3FE4; }
 .coin.eth { background: #627EEA; }
 .coin.base { background: #0052FF; }
 /* USDC carries its chain's mark, so USDC on Base and USDC on Solana don't look the same. */
 .coin .badge { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 7px; font-size: 8px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; box-shadow: 0 0 0 1.5px var(--bg); }
+.coin.xl .badge { width: 20px; height: 20px; border-radius: 10px; font-size: 11px; }
+/* USDC on several networks: the three network marks, small, at its corner. */
+.coin .stack { position: absolute; right: -4px; bottom: -4px; display: flex; padding: 1.5px; border-radius: 10px; background: var(--bg); }
+.coin .stack .coin { width: 14px; height: 14px; border-radius: 7px; font-size: 8px; }
+.coin .stack .coin + .coin { margin-left: -6px; }
+.coin.xl .stack .coin { width: 18px; height: 18px; border-radius: 9px; font-size: 10px; }
 
-.worth { font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 47px; letter-spacing: -1.5px; color: var(--orange); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* ── the balance card ─────────────────────────────────────────────── */
+.card.balance { padding: 18px; border-radius: 24px; display: flex; flex-direction: column; gap: 10px; }
+.balance-head { display: flex; align-items: center; gap: 10px; }
+.net-pill { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--ink-line); background: transparent; color: var(--on-ink); font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+.net-pill > svg { width: 14px; height: 14px; }
+#net-mark { display: inline-flex; }
+.globe { display: inline-flex; width: 15px; height: 15px; }
+.globe svg { width: 100%; height: 100%; }
+.worth { font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 48px; letter-spacing: -1.5px; color: var(--orange); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; margin-top: 6px; }
+.actions { display: flex; justify-content: space-evenly; margin-top: 4px; }
+.action { display: inline-flex; flex-direction: column; align-items: center; gap: 6px; min-width: 64px; padding: 0; border: 0; background: transparent; font: inherit; color: var(--ink); cursor: pointer; }
+.action-dot { width: 52px; height: 52px; border-radius: 26px; background: var(--orange); display: inline-flex; align-items: center; justify-content: center; color: var(--ink); }
+.action-dot svg { width: 22px; height: 22px; }
+.action-label { font-weight: 700; font-size: 13px; }
+.card.ink .action-label { color: var(--on-ink); }
+.action:active, .token-row:active, a.move-row:active, .sheet-row:active { opacity: .72; }
+
+.pill { padding: 4px 10px; border-radius: 999px; background: var(--soft); color: var(--ink); font-weight: 700; font-size: 12px; }
+.card.line-card { display: flex; align-items: center; gap: 12px; }
+.notice-icon { display: inline-flex; width: 22px; height: 22px; color: var(--orange-ink); flex: none; }
+.notice-icon svg { width: 100%; height: 100%; }
 .tab { font-variant-numeric: tabular-nums; }
-.pill { padding: 4px 10px; border-radius: 999px; background: var(--soft); font-weight: 700; font-size: 12px; }
-.row-card.strong { border-color: var(--orange); background: var(--orange-soft); }
-.pair { display: flex; gap: 10px; width: 100%; }
-.pair > * { flex: 1; min-width: 0; }
 
-#chains { display: flex; flex-direction: column; gap: 14px; }
-.chain-head { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
-.coin-row, .move-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
-.chain-head + .coin-row, .coin-row + .coin-row, .move-row + .move-row { border-top: 1px solid var(--line); }
+/* ── Tokens | Activity ───────────────────────────────────────────── */
+.u-tabs { display: flex; border-bottom: 1px solid var(--line); }
+.u-tabs button { flex: 1; padding: 10px 0; margin-bottom: -1px; border: 0; border-bottom: 3px solid transparent; background: transparent; font: inherit; font-weight: 700; font-size: 15px; color: var(--muted); cursor: pointer; }
+.u-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--orange); }
+.card.list { padding-top: 4px; padding-bottom: 4px; }
+.token-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+div.token-row { cursor: default; min-height: 60px; padding: 8px 0; }
+.move-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px 0; }
+.token-row + .token-row, .move-row + .move-row, .token-row + .list-note { border-top: 1px solid var(--line); }
 a.move-row { color: inherit; text-decoration: none; }
+.move-icon { width: 36px; height: 36px; border-radius: 18px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--ink); }
+.move-icon svg { width: 17px; height: 17px; }
 .grow { flex: 1; min-width: 0; }
 .right { text-align: right; flex: none; }
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.move-icon { width: 32px; height: 32px; border-radius: 16px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; }
+.list-note { padding: 12px 0; }
 .bad { color: var(--bad); }
+.good { color: var(--good); }
 
+/* ── one coin ────────────────────────────────────────────────────── */
+.asset-hero { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; text-align: center; }
+.asset-amount { margin-top: 8px; font-family: var(--display); font-weight: 800; font-size: 34px; line-height: 38px; letter-spacing: -1px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ── the network sheet ───────────────────────────────────────────── */
+.sheet-back { position: fixed; inset: 0; z-index: 20; background: rgba(17, 17, 17, .45); display: flex; align-items: flex-end; justify-content: center; }
+.sheet-back[hidden] { display: none; }
+.sheet { width: 100%; max-width: 520px; padding: 20px 20px calc(env(safe-area-inset-bottom) + 16px); border-radius: 24px 24px 0 0; background: var(--bg); color: var(--ink); }
+.sheet-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 10px 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.sheet-row + .sheet-row { border-top: 1px solid var(--line); }
+.all-dot { width: 30px; height: 30px; border-radius: 15px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.all-dot .globe { width: 18px; height: 18px; }
+.tick { width: 22px; height: 22px; border-radius: 11px; background: var(--orange); color: #FFFFFF; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; }
+
+/* ── receive ─────────────────────────────────────────────────────── */
+.pair { display: flex; gap: 10px; width: 100%; }
+.pair > * { flex: 1; min-width: 0; }
 .tabs { display: flex; background: var(--line); border-radius: 12px; padding: 3px; }
 .tabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; background: transparent; padding: 8px 0; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; color: var(--muted); cursor: pointer; }
 .tabs button[aria-selected="true"] { background: var(--bg); color: var(--ink); }
-
 .address { font-family: var(--display); font-weight: 700; font-size: 17px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; letter-spacing: 0.02em; margin: 0; }
 .qr { display: block; width: 200px; height: 200px; margin: 4px auto 12px; image-rendering: pixelated; border-radius: 12px; background: #fff; }
 [data-view="receive"] .card.state-box { padding: 16px; }

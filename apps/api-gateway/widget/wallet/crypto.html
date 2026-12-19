@@ -13,7 +13,7 @@
 <title>Crypto wallet · Wheelers</title>
 </head>
 <body>
-<!-- The app's Crypto tab and its screens (Wheelersapp components/crypto-wallet-body.tsx, app/crypto-wallet/*). -->
+<!-- The app's Crypto tab, read only (Wheelersapp components/crypto-wallet-body.tsx, components/own-wallet-bits.tsx, app/crypto-wallet/asset.tsx, receive.tsx). -->
 <div class="shell">
   <button class="back" id="back" type="button" hidden aria-label="Back"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M328 112L184 256l144 144"/></svg></button>
 
@@ -41,37 +41,66 @@
     </div>
   </section>
 
-  <!-- The wallet: read only. Sending is in the app. -->
+  <!-- The wallet, MetaMask style like the app (read only: sending and swaps are in the app). -->
   <section data-view="home" hidden>
-    <div class="head"><h1 class="title">Crypto wallet</h1><span class="pill" id="testnet" hidden>Testnet</span></div>
-    <div class="card ink feature">
-      <span class="small on-ink-muted">Balance</span>
-      <span class="worth" id="worth">₦—</span>
-      <button class="btn md" type="button" data-go="receive">Receive</button>
+    <div class="card ink balance">
+      <div class="balance-head">
+        <button class="net-pill" type="button" id="net-pill" aria-haspopup="dialog"><span id="net-mark"></span><span id="net-label">All networks</span><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M112 184l144 144 144-144"/></svg></button>
+        <span class="grow"></span>
+        <span class="pill" id="testnet" hidden>Testnet</span>
+      </div>
+      <span class="worth center" id="worth">₦—</span>
+      <div class="actions">
+        <button class="action" type="button" data-go="receive"><span class="action-dot"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M112 268l144 144 144-144M256 392V100"/></svg></span><span class="action-label">Receive</span></button>
+      </div>
     </div>
-    <div class="card row-card strong" id="start-row" hidden>
-      <div class="row-copy"><p class="body-bold" id="start-title"></p><p class="small muted" id="start-sub"></p></div>
+    <div class="card line-card" id="start-row" hidden>
+      <span class="notice-icon"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M176 262.62L256 342l80-79.38M256 330.97V170"/><path fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="32" d="M256 64C150 64 64 150 64 256s86 192 192 192 192-86 192-192S362 64 256 64z"/></svg></span>
+      <div class="grow"><p class="body-bold" id="start-title"></p><p class="small muted" id="start-sub"></p></div>
     </div>
-    <div id="chains"></div>
-    <div class="card row-card" id="rate-row" hidden>
-      <div class="row-copy"><p class="body-bold">Rides in USDC</p><p class="small muted" id="rate-sub"></p></div><span class="body-bold tab" id="rate-value"></span>
+    <div class="u-tabs" role="tablist" id="home-tabs">
+      <button type="button" role="tab" data-tab="tokens" aria-selected="true">Tokens</button>
+      <button type="button" role="tab" data-tab="activity" aria-selected="false">Activity</button>
+    </div>
+    <div class="card list" id="tokens"></div>
+    <div class="card list" id="activity" hidden></div>
+    <div class="card line-card" id="rate-row" hidden>
+      <div class="grow"><p class="body-bold">Rides in USDC</p><p class="small muted" id="rate-sub"></p></div><span class="body-bold tab" id="rate-value"></span>
+    </div>
+  </section>
+
+  <!-- One coin (app/crypto-wallet/asset.tsx). -->
+  <section data-view="asset" hidden>
+    <div class="head"><h1 class="title" id="asset-title"></h1></div>
+    <div class="asset-hero">
+      <span id="asset-mark"></span>
+      <span class="asset-amount" id="asset-amount"></span>
+      <p class="body-bold muted" id="asset-ngn"></p>
+      <p class="small muted" id="asset-rate" hidden></p>
+    </div>
+    <div class="actions">
+      <button class="action" type="button" data-go="receive"><span class="action-dot"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M112 268l144 144 144-144M256 392V100"/></svg></span><span class="action-label">Receive</span></button>
+    </div>
+    <div class="section" id="asset-networks-box" hidden>
+      <p class="label">NETWORKS</p>
+      <div class="card list" id="asset-networks"></div>
     </div>
     <div class="section">
-      <p class="label">RECENT</p>
-      <div class="card" id="history"><p class="small muted">Nothing yet.</p></div>
+      <p class="label">ACTIVITY</p>
+      <div class="card list" id="asset-activity"></div>
     </div>
   </section>
 
   <section data-view="receive" hidden>
     <div class="head"><h1 class="title">Receive</h1></div>
     <div class="tabs" role="tablist" id="chain-tabs">
-      <button type="button" role="tab" data-chain="stellar" aria-selected="true"><span class="coin xs xlm">✦</span>Stellar</button>
+      <button type="button" role="tab" data-chain="stellar" aria-selected="false"><span class="coin xs xlm">✦</span>Stellar</button>
       <button type="button" role="tab" data-chain="solana" aria-selected="false"><span class="coin xs sol">◎</span>Solana</button>
-      <button type="button" role="tab" data-chain="base" aria-selected="false"><span class="coin xs base">B</span>Base</button>
+      <button type="button" role="tab" data-chain="base" aria-selected="true"><span class="coin xs base">B</span>Base</button>
     </div>
     <div class="card state-box">
       <img class="qr" id="address-qr" alt="QR code of your wallet address" width="200" height="200" hidden>
-      <p class="small-bold muted" id="address-label">Your Stellar address</p>
+      <p class="small-bold muted" id="address-label">Your Base address</p>
       <p class="address" id="address"></p>
       <div class="pair">
         <button class="btn md dark" type="button" id="copy-address">Copy</button>
@@ -80,6 +109,12 @@
     </div>
     <div id="notes"></div>
   </section>
+</div>
+<div class="sheet-back" id="net-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="net-sheet-title">
+    <p class="heading" id="net-sheet-title">Networks</p>
+    <div id="net-list"></div>
+  </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="common.js"></script>
