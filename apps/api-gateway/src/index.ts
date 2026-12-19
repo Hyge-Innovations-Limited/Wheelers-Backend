@@ -323,7 +323,7 @@ import { startReferralJobs } from "./referrals/jobs";
 import { configureReferralNotices } from "./referrals/rewards";
 import { handleInviteMatchRoute, handleReferralJoinRoute } from "./referrals/join-page";
 import { clientIp } from "./utils/client-ip";
-import { handlePasskeyRoute, origins as passkeyOrigins } from "./http/passkey.route";
+import { handlePasskeyRoute, origins as passkeyOrigins, rpId as passkeyRpId } from "./http/passkey.route";
 
 const SCHEDULED_RIDE_QUEUE = "wheleers-scheduled-rides";
 
@@ -830,7 +830,7 @@ async function bootstrap(): Promise<void> {
         });
         // The naira figure only: market prices from the public network, read-only.
         const prices = mainnetPrices ?? createMainnetPrices(createMainnetHorizon("https://horizon.stellar.org"));
-        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, origins: passkeyOrigins });
+        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, origins: passkeyOrigins, rpId: passkeyRpId });
       })()
     : null;
   if (smartWalletConfig && smartWallet) {

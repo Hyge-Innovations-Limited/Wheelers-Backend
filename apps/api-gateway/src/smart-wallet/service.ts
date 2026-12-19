@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { StrKey, xdr } from '@stellar/stellar-sdk';
 import { prisma } from '@wheleers/db';
 import type { RedisClient } from '../redis/client';
@@ -42,6 +42,8 @@ export interface SmartWalletDeps {
   redis: RedisClient;
   /** Allowed origins of a passkey answer (PASSKEY_ORIGINS). */
   origins: () => string[];
+  /** The passkeys' site (PASSKEY_RP_ID, wheelersng.com). */
+  rpId: () => string;
   now?: () => Date;
 }
 
@@ -319,6 +321,14 @@ export function createSmartWallet(deps: SmartWalletDeps) {
       fee: 0,
       challenge: move.challenge,
       allowCredentials: phones.map((p) => p.credentialId),
+      // Ready for the phone's passkey prompt as they are.
+      options: {
+        challenge: move.challenge,
+        rpId: deps.rpId(),
+        allowCredentials: phones.map((p) => ({ id: p.credentialId, type: 'public-key' })),
+        userVerification: 'required',
+        timeout: 120_000,
+      },
       expiresAt: new Date(move.createdAt.getTime() + PREPARED_FOR_MS).toISOString(),
     };
   }
@@ -346,6 +356,10 @@ export function createSmartWallet(deps: SmartWalletDeps) {
     }
     if (client.type !== 'webauthn.get' || client.challenge !== move.challenge) throw new SmartWalletError('BAD_PASSKEY_ANSWER', 'The passkey signed something else. Start again.');
     if (!client.origin || !deps.origins().includes(client.origin)) throw new SmartWalletError('BAD_PASSKEY_ANSWER', 'The passkey answer came from somewhere else.');
+    // The wallet's verifier does not check which site the passkey belongs to, so we do.
+    if (authenticatorData.length < 37 || !authenticatorData.subarray(0, 32).equals(createHash('sha256').update(deps.rpId()).digest())) {
+      throw new SmartWalletError('BAD_PASSKEY_ANSWER', 'The passkey answer came from somewhere else.');
+    }
     let raw: Buffer;
     try {
       raw = derToRawLowS(signature);

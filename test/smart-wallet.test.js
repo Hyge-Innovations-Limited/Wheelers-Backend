@@ -101,11 +101,11 @@ test('a stored passkey (COSE) gives its P-256 key; other kinds are refused', () 
 
 test('drivers never get it; testers only while "testers"', () => {
   const config = smartWalletConfigFromEnv(good());
-  const w = createSmartWallet({ config, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [] });
+  const w = createSmartWallet({ config, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [], rpId: () => 'wheelersng.com' });
   assert.equal(w.allowed({ id: 'a', phone: '+2348031234567', role: 'RIDER' }), true);
   assert.equal(w.allowed({ id: 'b', phone: '+2348031234567', role: 'DRIVER' }), false, 'Timi: drivers see no crypto');
   assert.equal(w.allowed({ id: 'c', phone: '+2348000000000', role: 'RIDER' }), false, 'not a tester');
-  const on = createSmartWallet({ config: { ...config, mode: 'on' }, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [] });
+  const on = createSmartWallet({ config: { ...config, mode: 'on' }, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [], rpId: () => 'wheelersng.com' });
   assert.equal(on.allowed({ id: 'd', phone: null, role: 'BOTH' }), true);
   assert.equal(on.allowed({ id: 'e', phone: null, role: 'DRIVER' }), false);
 });
