@@ -364,11 +364,17 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     }
 
     let sent: Awaited<ReturnType<ChainClient['submit']>> | null = null;
-    for (const one of m.signed) {
+    for (const [i, one] of m.signed.entries()) {
       sent = await chains[chain].submit(one).catch((error) => {
         console.warn('[own-wallet] submit failed', { chain, error: error instanceof Error ? error.message : String(error) });
         return null;
       });
+      // A step before the last (Base's approval) with no answer: the swap itself never went, so nothing is
+      // "on its way". Said now; a new try builds both again (an approval that did land only covers this amount).
+      if (!sent && i < m.signed.length - 1) {
+        await prisma.cryptoSend.delete({ where: { id: row.id } }).catch(() => undefined);
+        throw new OwnWalletError('NETWORK_DOWN', 'The network did not answer. Try again.', 503);
+      }
       // A step before the last refused: the last never goes.
       if (!sent || sent.status === 'FAILED') break;
     }

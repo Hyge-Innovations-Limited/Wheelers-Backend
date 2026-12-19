@@ -67,7 +67,7 @@ function fakeChains() {
     },
     async submit(signed) {
       state.submitted.push(signed);
-      if (state.next === 'throw') throw new Error('socket hang up');
+      if (state.next === 'throw' || state.throwOn === signed) throw new Error('socket hang up');
       return state.next ?? { hash: crypto.createHash('sha256').update(`${name}:${signed}`).digest('hex'), status: 'SUBMITTED' };
     },
     async status() { return 'SUCCESS'; },
@@ -444,4 +444,21 @@ test('arrivals: the first read only sets the start; a deposit is told once in na
   bal.set(`base:${dAddress}`, { USDC: 9_000_000n, ETH: 0n });
   await tick();
   assert.equal(told.filter((t) => t.userId === driver.id).length, 0);
+});
+
+test('a Base swap whose approval gets no answer: the swap is never sent, nothing shows as on its way, and a new try works', async () => {
+  const { state, wallet } = setup();
+  const user = await rider();
+  await withWallet(wallet, user);
+  state.coins.base.USDC = 5_000_000n;
+  await wallet.summary(user);
+  state.submitted.length = 0;
+  state.throwOn = 'approve-lost';
+  await assert.rejects(wallet.swap(user, { chain: 'base', signed: ['approve-lost', 'swap-lost'], requestId: 'swap-lost-1' }), (e) => e.code === 'NETWORK_DOWN');
+  assert.deepEqual(state.submitted, ['approve-lost'], 'the swap after it never went');
+  assert.equal(await prisma.cryptoSend.count({ where: { userId: user.id } }), 0, 'no row left "on its way"');
+  state.throwOn = null;
+  const move = await wallet.swap(user, { chain: 'base', signed: ['approve-2', 'swap-2'], requestId: 'swap-lost-2' });
+  assert.equal(move.kind, 'swap');
+  assert.deepEqual(state.submitted.slice(1), ['approve-2', 'swap-2']);
 });
