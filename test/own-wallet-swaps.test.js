@@ -298,3 +298,75 @@ test('Solana: a Jupiter swap changed in any way that could cost the rider is ref
     }
   }
 });
+
+/* Jupiter's newer standard swaps (route_v2, shared_accounts_route_v2, from its IDL): the real swaps above, rebuilt with
+   their Jupiter instruction in the v2 layout (same route, same accounts), so every rule is tried on them too. */
+function rebuild(bytes, change) {
+  let at = 1 + 64;
+  const sv = () => { let v = 0; for (let s = 0; ; s += 7) { const b = bytes[at++]; v |= (b & 0x7f) << s; if (!(b & 0x80)) return v; } };
+  const enc = (n) => { const o = []; for (;;) { const b = n & 0x7f; n >>= 7; if (n) o.push(b | 0x80); else { o.push(b); return Buffer.from(o); } } };
+  const start = at;
+  at += bytes[at] & 0x80 ? 4 : 3;
+  const keyCount = sv();
+  at += keyCount * 32 + 32;
+  const head = bytes.subarray(start, at);
+  const ixs = Array.from({ length: sv() }, () => { const p = bytes[at++]; const n = sv(); const a = [...bytes.subarray(at, at + n)]; at += n; const l = sv(); const d = Buffer.from(bytes.subarray(at, at + l)); at += l; return { p, a, d }; });
+  const tail = bytes.subarray(at);
+  const keys = Array.from({ length: keyCount }, (_, i) => base58Encode(bytes.subarray(start + (bytes[start] & 0x80 ? 4 : 3) + 1 + i * 32, start + (bytes[start] & 0x80 ? 4 : 3) + 33 + i * 32)));
+  change(ixs, keys);
+  const body = Buffer.concat([head, enc(ixs.length), ...ixs.map((x) => Buffer.concat([Buffer.of(x.p), enc(x.a.length), Buffer.from(x.a), enc(x.d.length), x.d]))]);
+  return Buffer.concat([Buffer.of(1), Buffer.alloc(64), body, tail]);
+}
+const u64b = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+const u16b = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+/** One real swap's Jupiter instruction rewritten as route_v2 (from `route`) or shared_accounts_route_v2 (from `shared_accounts_route`). */
+function asV2(s, edit = {}) {
+  return rebuild(unsignedOf(s), (ixs, keys) => {
+    const j = ixs.find((x) => keys[x.p] === JUP);
+    const disc = j.d.subarray(0, 8).toString('hex');
+    const t = j.d.length - 19;
+    const inUnits = j.d.readBigUInt64LE(t);
+    const quoted = j.d.readBigUInt64LE(t + 8);
+    const amounts = Buffer.concat([u64b(edit.in ?? inUnits), u64b(quoted), u16b(edit.slippage ?? 50), u16b(edit.fee ?? 0), u16b(0)]);
+    if (disc === 'e517cb977ae3ad2a') {
+      // route: [token, user, src, dst, destTA?, dstMint, fee?, event, program, ...] → route_v2: [user, src, dst, srcMint, dstMint, srcTP, dstTP, destTA?, event, program, ...]
+      const [tp, user, src, dst, destTa, dstMint, , ev, prog, ...rest] = j.a;
+      j.a = [user, src, edit.destination ?? dst, dstMint, dstMint, edit.tokenProgram ?? tp, tp, edit.destTa ?? destTa, ev, prog, ...rest];
+      j.d = Buffer.concat([Buffer.from(edit.disc ?? 'bb64facc31c4af14', 'hex'), amounts, j.d.subarray(8, t)]);
+    } else {
+      // shared: [token, auth, user, src, pSrc, pDst, dst, srcMint, dstMint, fee?, t22?, event, program, ...] → v2: [auth, user, src, pSrc, pDst, dst, srcMint, dstMint, srcTP, dstTP, event, program, ...]
+      const [tp, auth, user, src, pSrc, pDst, dst, srcMint, dstMint, , , ev, prog, ...rest] = j.a;
+      j.a = [auth, user, src, pSrc, pDst, edit.destination ?? dst, srcMint, dstMint, edit.tokenProgram ?? tp, tp, ev, prog, ...rest];
+      j.d = Buffer.concat([Buffer.from(edit.disc ?? 'd19853937cfed8e9', 'hex'), j.d.subarray(8, 9), amounts, j.d.subarray(9, t)]);
+    }
+  });
+}
+
+test('Solana: Jupiter\'s newer standard swaps (route_v2, shared_accounts_route_v2) are read and checked the same way', async () => {
+  const swaps = solanaSwaps(mainConfig);
+  for (const s of jup.swaps) {
+    const v2 = asV2(s);
+    const r = readJupiterSwap(v2, jup.owner, mainConfig.usdc.solanaMint);
+    assert.ok(r, `${s.from} as v2`);
+    assert.equal(r.from, s.from);
+    assert.equal(r.inUnits, BigInt(s.inUnits));
+    assert.equal(r.quotedOutUnits, BigInt(s.outAmount));
+    assert.equal(r.minOutUnits, (BigInt(s.outAmount) * 9950n) / 10000n);
+    const d = await swaps.inspect(jup.owner, [signedTx(v2)]);
+    assert.equal(d.inUnits, BigInt(s.inUnits));
+    // The same refusals as the older swaps.
+    const no = (edit, why) => assert.equal(readJupiterSwap(asV2(s, edit), jup.owner, mainConfig.usdc.solanaMint), null, why);
+    no({ fee: 1 }, 'a platform fee');
+    no({ slippage: 100 }, 'more slippage');
+    const system = layout(unsignedOf(s)).keys.indexOf('11111111111111111111111111111111');
+    no({ tokenProgram: system }, 'another token program');
+    no({ disc: '9d8ab85215f4f324' }, 'exact out (never asked for)');
+    no({ disc: '96564774a75d0e68' }, 'token ledger: the amount in is not in the swap');
+    const { keys, ixs } = layout(unsignedOf(s));
+    const riders = [jup.owner, tokenAccountOf(jup.owner, mainConfig.usdc.solanaMint), tokenAccountOf(jup.owner, 'So11111111111111111111111111111111111111112')];
+    const elsewhere = keys.findIndex((k) => !riders.includes(k) && !ixs.some((i) => i.program === k));
+    no({ destination: elsewhere }, 'coins sent elsewhere');
+    const isRoute = Buffer.from(unsignedOf(s).subarray(ixs.find((i) => i.program === JUP).dataAt, ixs.find((i) => i.program === JUP).dataAt + 8)).toString('hex') === 'e517cb977ae3ad2a';
+    if (isRoute) no({ destTa: elsewhere }, 'coins sent to another account through the optional slot');
+  }
+});

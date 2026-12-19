@@ -288,14 +288,43 @@ export const SOLANA_MAX_PRIORITY_LAMPORTS = 200_000n;
 const MAX_COMPUTE_UNITS = 1_400_000n;
 
 /**
- * Jupiter's two swap instructions (exact amount in), and where the rider, the
- * rider's coin account in and out, and the unused slots (Jupiter's own id)
- * sit among their accounts. Both end: amount in u64, quoted out u64,
- * slippage u16, platform fee u8.
+ * Every standard Jupiter v6 swap that takes an exact amount in (from the
+ * program's own IDL on Solana, read 19 Dec 2026), with where the rider, the
+ * rider's coin accounts in and out, the token programs and the unused slots
+ * (Jupiter's own id) sit among its accounts, and where its amounts are.
+ *   v1: route_plan first, then in u64, quoted out u64, slippage u16, platform fee u8 (the last 19 bytes)
+ *   v2: in u64, quoted out u64, slippage u16, platform fee u16, positive slippage u16, then route_plan
+ * Not taken: "exact out" swaps (we never ask for them) and the "token ledger"
+ * ones (their amount in is not written in the swap, so it cannot be checked).
  */
-const JUPITER_ROUTES: Record<string, { signer: number; source: number; destination: number; unused: number[] }> = {
-  e517cb977ae3ad2a: { signer: 1, source: 2, destination: 3, unused: [4, 6] }, // route
-  c1209b3341d69c81: { signer: 2, source: 3, destination: 6, unused: [9] }, // shared_accounts_route
+interface JupiterRoute {
+  signer: number;
+  source: number;
+  destination: number;
+  /** Must be the SPL Token program (USDC and wrapped SOL both use it). */
+  tokenPrograms: number[];
+  /** Optional slots that must be empty (Jupiter's own id). */
+  unused: number[];
+  amounts: (d: Uint8Array) => { inUnits: bigint; quotedOutUnits: bigint; slippage: number; platformFee: number } | null;
+}
+const v1Amounts = (d: Uint8Array) => {
+  if (d.length < 8 + 4 + 19) return null;
+  const t = d.length - 19;
+  return { inUnits: u64le(d, t), quotedOutUnits: u64le(d, t + 8), slippage: d[t + 16] | (d[t + 17] << 8), platformFee: d[t + 18] };
+};
+const v2Amounts = (at: number) => (d: Uint8Array) => {
+  if (d.length < at + 22 + 4) return null;
+  return { inUnits: u64le(d, at), quotedOutUnits: u64le(d, at + 8), slippage: d[at + 16] | (d[at + 17] << 8), platformFee: d[at + 18] | (d[at + 19] << 8) };
+};
+const ROUTE_V2: Omit<JupiterRoute, 'amounts'> = { signer: 0, source: 1, destination: 2, tokenPrograms: [5, 6], unused: [7] };
+const SHARED_V2: Omit<JupiterRoute, 'amounts'> = { signer: 1, source: 2, destination: 5, tokenPrograms: [8, 9], unused: [] };
+export const JUPITER_ROUTES: Record<string, JupiterRoute> = {
+  e517cb977ae3ad2a: { signer: 1, source: 2, destination: 3, tokenPrograms: [0], unused: [4, 6], amounts: v1Amounts }, // route
+  c1209b3341d69c81: { signer: 2, source: 3, destination: 6, tokenPrograms: [0], unused: [9], amounts: v1Amounts }, // shared_accounts_route
+  bb64facc31c4af14: { ...ROUTE_V2, amounts: v2Amounts(8) }, // route_v2
+  a0752c34dc4d5140: { ...ROUTE_V2, amounts: v2Amounts(8) }, // route_with_attestation
+  d19853937cfed8e9: { ...SHARED_V2, amounts: v2Amounts(9) }, // shared_accounts_route_v2 (after the 1-byte id)
+  '252ef97ec9a238ca': { ...SHARED_V2, amounts: v2Amounts(9) }, // shared_accounts_route_with_attestation
 };
 
 // ed25519: is this 32-byte value a point on the curve? (A Solana account address worked out from seeds must not be.)
@@ -444,17 +473,15 @@ export function readJupiterSwap(bytes: Uint8Array, owner: string, usdcMint: stri
         return null;
       }
       if (program === JUPITER && !swap) {
-        const r = d.length >= 8 + 19 ? JUPITER_ROUTES[Buffer.from(d.subarray(0, 8)).toString('hex')] : undefined;
-        if (!r || a[0] !== SPL_TOKEN || a[r.signer] !== owner || r.unused.some((i) => a[i] !== JUPITER)) return null;
+        const r = d.length >= 8 ? JUPITER_ROUTES[Buffer.from(d.subarray(0, 8)).toString('hex')] : undefined;
+        if (!r || a[r.signer] !== owner || r.tokenPrograms.some((i) => a[i] !== SPL_TOKEN) || r.unused.some((i) => a[i] !== JUPITER)) return null;
         const source = a[r.source];
         const destination = a[r.destination];
         if (!mine(source) || !mine(destination) || source === destination) return null;
-        const t = d.length - 19;
-        const slippage = d[t + 16] | (d[t + 17] << 8);
-        if (d[t + 18] !== 0 || slippage > SWAP_SLIPPAGE_BPS) return null;
-        const quotedOutUnits = u64le(d, t + 8);
+        const m = r.amounts(d);
+        if (!m || m.platformFee !== 0 || m.slippage > SWAP_SLIPPAGE_BPS) return null;
         const from: CoinName = source === usdcAccount ? 'USDC' : 'SOL';
-        swap = { from, to: from === 'USDC' ? 'SOL' : 'USDC', inUnits: u64le(d, t), quotedOutUnits, minOutUnits: (quotedOutUnits * BigInt(10_000 - slippage)) / 10_000n };
+        swap = { from, to: from === 'USDC' ? 'SOL' : 'USDC', inUnits: m.inUnits, quotedOutUnits: m.quotedOutUnits, minOutUnits: (m.quotedOutUnits * BigInt(10_000 - m.slippage)) / 10_000n };
         continue;
       }
       return null;
