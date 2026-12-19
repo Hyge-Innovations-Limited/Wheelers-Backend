@@ -138,3 +138,60 @@ test('what a passkey signs is bound to the wallet, the payload and the rule', ()
   assert.notDeepEqual(d, S.authDigest(a, p, [2]), 'another rule');
   assert.deepEqual(d, S.authDigest(a, p, [1]), 'stable');
 });
+
+test('ride prices in USDC: market rate plus the partner fee, rounded up to the cent', () => {
+  const { usdcForNaira, USDC_RATE_WINDOW_MS } = require('../apps/api-gateway/dist/smart-wallet/service.js');
+  assert.equal(USDC_RATE_WINDOW_MS, 30 * 60 * 1000, 'a rate holds 30 minutes');
+  assert.equal(usdcForNaira(6200, 1388, 1), 4.52, '6200/1388 = 4.4669 → ×1.01 = 4.5115 → 4.52');
+  assert.equal(usdcForNaira(1388, 1388, 0), 1, 'exact stays exact');
+  assert.equal(usdcForNaira(1400, 1400, 1), 1.01, 'no floating-point extra cent');
+  // Never short: for many fares, the USDC amount times the rate covers the fare plus the fee.
+  for (let ngn = 1500; ngn <= 30000; ngn += 50) {
+    const usdc = usdcForNaira(ngn, 1447.3, 1);
+    assert.ok(usdc * 1447.3 >= ngn * 1.01 - 1e-6, `${ngn}`);
+    assert.ok((usdc - 0.01) * 1447.3 < ngn * 1.01, `${ngn} not a cent too many`);
+  }
+});
+
+test('the partner fee setting: 1% by default, 0 to 10 allowed, anything else keeps the wallet off', () => {
+  assert.equal(smartWalletConfigFromEnv(good()).usdcFeePercent, 1);
+  assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_USDC_FEE_PERCENT: '1.5' }).usdcFeePercent, 1.5);
+  quiet(() => {
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_USDC_FEE_PERCENT: '-1' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_USDC_FEE_PERCENT: 'one' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_USDC_FEE_PERCENT: '25' }), null);
+  });
+});
+
+test('the naira rate: the market crypto apps use (Quidax), only when it makes sense', async () => {
+  const { createFx } = require('../apps/api-gateway/dist/smart-wallet/fx.js');
+  const make = (ticker, official, calls = []) => {
+    let t = 0;
+    const fx = createFx({
+      now: () => t,
+      log: () => {},
+      fetch: async (url) => {
+        calls.push(url);
+        if (url.includes('quidax')) return ticker ? { ok: true, json: async () => ({ data: { ticker } }) } : { ok: false, status: 503 };
+        return official ? { ok: true, json: async () => ({ 'usd-coin': { ngn: official } }) } : { ok: false, status: 429 };
+      },
+    });
+    return { fx, later: (ms) => { t += ms; } };
+  };
+  const day = { last: '1503.54', low: '1452.48', high: '1512.54' };
+  assert.equal(await make(day, 1377.02).fx.ngnPerUsd(), 1503.54, 'today: ₦1,503.54, not the official ₦1,377');
+  assert.equal(await make(day, null).fx.ngnPerUsd(), 1503.54, 'official feed down: the market rate still counts');
+  assert.equal(await make(null, 1377).fx.ngnPerUsd(), null, 'market down: no rate (naira only)');
+  assert.equal(await make({ ...day, last: '1700' }, 1377).fx.ngnPerUsd(), null, 'outside the day');
+  assert.equal(await make({ last: '1900', low: '1890', high: '1910' }, 1377).fx.ngnPerUsd(), null, 'over 35% above official');
+  assert.equal(await make({ last: '1250', low: '1240', high: '1260' }, 1377).fx.ngnPerUsd(), null, 'under official');
+  assert.equal(await make({ last: '15035', low: '15000', high: '15100' }, null).fx.ngnPerUsd(), null, 'ten times off');
+  const calls = [];
+  const { fx, later } = make(day, 1377, calls);
+  await fx.ngnPerUsd();
+  await fx.ngnPerUsd();
+  assert.equal(calls.filter((u) => u.includes('quidax')).length, 1, 'asked once a minute at most');
+  later(61_000);
+  await fx.ngnPerUsd();
+  assert.equal(calls.filter((u) => u.includes('quidax')).length, 2);
+});

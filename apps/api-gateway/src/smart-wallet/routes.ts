@@ -10,6 +10,7 @@ import { SmartWalletError, type SmartWallet } from './service';
  * The passkey crypto wallet over HTTP (riders only; drivers get { enabled: false }).
  *
  *   GET  /wallet/crypto                 the wallet: address, coins, one naira figure, phones, update, history
+ *   GET  /wallet/crypto/rate            the half-hour rate ride prices are shown at in USDC (+ the partner's fee); show: false until the wallet is made
  *   POST /wallet/crypto/create          { credentialId }  make the wallet with this passkey as its first phone
  *   POST /wallet/crypto/prepare         { kind: send, coin, amount, to, requestId }
  *                                       | { kind: add-phone|remove-phone, credentialId } | { kind: cancel-change, changeId }
@@ -56,6 +57,10 @@ export async function handleSmartWalletRoute(req: IncomingMessage, res: ServerRe
   try {
     if (path === '/wallet/crypto' && req.method === 'GET') {
       sendJson(res, 200, (await wallet.summary(user)) as unknown as Record<string, unknown>);
+      return true;
+    }
+    if (path === '/wallet/crypto/rate' && req.method === 'GET') {
+      sendJson(res, 200, (await wallet.usdcRate(user)) as unknown as Record<string, unknown>);
       return true;
     }
     const moveMatch = /^\/wallet\/crypto\/moves\/([0-9a-f-]{36})$/.exec(path);

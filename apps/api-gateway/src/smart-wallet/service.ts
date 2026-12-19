@@ -4,6 +4,7 @@ import { prisma } from '@wheleers/db';
 import type { RedisClient } from '../redis/client';
 import { ChainError, newSalt, type Chain } from './chain';
 import { COINS, DECIMALS, isCoin, phoneKey, type Coin, type SmartWalletConfig } from './config';
+import type { FxSource } from './fx';
 import {
   addressVal,
   boolVal,
@@ -31,14 +32,28 @@ export class SmartWalletError extends Error {
   }
 }
 
+/** XLM's dollar price, from Stellar's market (its naira side is not used: Stellar's NGNC market is far off the real rate). */
 export interface PriceSource {
-  current(): Promise<{ usdPerXlm: number; ngnPerUsd: number } | null>;
+  current(): Promise<{ usdPerXlm: number } | null>;
+}
+
+/** Ride prices in USDC hold for 30 minutes (Timi, 19 Dec 2026), the same for every rider. */
+export const USDC_RATE_WINDOW_MS = 30 * 60 * 1000;
+/** With no fresh market price, the last rate is kept this long, then prices show in naira only. */
+const RATE_KEEP_MS = 2 * 3600 * 1000;
+
+/** A naira price in USDC at a rate, with the partner's fee, rounded up to the cent (the partner is never short). */
+export function usdcForNaira(ngn: number, ngnPerUsd: number, feePercent: number): number {
+  const cents = (ngn / ngnPerUsd) * (1 + feePercent / 100) * 100;
+  return Math.ceil(Number(cents.toFixed(6))) / 100;
 }
 
 export interface SmartWalletDeps {
   config: SmartWalletConfig;
   chain: Chain;
   prices: PriceSource;
+  /** Naira per dollar as crypto apps price it (fx.ts). */
+  fx: FxSource;
   redis: RedisClient;
   /** Allowed origins of a passkey answer (PASSKEY_ORIGINS). */
   origins: () => string[];
@@ -142,12 +157,16 @@ export function createSmartWallet(deps: SmartWalletDeps) {
     return out;
   }
 
+  /** Worth in naira at the same half-hour rate ride prices use; a coin with no price shows none, and so does the total. */
   async function nairaOf(b: Record<Coin, bigint>) {
-    const p = await deps.prices.current().catch(() => null);
-    if (!p) return { totalNgn: null, coins: COINS.map((coin) => ({ coin, amount: fromUnits(b[coin]), ngn: null })) };
-    const usd = (coin: Coin, units: bigint) => (Number(units) / 10 ** DECIMALS) * (coin === 'USDC' ? 1 : p.usdPerXlm);
-    const coins = COINS.map((coin) => ({ coin, amount: fromUnits(b[coin]), ngn: Math.round(usd(coin, b[coin]) * p.ngnPerUsd) }));
-    return { totalNgn: coins.reduce((sum, c) => sum + (c.ngn ?? 0), 0), coins };
+    const [rate, p] = await Promise.all([windowRate(), deps.prices.current().catch(() => null)]);
+    const usdPer: Record<Coin, number | null> = { USDC: 1, XLM: p?.usdPerXlm ?? null };
+    const coins = COINS.map((coin) => {
+      const per = usdPer[coin];
+      const ngn = rate && per !== null ? Math.round((Number(b[coin]) / 10 ** DECIMALS) * per * rate.ngnPerUsd) : b[coin] === 0n ? 0 : null;
+      return { coin, amount: fromUnits(b[coin]), ngn };
+    });
+    return { totalNgn: rate && coins.every((c) => c.ngn !== null) ? coins.reduce((sum, c) => sum + (c.ngn ?? 0), 0) : null, coins };
   }
 
   async function summary(user: User) {
@@ -230,6 +249,61 @@ export function createSmartWallet(deps: SmartWalletDeps) {
       throw new SmartWalletError('CREATE_FAILED', 'Your wallet could not be made just now. Try again.', 502);
     }
     return summary(user);
+  }
+
+  /**
+   * The rate ride prices are shown at in USDC: set once per half hour (on the
+   * hour and at half past) from the market, the same for every rider, and only
+   * shown to a rider whose wallet is made. Null: prices show in naira only.
+   */
+  type Rate = { ngnPerUsd: number; at: number };
+  const readRate = async (k: string): Promise<Rate | null> => {
+    const raw = await redis.get(k).catch(() => null);
+    if (!raw) return null;
+    try {
+      const r = JSON.parse(raw) as Rate;
+      return Number.isFinite(r.ngnPerUsd) && r.ngnPerUsd > 0 ? r : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** This half hour's rate: the first request in it reads the market and sets it for everyone (Redis). */
+  async function windowRate(): Promise<Rate | null> {
+    const t = now().getTime();
+    const windowStart = Math.floor(t / USDC_RATE_WINDOW_MS) * USDC_RATE_WINDOW_MS;
+    const key = `smart-wallet:usdc-rate:${windowStart}`;
+    const set = await readRate(key);
+    if (set) return set;
+    const ngnPerUsd = await deps.fx.ngnPerUsd().catch(() => null);
+    if (ngnPerUsd) {
+      const fresh: Rate = { ngnPerUsd, at: windowStart };
+      if (await redis.setIfNotExists(key, JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000))) {
+        await redis.set('smart-wallet:usdc-rate:last', JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000)).catch(() => undefined);
+      }
+      return (await readRate(key)) ?? fresh;
+    }
+    const last = await readRate('smart-wallet:usdc-rate:last');
+    return last && t - last.at < RATE_KEEP_MS ? last : null;
+  }
+
+  /**
+   * The rate ride prices are shown at in USDC (+ the partner's fee): set once
+   * per half hour (on the hour and at half past), the same for every rider,
+   * shown only to a rider whose wallet is made. No rate: naira only.
+   */
+  async function usdcRate(user: User) {
+    if (!allowed(user)) return { enabled: false as const };
+    const [w, rate] = await Promise.all([walletOf(user.id), windowRate()]);
+    const windowStart = Math.floor(now().getTime() / USDC_RATE_WINDOW_MS) * USDC_RATE_WINDOW_MS;
+    return {
+      enabled: true as const,
+      show: w?.status === 'READY' && rate !== null,
+      ngnPerUsd: rate?.ngnPerUsd ?? null,
+      feePercent: config.usdcFeePercent,
+      setAt: rate ? new Date(rate.at).toISOString() : null,
+      nextAt: new Date(windowStart + USDC_RATE_WINDOW_MS).toISOString(),
+    };
   }
 
   /** Builds a move for the passkey to sign. */
@@ -517,7 +591,7 @@ export function createSmartWallet(deps: SmartWalletDeps) {
     }
   }
 
-  return { allowed, summary, create, prepare, submit, move, runJobs };
+  return { allowed, summary, usdcRate, create, prepare, submit, move, runJobs };
 }
 
 export type SmartWallet = ReturnType<typeof createSmartWallet>;

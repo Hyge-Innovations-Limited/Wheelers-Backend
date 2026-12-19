@@ -49,6 +49,8 @@ export interface SmartWalletConfig {
   testers: ReadonlySet<string>;
   swap: boolean;
   ridePay: boolean;
+  /** The partner's fee on a ride paid in USDC, in percent (CRYPTO_USDC_FEE_PERCENT, default 1). Shown in the USDC price; the partner keeps it. */
+  usdcFeePercent: number;
   explorerBase: string;
   /** Relayer limits: the most one transaction may cost, and moves per wallet per day. */
   maxFeeStroops: number;
@@ -104,6 +106,8 @@ export function smartWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
   const xlm = toUnits((env.CRYPTO_XLM_DAILY ?? '4000').trim());
   if (!usdc || !xlm) return off('CRYPTO_USDC_DAILY and CRYPTO_XLM_DAILY must be whole numbers above 0');
   const on = (v: string | undefined) => (v ?? 'off').trim().toLowerCase() === 'on';
+  const fee = Number((env.CRYPTO_USDC_FEE_PERCENT ?? '1').trim());
+  if (!Number.isFinite(fee) || fee < 0 || fee > 10) return off('CRYPTO_USDC_FEE_PERCENT must be a number from 0 to 10');
   return {
     mode: raw,
     network,
@@ -120,6 +124,7 @@ export function smartWalletConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     testers: new Set((env.CRYPTO_WALLET_TESTERS ?? '').split(/[,\s]+/).filter(Boolean).map(phoneKey)),
     swap: on(env.CRYPTO_SWAP),
     ridePay: on(env.CRYPTO_RIDE_PAY),
+    usdcFeePercent: fee,
     explorerBase: `https://stellar.expert/explorer/${network === 'mainnet' ? 'public' : 'testnet'}`,
     maxFeeStroops: 5 * 10_000_000,
     movesPerDay: 40,

@@ -191,6 +191,7 @@ import { createSorobanRpc } from "./smart-wallet/rpc";
 import { createChain } from "./smart-wallet/chain";
 import { createSmartWallet, redisSequence } from "./smart-wallet/service";
 import { handleSmartWalletRoute } from "./smart-wallet/routes";
+import { createFx } from "./smart-wallet/fx";
 import { setMainnetWallet } from "./stellar-mainnet/registry";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
@@ -828,9 +829,9 @@ async function bootstrap(): Promise<void> {
           usedSequence: sequence.used,
           horizonUrl: smartWalletConfig.horizonUrl,
         });
-        // The naira figure only: market prices from the public network, read-only.
+        // XLM's dollar price from the public network, read-only; naira per dollar from fx.ts (the market crypto apps use).
         const prices = mainnetPrices ?? createMainnetPrices(createMainnetHorizon("https://horizon.stellar.org"));
-        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, origins: passkeyOrigins, rpId: passkeyRpId });
+        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, fx: createFx(), origins: passkeyOrigins, rpId: passkeyRpId });
       })()
     : null;
   if (smartWalletConfig && smartWallet) {
