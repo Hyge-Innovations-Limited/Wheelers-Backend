@@ -99,6 +99,8 @@ test('the licence name replaces a missing or email-made account name, never a ty
   assert.equal(licenceAccountName({ name: 'Ezekennedy', email }, 'KENNEDY  EZE'), 'Kennedy Eze');
   assert.equal(licenceAccountName({ name: 'Eze Kennedy', email }, "kennedy o'neil-eze"), "Kennedy O'Neil-Eze");
   assert.equal(licenceAccountName({ name: 'Ezekennedy', email }, 'Kennedy McEze'), 'Kennedy McEze', 'mixed case kept as typed');
+  assert.equal(licenceAccountName({ name: 'Ezekennedy', email }, 'Madu Kennth IKECHUKWU'), 'Madu Kennth Ikechukwu', 'one word in capitals is tidied too');
+  assert.equal(licenceAccountName({ name: 'Ezekennedy', email }, "Kennedy McEze O'NEIL"), "Kennedy McEze O'Neil", 'each word on its own');
   assert.equal(licenceAccountName({ name: 'Ken E', email }, 'Kennedy Eze'), null, 'a name they typed stays');
 });
 

@@ -55,15 +55,22 @@ export async function loadLearnedNames(): Promise<number> {
 
 /**
  * The account name a licence gives: the licence name when the account has no
- * name or still has the one we made from the email. All capitals or all small
- * letters are tidied ("JOHN NDUBUISI" → "John Ndubuisi"); otherwise as typed.
+ * name or still has the one we made from the email. Each word in all capitals
+ * or all small letters is tidied ("Madu Kenneth IKECHUKWU" → "Madu Kenneth
+ * Ikechukwu", "JOHN NDUBUISI" → "John Ndubuisi"); a word in mixed case
+ * ("McEze") is kept as typed.
  */
+/** One word: all capitals or all small → capitalised after each start, ' and -; mixed case left alone. */
+function tidyWord(word: string): string {
+  if (word !== word.toUpperCase() && word !== word.toLowerCase()) return word;
+  return word.toLowerCase().replace(/(^|['’-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toUpperCase());
+}
+
 export function licenceAccountName(user: { name: string | null; email: string | null }, legalName: string): string | null {
   if (user.name?.trim() && !isEmailMadeName(user.name, user.email)) return null;
   const name = legalName.replace(/\s+/g, ' ').trim();
   if (!name) return null;
-  const oneCase = name === name.toUpperCase() || name === name.toLowerCase();
-  return oneCase ? name.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toUpperCase()) : name;
+  return name.split(' ').map(tidyWord).join(' ');
 }
 
 export interface NameChange {
