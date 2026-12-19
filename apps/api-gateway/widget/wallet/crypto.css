@@ -1,48 +1,45 @@
 /* The crypto wallet page: what wallet.css does not already have. The app's
- * Crypto tab (Wheelersapp components/crypto-wallet-body.tsx); change both together. */
+ * Crypto tab (Wheelersapp components/crypto-wallet-body.tsx, components/own-wallet-bits.tsx); change both together. */
 
 .coins { display: flex; gap: 6px; }
-.coin { width: 36px; height: 36px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; font-weight: 700; font-size: 15px; }
-.coin.sm { width: 30px; height: 30px; border-radius: 15px; font-size: 13px; flex: none; }
+.coin { position: relative; width: 36px; height: 36px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; font-weight: 700; font-size: 15px; flex: none; }
+.coin.sm { width: 30px; height: 30px; border-radius: 15px; font-size: 13px; }
+.coin.xs { width: 18px; height: 18px; border-radius: 9px; font-size: 10px; }
+.coin.chain { width: 22px; height: 22px; border-radius: 11px; font-size: 11px; }
 .coin.usdc { background: #2775CA; }
-.coin.xlm { background: #111111; }
+.coin.xlm, .coin.stellar { background: #111111; }
+.card.ink .coin.xlm { box-shadow: inset 0 0 0 1.5px var(--ink-line); }
+.coin.sol, .coin.solana { background: #7B3FE4; }
+.coin.eth { background: #627EEA; }
+.coin.base { background: #0052FF; }
+/* USDC carries its chain's mark, so USDC on Base and USDC on Solana don't look the same. */
+.coin .badge { position: absolute; right: -3px; bottom: -3px; width: 14px; height: 14px; border-radius: 7px; font-size: 8px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; box-shadow: 0 0 0 1.5px var(--bg); }
 
 .worth { font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 47px; letter-spacing: -1.5px; color: var(--orange); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.center .worth { font-size: 40px; line-height: 44px; }
-.card.center { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.tab { font-variant-numeric: tabular-nums; }
+.pill { padding: 4px 10px; border-radius: 999px; background: var(--soft); font-weight: 700; font-size: 12px; }
+.row-card.strong { border-color: var(--orange); background: var(--orange-soft); }
 .pair { display: flex; gap: 10px; width: 100%; }
 .pair > * { flex: 1; min-width: 0; }
-.figure { font-family: var(--display); font-weight: 800; font-size: 22px; line-height: 25px; font-variant-numeric: tabular-nums; }
-.tab { font-variant-numeric: tabular-nums; }
-.good { color: var(--good); font-weight: 700; }
-.bad { color: var(--bad); }
-.pill { padding: 4px 10px; border-radius: 999px; background: var(--soft); font-weight: 700; font-size: 12px; }
 
-button.card { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
-.row-card.strong { border-color: var(--orange); background: var(--orange-soft); }
-.chev { color: var(--muted); font-size: 22px; line-height: 1; }
-
-.coin-row, .move-row, .phone-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
-.coin-row + .coin-row, .move-row + .move-row, .phone-row + .phone-row { border-top: 1px solid var(--line); }
+#chains { display: flex; flex-direction: column; gap: 14px; }
+.chain-head { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
+.coin-row, .move-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.chain-head + .coin-row, .coin-row + .coin-row, .move-row + .move-row { border-top: 1px solid var(--line); }
+a.move-row { color: inherit; text-decoration: none; }
 .grow { flex: 1; min-width: 0; }
 .right { text-align: right; flex: none; }
+.one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .move-icon { width: 32px; height: 32px; border-radius: 16px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; }
-
-.address { font-family: var(--display); font-weight: 700; font-size: 17px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; letter-spacing: 0.02em; margin: 0; }
-.card.warn { display: flex; gap: 10px; }
+.bad { color: var(--bad); }
 
 .tabs { display: flex; background: var(--line); border-radius: 12px; padding: 3px; }
-.tabs button { flex: 1; border: 0; background: transparent; padding: 9px 0; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; color: var(--muted); }
+.tabs button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; background: transparent; padding: 8px 0; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; color: var(--muted); cursor: pointer; }
 .tabs button[aria-selected="true"] { background: var(--bg); color: var(--ink); }
 
-.card.lines { padding-top: 4px; padding-bottom: 4px; }
-.line { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; }
-.line + .line { border-top: 1px solid var(--line); }
-
-.small-btn { height: 40px; padding: 0 16px; border-radius: 12px; border: 2px solid var(--ink); background: transparent; font: inherit; font-weight: 700; font-size: 14px; color: var(--ink); flex: none; }
-.small-btn.go { background: var(--orange); border-color: var(--orange); }
-.small-btn.danger { border-color: var(--bad); color: var(--bad); }
-.small-btn[disabled] { opacity: .45; }
-a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.address { font-family: var(--display); font-weight: 700; font-size: 17px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; letter-spacing: 0.02em; margin: 0; }
 .qr { display: block; width: 200px; height: 200px; margin: 4px auto 12px; image-rendering: pixelated; border-radius: 12px; background: #fff; }
 [data-view="receive"] .card.state-box { padding: 16px; }
+#notes { display: flex; flex-direction: column; gap: 10px; }
+.note { display: flex; gap: 10px; align-items: flex-start; padding: 14px; border-radius: 16px; background: var(--orange-soft); }
+.note svg { width: 20px; height: 20px; flex: none; color: var(--orange-ink); }
