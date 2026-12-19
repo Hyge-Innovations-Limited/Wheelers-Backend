@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["trip-escrow", "trip-split", "driver-reputation"]
+# Own workspace (soroban-sdk 28 for OpenZeppelin stellar-accounts).
+exclude = ["smart-wallet"]
 
 [workspace.dependencies]
 soroban-sdk = "=29.0.1"

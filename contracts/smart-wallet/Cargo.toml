@@ -1,0 +1,25 @@
+# Passkey smart wallet (19 Dec 2026). Its own workspace: OpenZeppelin's audited
+# stellar-accounts 0.8.0 needs soroban-sdk 28, the other contracts use 29.
+[workspace]
+resolver = "2"
+members = ["wallet", "webauthn-verifier", "spending-limit-policy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+soroban-sdk = "28.0.0"
+stellar-accounts = "=0.8.0"
+p256 = { version = "0.13.2", features = ["ecdsa"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true
