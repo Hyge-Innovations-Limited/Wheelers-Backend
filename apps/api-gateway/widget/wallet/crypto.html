@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#FEFAEF">
+<meta name="format-detection" content="telephone=no">
+<link rel="preload" href="../shared/fonts/BricolageGrotesque_800ExtraBold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="wallet.css">
+<link rel="stylesheet" href="crypto.css">
+<title>Crypto wallet · Wheelers</title>
+</head>
+<body>
+<!-- The app's Crypto tab and its screens (Wheelersapp components/crypto-wallet-body.tsx, app/crypto-wallet/*). -->
+<div class="shell">
+  <button class="back" id="back" type="button" hidden aria-label="Back"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="48" d="M328 112L184 256l144 144"/></svg></button>
+
+  <section data-view="loading">
+    <div class="head"><h1 class="title">Crypto wallet</h1></div>
+    <div class="card ink feature"><div class="state-box"><span class="spinner"></span></div></div>
+  </section>
+
+  <section data-view="fatal" hidden>
+    <div class="outcome">
+      <div class="outcome-icon bad"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="44" d="M256 120v170"/><circle cx="256" cy="376" r="28" fill="currentColor"/></svg></div>
+      <h1 class="title center">Link problem</h1>
+      <p class="body muted center" id="fatal-message"></p>
+      <p class="small muted center">Go back to WhatsApp and ask for your crypto wallet again for a fresh link.</p>
+    </div>
+  </section>
+
+  <!-- This browser can't use Face ID or a fingerprint (WhatsApp's own browser on some phones). -->
+  <section data-view="no-passkeys" hidden>
+    <div class="outcome">
+      <div class="outcome-icon"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M336 208v-95a80 80 0 00-160 0v95"/><rect x="96" y="208" width="320" height="272" rx="48" fill="none" stroke="currentColor" stroke-width="32"/></svg></div>
+      <h1 class="title center" id="np-title">Open in Chrome to use your fingerprint</h1>
+      <p class="body muted center">This browser can't use your fingerprint or Face ID.</p>
+    </div>
+    <a class="btn dark" id="np-open" href="#">Open in Chrome</a>
+    <button class="btn ghost" type="button" id="np-copy">Copy link</button>
+  </section>
+
+  <!-- First time: the wallet is made with Face ID. -->
+  <section data-view="create" hidden>
+    <div class="head"><h1 class="title">Crypto wallet</h1></div>
+    <div class="card ink feature">
+      <div class="coins"><span class="coin usdc">$</span><span class="coin xlm">✦</span></div>
+      <p class="heading on-ink">Your crypto wallet</p>
+      <p class="small on-ink-muted" id="create-lede">Only your Face ID can move these coins. Wheelers can't.</p>
+      <button class="btn" type="button" id="create-go">Create with Face ID</button>
+    </div>
+    <p class="small bad" id="create-error" role="alert" hidden></p>
+    <p class="small muted">Lose every phone and your Apple or Google account, and these coins are gone.</p>
+  </section>
+
+  <!-- Being made (a few seconds). -->
+  <section data-view="making" hidden>
+    <div class="head"><h1 class="title">Crypto wallet</h1></div>
+    <div class="card"><div class="state-box"><span class="spinner"></span><p class="body-bold">Making your wallet…</p><p class="small muted">A few seconds. Wheelers pays the fee.</p></div></div>
+  </section>
+
+  <!-- The wallet PIN: entered before a passkey or the wallet is made here (a link can be forwarded; a PIN can't). -->
+  <section data-view="pin" hidden>
+    <div class="pin-head"><span class="pin-label">WALLET PIN</span><button class="pin-cancel" type="button" data-back="create" aria-label="Close">Cancel</button></div>
+    <div class="pin-copy"><h1 class="pin-title">Enter your wallet PIN</h1><p class="pin-body">To set up your crypto wallet here.</p></div>
+    <div class="dots" id="pin-dots"><i></i><i></i><i></i><i></i></div>
+    <p class="pinmsg" id="pin-msg" aria-live="polite"></p>
+    <div class="pad" data-pad="pin"></div>
+  </section>
+
+  <section data-view="create-pin" hidden>
+    <div class="pin-head"><span class="pin-label">WALLET PIN</span><button class="pin-cancel" type="button" data-back="create" aria-label="Close">Cancel</button></div>
+    <div class="pin-copy"><h1 class="pin-title" id="cp-title">Create your wallet PIN</h1><p class="pin-body" id="cp-lede">Four digits. Nobody can set up your wallet without it.</p></div>
+    <div class="dots" id="cp-dots"><i></i><i></i><i></i><i></i></div>
+    <p class="pinmsg" id="cp-msg" aria-live="polite"></p>
+    <div class="pad" data-pad="create"></div>
+  </section>
+
+  <!-- The wallet. -->
+  <section data-view="home" hidden>
+    <div class="head"><h1 class="title">Crypto wallet</h1><span class="pill" id="testnet" hidden>Testnet</span></div>
+    <div class="card ink feature">
+      <span class="small on-ink-muted">Balance</span>
+      <span class="worth" id="worth">₦—</span>
+      <div class="pair">
+        <button class="btn md" type="button" data-go="receive">Receive</button>
+        <button class="btn md on-ink" type="button" data-go="send">Send</button>
+      </div>
+    </div>
+    <div class="card" id="coins"></div>
+    <button class="card row-card strong" type="button" id="update-row" data-go="update" hidden>
+      <div class="row-copy"><p class="body-bold" id="update-title">Wallet update ready</p><p class="small muted" id="update-sub">Same address, same coins</p></div><span class="chev">›</span>
+    </button>
+    <div class="card row-card" id="rate-row" hidden>
+      <div class="row-copy"><p class="body-bold">Rides in USDC</p><p class="small muted" id="rate-sub"></p></div><span class="body-bold tab" id="rate-value"></span>
+    </div>
+    <button class="card row-card" type="button" data-go="phones">
+      <div class="row-copy"><p class="body-bold">Phones that can sign</p><p class="small muted" id="phones-sub" hidden></p></div><span class="body-bold" id="phones-count">1</span><span class="chev">›</span>
+    </button>
+    <div class="section">
+      <p class="label">RECENT</p>
+      <div class="card" id="history"><p class="small muted">Nothing yet.</p></div>
+    </div>
+    <a class="small muted center link" id="explorer" target="_blank" rel="noopener noreferrer"></a>
+  </section>
+
+  <section data-view="receive" hidden>
+    <div class="head"><h1 class="title">Receive</h1></div>
+    <div class="card state-box">
+      <p class="small-bold muted">Your wallet address</p>
+      <p class="address" id="address"></p>
+      <div class="pair">
+        <button class="btn md dark" type="button" id="copy-address">Copy</button>
+        <button class="btn md ghost" type="button" id="share-address">Share</button>
+      </div>
+    </div>
+    <div class="card soft warn"><p class="small">Send on Stellar only. Some exchanges can't send to an address starting with C.</p></div>
+  </section>
+
+  <section data-view="send" hidden>
+    <div class="head"><h1 class="title">Send</h1></div>
+    <div class="tabs" role="tablist" id="coin-tabs">
+      <button type="button" role="tab" data-coin="USDC" aria-selected="true">USDC</button>
+      <button type="button" role="tab" data-coin="XLM" aria-selected="false">XLM</button>
+    </div>
+    <div class="field">
+      <label class="field-label" for="to">To</label>
+      <input class="input" id="to" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="A Stellar address, G… or C…">
+    </div>
+    <div class="field">
+      <label class="field-label" for="amount" id="amount-label">Amount · USDC</label>
+      <input class="input" id="amount" inputmode="decimal" autocomplete="off" placeholder="0">
+      <p class="field-hint" id="amount-hint"></p>
+      <button class="link small-bold" type="button" id="max">Max</button>
+    </div>
+    <div class="card lines">
+      <div class="line"><span class="small muted">Fee</span><span class="small-bold">Free</span></div>
+      <div class="line"><span class="small muted">Left today</span><span class="small-bold tab" id="left-today"></span></div>
+    </div>
+    <p class="small bad" id="send-error" role="alert" hidden></p>
+    <button class="btn" type="button" id="send-go" disabled>Continue</button>
+  </section>
+
+  <section data-view="confirm" hidden>
+    <div class="head"><h1 class="title">Confirm</h1></div>
+    <div class="card ink feature center">
+      <span class="small on-ink-muted">You're sending</span>
+      <span class="worth" id="c-amount"></span>
+      <span class="small on-ink-muted" id="c-ngn"></span>
+    </div>
+    <div class="card lines">
+      <div class="line"><span class="small muted">To</span><span class="small-bold tab" id="c-to"></span></div>
+      <div class="line"><span class="small muted">Network</span><span class="small-bold">Stellar</span></div>
+      <div class="line"><span class="small muted">Fee</span><span class="small-bold">Free</span></div>
+    </div>
+    <p class="small muted center">Sent coins can't be brought back.</p>
+    <p class="small bad" id="confirm-error" role="alert" hidden></p>
+    <button class="btn" type="button" id="confirm-go">Confirm with Face ID</button>
+    <button class="btn ghost" type="button" data-back="send">Cancel</button>
+  </section>
+
+  <section data-view="done" hidden>
+    <div class="outcome" aria-live="polite">
+      <div class="outcome-icon" id="done-icon"><span class="spinner lg"></span></div>
+      <h1 class="title center" id="done-title"></h1>
+      <p class="body muted center" id="done-text"></p>
+    </div>
+    <a class="link small-bold center" id="done-tx" target="_blank" rel="noopener noreferrer" hidden>View on Stellar</a>
+    <button class="btn" type="button" id="done-ok">Done</button>
+  </section>
+
+  <section data-view="phones" hidden>
+    <div class="head"><h1 class="title">Phones</h1></div>
+    <p class="small muted" id="phones-lede">These phones can move your coins with Face ID or fingerprint.</p>
+    <div class="card" id="phones-list"></div>
+    <p class="small muted">A new phone waits 24 hours. Didn't add it? Tap Cancel.</p>
+    <p class="small good" id="phones-note" hidden></p>
+    <p class="small bad" id="phones-error" role="alert" hidden></p>
+    <div class="card section">
+      <p class="body-bold">Add a phone</p>
+      <div id="phones-others"></div>
+    </div>
+  </section>
+
+  <!-- One tap before Face ID: browsers open the passkey prompt only straight from a tap. -->
+  <section data-view="approve" hidden>
+    <div class="outcome">
+      <div class="outcome-icon"><svg viewBox="0 0 512 512" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="32" d="M336 208v-95a80 80 0 00-160 0v95"/><rect x="96" y="208" width="320" height="272" rx="48" fill="none" stroke="currentColor" stroke-width="32"/></svg></div>
+      <h1 class="title center" id="ap-title"></h1>
+      <p class="body muted center" id="ap-text"></p>
+    </div>
+    <button class="btn" type="button" id="ap-go"></button>
+    <button class="btn ghost" type="button" id="ap-cancel">Cancel</button>
+  </section>
+
+  <section data-view="update" hidden>
+    <div class="head"><h1 class="title">Update wallet</h1></div>
+    <div class="pair">
+      <div class="card center"><p class="small muted">Now</p><p class="figure" id="v-now"></p></div>
+      <div class="card soft center"><p class="small muted">New</p><p class="figure" id="v-new"></p></div>
+    </div>
+    <div class="card lines">
+      <div class="line"><span class="small">✓ Same address, same coins</span></div>
+      <div class="line"><span class="small" id="u-who">✓ Only your Face ID can approve it</span></div>
+      <div class="line"><span class="small" id="u-when"></span></div>
+    </div>
+    <p class="small bad" id="update-error" role="alert" hidden></p>
+    <button class="btn" type="button" id="update-go"></button>
+  </section>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="common.js"></script>
+<script src="crypto.js"></script>
+</body>
+</html>

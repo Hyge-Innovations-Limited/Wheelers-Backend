@@ -140,7 +140,8 @@ const PAGE_TOKEN_TYPE = 'wheelers.wallet.page';
  * from the rider's own wallet — never out — so it carries no PIN and may live
  * as long as a booking does.
  */
-export type WalletPageScope = 'deposit' | 'withdraw' | 'ride' | 'trip';
+/** 'crypto': the crypto wallet page (19 Dec 2026). Anything that moves coins is signed by a passkey; making a passkey or the wallet there needs the wallet PIN. */
+export type WalletPageScope = 'deposit' | 'withdraw' | 'ride' | 'trip' | 'crypto';
 
 /**
  * 'trip' opens the Trip chat page for ONE ride: the chat with the driver, and
@@ -233,7 +234,7 @@ export function verifyWalletPageToken(
   if (typeof sub !== 'string' || sub.length === 0) {
     throw new Error('Page token is missing subject.');
   }
-  if (scope !== 'deposit' && scope !== 'withdraw' && scope !== 'ride' && scope !== 'trip') {
+  if (scope !== 'deposit' && scope !== 'withdraw' && scope !== 'ride' && scope !== 'trip' && scope !== 'crypto') {
     throw new Error('Page token scope is invalid.');
   }
   if (scope === 'trip' && (typeof rid !== 'string' || rid.length === 0)) {

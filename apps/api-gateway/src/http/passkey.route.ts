@@ -71,6 +71,62 @@ async function takeOnce(redis: RedisClient, key: string): Promise<string | null>
   return value;
 }
 
+/** A challenge to make a passkey with, for this person (also used by the crypto wallet page). */
+export async function registrationOptions(
+  redis: RedisClient,
+  user: { id: string; phone?: string | null; email?: string | null; name?: string | null },
+): Promise<Record<string, unknown>> {
+  const existing = await prisma.passkey.findMany({ where: { userId: user.id }, select: { credentialId: true, transports: true } });
+  const options = await generateRegistrationOptions({
+    rpName: 'Wheelers',
+    rpID: rpId(),
+    userID: new TextEncoder().encode(user.id),
+    userName: user.phone ?? user.email ?? user.id,
+    userDisplayName: user.name ?? 'Wheelers',
+    attestationType: 'none',
+    // The same phone twice is one passkey.
+    excludeCredentials: existing.map((p) => ({ id: p.credentialId, transports: p.transports as never })),
+    authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+  });
+  await redis.set(regKey(user.id), options.challenge, CHALLENGE_TTL_SECONDS);
+  return options as unknown as Record<string, unknown>;
+}
+
+/** The phone's answer to registrationOptions, checked and kept. The challenge works once. */
+export async function keepRegistration(
+  redis: RedisClient,
+  userId: string,
+  response: Record<string, unknown> | null,
+  deviceName: string | null,
+): Promise<{ ok: true; id: string; credentialId: string; deviceName: string | null; createdAt: Date } | { ok: false; status: number; code: string; message: string }> {
+  const expectedChallenge = await takeOnce(redis, regKey(userId));
+  if (!expectedChallenge || !response) return { ok: false, status: 400, code: 'PASSKEY_EXPIRED', message: 'That took too long. Try making the passkey again.' };
+  const result = await verifyRegistrationResponse({
+    response: response as never,
+    expectedChallenge,
+    expectedOrigin: origins(),
+    expectedRPID: rpId(),
+    requireUserVerification: true,
+  }).catch(() => ({ verified: false as const, registrationInfo: undefined }));
+  if (!result.verified || !result.registrationInfo) return { ok: false, status: 400, code: 'PASSKEY_REFUSED', message: 'The passkey could not be set up. Please try again.' };
+  const { credential } = result.registrationInfo;
+  const saved = await prisma.passkey.upsert({
+    where: { credentialId: credential.id },
+    create: {
+      userId,
+      credentialId: credential.id,
+      publicKey: Buffer.from(credential.publicKey),
+      counter: BigInt(credential.counter),
+      transports: credential.transports ?? [],
+      deviceName,
+    },
+    update: {},
+  });
+  if (saved.userId !== userId) return { ok: false, status: 409, code: 'PASSKEY_TAKEN', message: 'That passkey belongs to another account.' };
+  logActivity({ userId, eventType: 'passkey_created', metadata: { device: deviceName } });
+  return { ok: true, id: saved.id, credentialId: saved.credentialId, deviceName: saved.deviceName, createdAt: saved.createdAt };
+}
+
 export async function handlePasskeyRoute(req: IncomingMessage, res: ServerResponse, deps: PasskeyDeps, url: URL): Promise<boolean> {
   const path = url.pathname;
   const isPasskeyPath = path.startsWith('/auth/passkey/') || path === '/auth/passkeys' || path.startsWith('/auth/passkeys/');
@@ -156,20 +212,7 @@ export async function handlePasskeyRoute(req: IncomingMessage, res: ServerRespon
     }
 
     if (path === '/auth/passkey/register/options' && req.method === 'POST') {
-      const existing = await prisma.passkey.findMany({ where: { userId: user.id }, select: { credentialId: true, transports: true } });
-      const options = await generateRegistrationOptions({
-        rpName: 'Wheelers',
-        rpID: rpId(),
-        userID: new TextEncoder().encode(user.id),
-        userName: user.phone ?? user.email ?? user.id,
-        userDisplayName: user.name ?? 'Wheelers',
-        attestationType: 'none',
-        // The same phone twice is one passkey.
-        excludeCredentials: existing.map((p) => ({ id: p.credentialId, transports: p.transports as never })),
-        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-      });
-      await deps.redisClient.set(regKey(user.id), options.challenge, CHALLENGE_TTL_SECONDS);
-      sendJson(res, 200, options as unknown as Record<string, unknown>);
+      sendJson(res, 200, await registrationOptions(deps.redisClient, user));
       return true;
     }
 
@@ -177,41 +220,12 @@ export async function handlePasskeyRoute(req: IncomingMessage, res: ServerRespon
       const body = await readJsonBody(req).catch(() => null);
       const response = isRecord(body) && isRecord(body['response']) ? (body['response'] as Record<string, unknown>) : null;
       const deviceName = (isRecord(body) ? getString(body, 'deviceName') : undefined)?.trim().slice(0, 60) || null;
-      const expectedChallenge = await takeOnce(deps.redisClient, regKey(user.id));
-      if (!expectedChallenge || !response) {
-        refuse(res, 400, 'PASSKEY_EXPIRED', 'That took too long. Try making the passkey again.');
+      const kept = await keepRegistration(deps.redisClient, user.id, response, deviceName);
+      if (!kept.ok) {
+        refuse(res, kept.status, kept.code, kept.message);
         return true;
       }
-      const result = await verifyRegistrationResponse({
-        response: response as never,
-        expectedChallenge,
-        expectedOrigin: origins(),
-        expectedRPID: rpId(),
-        requireUserVerification: true,
-      }).catch(() => ({ verified: false as const, registrationInfo: undefined }));
-      if (!result.verified || !result.registrationInfo) {
-        refuse(res, 400, 'PASSKEY_REFUSED', 'The passkey could not be set up. Please try again.');
-        return true;
-      }
-      const { credential } = result.registrationInfo;
-      const saved = await prisma.passkey.upsert({
-        where: { credentialId: credential.id },
-        create: {
-          userId: user.id,
-          credentialId: credential.id,
-          publicKey: Buffer.from(credential.publicKey),
-          counter: BigInt(credential.counter),
-          transports: credential.transports ?? [],
-          deviceName,
-        },
-        update: {},
-      });
-      if (saved.userId !== user.id) {
-        refuse(res, 409, 'PASSKEY_TAKEN', 'That passkey belongs to another account.');
-        return true;
-      }
-      logActivity({ userId: user.id, eventType: 'passkey_created', metadata: { device: deviceName } });
-      sendJson(res, 200, { id: saved.id, deviceName: saved.deviceName, createdAt: saved.createdAt.toISOString() });
+      sendJson(res, 200, { id: kept.id, deviceName: kept.deviceName, createdAt: kept.createdAt.toISOString() });
       return true;
     }
 

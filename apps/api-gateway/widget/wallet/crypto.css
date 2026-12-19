@@ -1,0 +1,46 @@
+/* The crypto wallet page: what wallet.css does not already have. The app's
+ * Crypto tab (Wheelersapp components/crypto-wallet-body.tsx); change both together. */
+
+.coins { display: flex; gap: 6px; }
+.coin { width: 36px; height: 36px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; color: #FFFFFF; font-weight: 700; font-size: 15px; }
+.coin.sm { width: 30px; height: 30px; border-radius: 15px; font-size: 13px; flex: none; }
+.coin.usdc { background: #2775CA; }
+.coin.xlm { background: #111111; }
+
+.worth { font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 47px; letter-spacing: -1.5px; color: var(--orange); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.center .worth { font-size: 40px; line-height: 44px; }
+.card.center { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pair { display: flex; gap: 10px; width: 100%; }
+.pair > * { flex: 1; min-width: 0; }
+.figure { font-family: var(--display); font-weight: 800; font-size: 22px; line-height: 25px; font-variant-numeric: tabular-nums; }
+.tab { font-variant-numeric: tabular-nums; }
+.good { color: var(--good); font-weight: 700; }
+.bad { color: var(--bad); }
+.pill { padding: 4px 10px; border-radius: 999px; background: var(--soft); font-weight: 700; font-size: 12px; }
+
+button.card { width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.row-card.strong { border-color: var(--orange); background: var(--orange-soft); }
+.chev { color: var(--muted); font-size: 22px; line-height: 1; }
+
+.coin-row, .move-row, .phone-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.coin-row + .coin-row, .move-row + .move-row, .phone-row + .phone-row { border-top: 1px solid var(--line); }
+.grow { flex: 1; min-width: 0; }
+.right { text-align: right; flex: none; }
+.move-icon { width: 32px; height: 32px; border-radius: 16px; background: var(--soft); display: inline-flex; align-items: center; justify-content: center; flex: none; font-weight: 700; }
+
+.address { font-family: var(--display); font-weight: 700; font-size: 17px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; letter-spacing: 0.02em; margin: 0; }
+.card.warn { display: flex; gap: 10px; }
+
+.tabs { display: flex; background: var(--line); border-radius: 12px; padding: 3px; }
+.tabs button { flex: 1; border: 0; background: transparent; padding: 9px 0; border-radius: 10px; font: inherit; font-weight: 700; font-size: 13px; color: var(--muted); }
+.tabs button[aria-selected="true"] { background: var(--bg); color: var(--ink); }
+
+.card.lines { padding-top: 4px; padding-bottom: 4px; }
+.line { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.line + .line { border-top: 1px solid var(--line); }
+
+.small-btn { height: 40px; padding: 0 16px; border-radius: 12px; border: 2px solid var(--ink); background: transparent; font: inherit; font-weight: 700; font-size: 14px; color: var(--ink); flex: none; }
+.small-btn.go { background: var(--orange); border-color: var(--orange); }
+.small-btn.danger { border-color: var(--bad); color: var(--bad); }
+.small-btn[disabled] { opacity: .45; }
+a.btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
