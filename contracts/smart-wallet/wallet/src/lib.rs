@@ -40,9 +40,16 @@ pub const UPGRADE_DELAY_SECS: u64 = 48 * 60 * 60;
 /// Most pending phone changes at once (keeps storage and loops small).
 pub const MAX_PENDING: u32 = 5;
 
-/// About 30 days and 170 days in ledgers (5 s each); 170 days is under the network's maximum.
+/// About 30 and 120 days in ledgers (5 s each). Only this wallet's own
+/// entry: the shared wallet code is kept alive by Wheelers separately
+/// (extending it from here made the first wallet pay ~380 XLM on Testnet).
 const TTL_THRESHOLD: u32 = 518_400;
-const TTL_EXTEND_TO: u32 = 2_937_600;
+const TTL_EXTEND_TO: u32 = 2_073_600;
+
+fn extend_instance(e: &Env) {
+    e.deployer()
+        .extend_ttl_for_contract_instance(e.current_contract_address(), TTL_THRESHOLD, TTL_EXTEND_TO);
+}
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -216,7 +223,7 @@ impl SmartWallet {
         store.set(&Key::SelfRule, &settings.id);
         store.set(&Key::Version, &1u32);
         store.set(&Key::NextChangeId, &1u32);
-        store.extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        extend_instance(e);
     }
 
     /// The context rule ids, one per coin in constructor order, then settings.
@@ -344,9 +351,9 @@ impl SmartWallet {
         Upgraded { wasm_hash: up.wasm_hash, version }.publish(e);
     }
 
-    /// Keeps the wallet's data alive on the network (anyone may pay for it).
+    /// Keeps the wallet's own entry alive on the network (anyone may pay for it).
     pub fn extend_ttl(e: &Env) {
-        e.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        extend_instance(e);
     }
 }
 
