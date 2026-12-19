@@ -2997,3 +2997,58 @@ model AdminNotificationSetting {
   @@unique([adminId, kind])
   @@index([kind, on])
 }
+
+/// Own-key crypto wallet (19 Dec 2026, plan memory/plans/2026-12-19-own-key-wallets.md): the rider's
+/// phone holds the 12 words; Wheelers keeps only the public addresses, each proven by a signature.
+/// One row per rider per network ("test" or "main").
+model CryptoOwnWallet {
+  id        String    @id @default(uuid())
+  userId    String
+  network   String
+  /// When the wallet first held $3 (CRYPTO_MIN_FIRST_DEPOSIT_USD); sending is off before that.
+  startedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([userId, network])
+}
+
+/// A rider's public address on one chain ("stellar", "solana" or "base"). Never a key.
+model CryptoAddress {
+  id        String   @id @default(uuid())
+  userId    String
+  chain     String
+  network   String
+  address   String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, chain, network])
+  @@unique([chain, network, address])
+}
+
+/// A send the rider signed on their phone and we passed to the network (we never sign).
+model CryptoSend {
+  id        String    @id @default(uuid())
+  userId    String
+  chain     String
+  network   String
+  /// "send", or "enable-usdc" (Stellar: the account starts holding USDC; nothing leaves it but the fee).
+  kind      String    @default("send")
+  /// USDC, XLM, SOL or ETH.
+  coin      String
+  /// In the coin's smallest unit on that chain.
+  units     String
+  toAddress String
+  txHash    String
+  /// SUBMITTED, SUCCESS or FAILED.
+  status    String    @default("SUBMITTED")
+  error     String?
+  requestId String?
+  createdAt DateTime  @default(now())
+  settledAt DateTime?
+
+  @@unique([userId, requestId])
+  @@unique([chain, network, txHash])
+  @@index([userId, network, createdAt])
+  @@index([status, createdAt])
+}

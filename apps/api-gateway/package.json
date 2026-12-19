@@ -24,6 +24,7 @@
     "@wheleers/kafka-schemas": "0.0.1",
     "@wheleers/payments": "*",
     "@wheleers/ride-service": "0.0.1",
+    "ethers": "^6.15.0",
     "exceljs": "^4.4.0",
     "jimp": "^0.22.12",
     "pg": "8.13.1",

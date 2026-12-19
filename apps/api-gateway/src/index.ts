@@ -193,6 +193,11 @@ import { createSmartWallet, redisSequence } from "./smart-wallet/service";
 import { arrivalTeller, createArrivalWatcher } from "./smart-wallet/arrivals";
 import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { createFx } from "./smart-wallet/fx";
+import { ownWalletConfigFromEnv } from "./own-wallet/config";
+import { chainClients } from "./own-wallet/chains";
+import { createCoinPrices } from "./own-wallet/prices";
+import { createOwnWallet } from "./own-wallet/service";
+import { handleOwnWalletRoute } from "./own-wallet/routes";
 import { setMainnetWallet } from "./stellar-mainnet/registry";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
@@ -853,6 +858,17 @@ async function bootstrap(): Promise<void> {
       smartWallet.runJobs().catch((error) => console.warn("[smart-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
     }, 60_000).unref();
   }
+  // The own-key crypto wallet (19 Dec 2026, riders only): off unless CRYPTO_OWN_KEYS=testers|on. The phone holds the keys; we hold none and pay no fee.
+  const ownWalletConfig = ownWalletConfigFromEnv();
+  const ownWallet = ownWalletConfig
+    ? createOwnWallet({ config: ownWalletConfig, chains: chainClients(ownWalletConfig), fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient })
+    : null;
+  if (ownWalletConfig && ownWallet) {
+    console.info("[own-wallet] on", { mode: ownWalletConfig.mode, network: ownWalletConfig.network, testers: ownWalletConfig.testers.size });
+    setInterval(() => {
+      ownWallet.runJobs().catch((error) => console.warn("[own-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
+    }, 60_000).unref();
+  }
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
@@ -1488,6 +1504,11 @@ async function bootstrap(): Promise<void> {
 
     if (url.pathname === "/wallet/crypto" || url.pathname.startsWith("/wallet/crypto/")) {
       const handled = await handleSmartWalletRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: smartWallet, redis: redisCommandClient }, url);
+      if (handled) return;
+    }
+
+    if (url.pathname === "/wallet/own" || url.pathname.startsWith("/wallet/own/")) {
+      const handled = await handleOwnWalletRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: ownWallet, redis: redisCommandClient }, url);
       if (handled) return;
     }
 
