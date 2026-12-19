@@ -152,8 +152,16 @@ export function createSmartWallet(deps: SmartWalletDeps) {
 
   async function summary(user: User) {
     if (!allowed(user)) return { enabled: false as const };
-    const base = { enabled: true as const, network: config.network, swap: config.swap, ridePay: config.ridePay };
-    const w = await walletOf(user.id);
+    const base = { enabled: true as const, network: config.network, rpId: deps.rpId(), swap: config.swap, ridePay: config.ridePay };
+    let w = await walletOf(user.id);
+    // Being made: look now rather than wait for the minute job, so the app's wallet opens as soon as it is there.
+    if (w && w.status === 'CREATING') {
+      const made = await prisma.walletMove.findFirst({ where: { walletId: w.id, kind: 'create', status: 'SUBMITTED' } });
+      if (made) {
+        await settle(made.id).catch(() => undefined);
+        w = await walletOf(user.id);
+      }
+    }
     const passkeys = await prisma.passkey.findMany({ where: { userId: user.id }, select: { credentialId: true, deviceName: true, publicKey: true } });
     const usable = passkeys.filter((p) => coseToRawP256(new Uint8Array(p.publicKey))).map((p) => ({ credentialId: p.credentialId, deviceName: p.deviceName }));
     if (!w) return { ...base, wallet: null, passkeys: usable };
