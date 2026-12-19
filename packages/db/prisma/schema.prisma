@@ -2058,6 +2058,8 @@ model Passkey {
   transports   String[]
   /// What it was made on, to tell them apart in settings: "iPhone", "Android phone".
   deviceName   String?
+  /// Made on the WhatsApp crypto wallet page (19 Dec 2026): it signs crypto wallet moves only, never an app sign-in, so a forwarded link cannot become a login.
+  walletOnly   Boolean   @default(false)
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?
   user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)

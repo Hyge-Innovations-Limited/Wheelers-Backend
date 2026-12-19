@@ -164,12 +164,12 @@ export async function handleSmartWalletRoute(req: IncomingMessage, res: ServerRe
       }
       if (path === '/wallet/crypto/page/passkey/options') {
         await needPin(user.id, body['pin']);
-        sendJson(res, 200, await registrationOptions(deps.redis!, user));
+        sendJson(res, 200, await registrationOptions(deps.redis!, user, true));
         return true;
       }
       if (path === '/wallet/crypto/page/passkey/verify') {
         const response = isRecord(body['response']) ? (body['response'] as Record<string, unknown>) : null;
-        const kept = await keepRegistration(deps.redis!, user.id, response, browserName(req));
+        const kept = await keepRegistration(deps.redis!, user.id, response, browserName(req), true);
         if (!kept.ok) throw new SmartWalletError(kept.code, kept.message, kept.status);
         sendJson(res, 200, { credentialId: kept.credentialId });
         return true;

@@ -256,3 +256,24 @@ test('attacks on the crypto link: forged, swapped or carried to another page, it
   await handleSmartWalletRoute({ method: 'POST', headers: { authorization: 'Bearer nonsense' } }, r, { jwtSecret: secret, wallet: null }, new URL('http://x/wallet/crypto/page/pin'));
   assert.equal(r.status || r.statusCode, 401);
 });
+
+test('a challenge given on the crypto page only makes a wallet-only passkey, and the app\'s only an app one', async () => {
+  const { keepRegistration } = require('../apps/api-gateway/dist/http/passkey.route.js');
+  const store = new Map();
+  const redis = { get: async (k) => store.get(k) ?? null, set: async (k, v) => { store.set(k, String(v)); }, del: async (k) => { store.delete(k); } };
+  const answer = { id: 'x', rawId: 'x', type: 'public-key', response: {} };
+
+  // Only the app asked: the page's verify finds no challenge of its own (refused before any check or save).
+  store.set('passkey:register:user-1', 'app-challenge');
+  const fromPage = await keepRegistration(redis, 'user-1', answer, 'iPhone', true);
+  assert.equal(fromPage.ok, false);
+  assert.equal(fromPage.code, 'PASSKEY_EXPIRED');
+  assert.equal(store.get('passkey:register:user-1'), 'app-challenge', "the app's challenge is left alone");
+
+  // Only the page asked: the app's verify finds none.
+  store.clear();
+  store.set('passkey:register:wallet:user-1', 'page-challenge');
+  const fromApp = await keepRegistration(redis, 'user-1', answer, 'iPhone', false);
+  assert.equal(fromApp.ok, false);
+  assert.equal(fromApp.code, 'PASSKEY_EXPIRED');
+});

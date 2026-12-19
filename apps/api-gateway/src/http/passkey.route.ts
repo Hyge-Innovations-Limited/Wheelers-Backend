@@ -57,7 +57,8 @@ export const origins = () =>
     .map((origin) => origin.trim())
     .filter(Boolean);
 
-const regKey = (userId: string) => `passkey:register:${userId}`;
+/** A wallet-only challenge has its own key: a challenge given on the crypto page can only ever make a wallet-only passkey. */
+const regKey = (userId: string, walletOnly = false) => `passkey:register:${walletOnly ? 'wallet:' : ''}${userId}`;
 const authKey = (challengeId: string) => `passkey:login:${challengeId}`;
 const triesKey = (ip: string) => `passkey:login-tries:${ip}`;
 
@@ -75,6 +76,7 @@ async function takeOnce(redis: RedisClient, key: string): Promise<string | null>
 export async function registrationOptions(
   redis: RedisClient,
   user: { id: string; phone?: string | null; email?: string | null; name?: string | null },
+  walletOnly = false,
 ): Promise<Record<string, unknown>> {
   const existing = await prisma.passkey.findMany({ where: { userId: user.id }, select: { credentialId: true, transports: true } });
   const options = await generateRegistrationOptions({
@@ -88,7 +90,7 @@ export async function registrationOptions(
     excludeCredentials: existing.map((p) => ({ id: p.credentialId, transports: p.transports as never })),
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
   });
-  await redis.set(regKey(user.id), options.challenge, CHALLENGE_TTL_SECONDS);
+  await redis.set(regKey(user.id, walletOnly), options.challenge, CHALLENGE_TTL_SECONDS);
   return options as unknown as Record<string, unknown>;
 }
 
@@ -98,8 +100,9 @@ export async function keepRegistration(
   userId: string,
   response: Record<string, unknown> | null,
   deviceName: string | null,
+  walletOnly = false,
 ): Promise<{ ok: true; id: string; credentialId: string; deviceName: string | null; createdAt: Date } | { ok: false; status: number; code: string; message: string }> {
-  const expectedChallenge = await takeOnce(redis, regKey(userId));
+  const expectedChallenge = await takeOnce(redis, regKey(userId, walletOnly));
   if (!expectedChallenge || !response) return { ok: false, status: 400, code: 'PASSKEY_EXPIRED', message: 'That took too long. Try making the passkey again.' };
   const result = await verifyRegistrationResponse({
     response: response as never,
@@ -119,6 +122,7 @@ export async function keepRegistration(
       counter: BigInt(credential.counter),
       transports: credential.transports ?? [],
       deviceName,
+      walletOnly,
     },
     update: {},
   });
@@ -160,6 +164,11 @@ export async function handlePasskeyRoute(req: IncomingMessage, res: ServerRespon
         return true;
       }
       const passkey = await prisma.passkey.findUnique({ where: { credentialId: response['id'] } });
+      // Made on the crypto wallet page: it signs wallet moves, never a sign-in.
+      if (passkey?.walletOnly) {
+        refuse(res, 401, 'PASSKEY_REFUSED', 'We could not sign you in with that passkey. Sign in with your phone number.');
+        return true;
+      }
       if (!passkey) {
         refuse(res, 401, 'PASSKEY_UNKNOWN', 'This passkey is not on a Wheelers account any more. Sign in with your phone number.');
         return true;
