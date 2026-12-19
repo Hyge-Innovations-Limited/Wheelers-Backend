@@ -186,6 +186,11 @@ import { createMainnetPrices } from "./stellar-mainnet/prices";
 import { createApprovals } from "./stellar-mainnet/approvals";
 import { createMainnetWallet, startMainnetJob } from "./stellar-mainnet/service";
 import { handleMainnetRoute } from "./stellar-mainnet/routes";
+import { smartWalletConfigFromEnv } from "./smart-wallet/config";
+import { createSorobanRpc } from "./smart-wallet/rpc";
+import { createChain } from "./smart-wallet/chain";
+import { createSmartWallet, redisSequence } from "./smart-wallet/service";
+import { handleSmartWalletRoute } from "./smart-wallet/routes";
 import { setMainnetWallet } from "./stellar-mainnet/registry";
 import { createTripWhatsapp, tripPageUrl } from "./trip-chat/whatsapp";
 import { createLlm, describeLlm } from "./LLM/llm";
@@ -318,7 +323,7 @@ import { startReferralJobs } from "./referrals/jobs";
 import { configureReferralNotices } from "./referrals/rewards";
 import { handleInviteMatchRoute, handleReferralJoinRoute } from "./referrals/join-page";
 import { clientIp } from "./utils/client-ip";
-import { handlePasskeyRoute } from "./http/passkey.route";
+import { handlePasskeyRoute, origins as passkeyOrigins } from "./http/passkey.route";
 
 const SCHEDULED_RIDE_QUEUE = "wheleers-scheduled-rides";
 
@@ -811,6 +816,29 @@ async function bootstrap(): Promise<void> {
   // Wheelers' fee account takes each ride's fee: send it 3 XLM and the job adds its USDC and NGNC trustlines.
   setMainnetWallet(mainnetWallet);
   if (mainnetWallet) console.info("[stellar-mainnet] fee account", { publicKey: mainnetWallet.feeAccountPublicKey() });
+  // The passkey crypto wallet (19 Dec 2026, riders only): off unless CRYPTO_WALLET=testers|on. Holds no key that can move anyone's coins.
+  const smartWalletConfig = smartWalletConfigFromEnv();
+  const smartWallet = smartWalletConfig
+    ? (() => {
+        const sequence = redisSequence(redisCommandClient);
+        const chain = createChain({
+          config: smartWalletConfig,
+          rpc: createSorobanRpc(smartWalletConfig.rpcUrl),
+          nextSequence: sequence.next,
+          usedSequence: sequence.used,
+          horizonUrl: smartWalletConfig.horizonUrl,
+        });
+        // The naira figure only: market prices from the public network, read-only.
+        const prices = mainnetPrices ?? createMainnetPrices(createMainnetHorizon("https://horizon.stellar.org"));
+        return createSmartWallet({ config: smartWalletConfig, chain, prices, redis: redisCommandClient, origins: passkeyOrigins });
+      })()
+    : null;
+  if (smartWalletConfig && smartWallet) {
+    console.info("[smart-wallet] on", { mode: smartWalletConfig.mode, network: smartWalletConfig.network, testers: smartWalletConfig.testers.size, relayer: smartWalletConfig.relayer.publicKey() });
+    setInterval(() => {
+      smartWallet.runJobs().catch((error) => console.warn("[smart-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
+    }, 60_000).unref();
+  }
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
@@ -1441,6 +1469,11 @@ async function bootstrap(): Promise<void> {
 
     if (url.pathname.startsWith("/stellar/") || url.pathname === "/admin/stellar" || url.pathname.startsWith("/admin/stellar/")) {
       const handled = await handleStellarRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? '', stellar, escrow }, url);
+      if (handled) return;
+    }
+
+    if (url.pathname === "/wallet/crypto" || url.pathname.startsWith("/wallet/crypto/")) {
+      const handled = await handleSmartWalletRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: smartWallet, redis: redisCommandClient }, url);
       if (handled) return;
     }
 

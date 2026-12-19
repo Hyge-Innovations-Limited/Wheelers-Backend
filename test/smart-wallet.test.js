@@ -1,0 +1,140 @@
+// Passkey crypto wallet (19 Dec 2026), the parts that need no database or network:
+// settings, amounts, passkey formats, who may see it, and the routes when off.
+//
+//   npm -w @wheleers/api-gateway run build && node --test --test-force-exit test/smart-wallet.test.js
+//
+// The network side was proven on Testnet through the same code (deploy, a passkey-signed
+// send, a stranger's and a wrong-challenge signature refused, a phone change waiting 24 h).
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { Keypair } = require('../apps/api-gateway/node_modules/@stellar/stellar-sdk');
+const { smartWalletConfigFromEnv, TOKENS } = require('../apps/api-gateway/dist/smart-wallet/config.js');
+const S = require('../apps/api-gateway/dist/smart-wallet/scval.js');
+const { toUnits, fromUnits, createSmartWallet } = require('../apps/api-gateway/dist/smart-wallet/service.js');
+const { handleSmartWalletRoute } = require('../apps/api-gateway/dist/smart-wallet/routes.js');
+
+const quiet = (fn) => {
+  const err = console.error;
+  console.error = () => {};
+  try {
+    return fn();
+  } finally {
+    console.error = err;
+  }
+};
+
+const good = () => ({
+  CRYPTO_WALLET: 'testers',
+  CRYPTO_RELAYER_SECRET: Keypair.random().secret(),
+  CRYPTO_WALLET_WASM_HASH: 'd462aa61dc000a758b97b283a8e3d0ef8b9c147c2987c9a0555ca1af2b81e09b',
+  CRYPTO_VERIFIER_ID: 'CC6YUMRSAKYXRYXFPLEOCNE6XSYYUMHJWG6OX7DYZQGPM67FYMNJAWVF',
+  CRYPTO_POLICY_ID: 'CCJY6HJ2TLSZDETWI2SCRXLMNF2SUHLDWM4FWZZX4DIKQIUOZCDWMDHF',
+  CRYPTO_WALLET_TESTERS: '08031234567, +2348098765432',
+});
+
+test('off unless switched on, and any wrong setting keeps it off', () => {
+  assert.equal(smartWalletConfigFromEnv({}), null, 'off by default');
+  assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_WALLET: 'off' }), null);
+  quiet(() => {
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_WALLET: 'yes' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_RELAYER_SECRET: 'nope' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_WALLET_WASM_HASH: 'abc' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_VERIFIER_ID: 'GABC' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_USDC_DAILY: '0' }), null);
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_NETWORK: 'mainnet' }), null, 'mainnet has no default RPC');
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_NETWORK: 'mainnet', CRYPTO_RPC_URL: 'https://soroban-testnet.stellar.org' }), null, 'a testnet RPC on mainnet');
+    assert.equal(smartWalletConfigFromEnv({ ...good(), CRYPTO_NETWORK: 'mainnet', CRYPTO_RPC_URL: 'https://rpc.example.com', CRYPTO_HORIZON_URL: 'https://horizon-testnet.stellar.org' }), null, 'a testnet Horizon on mainnet');
+  });
+  const c = smartWalletConfigFromEnv(good());
+  assert.equal(c.network, 'testnet');
+  assert.equal(c.daily.USDC, 5_000_000_000n);
+  assert.equal(c.daily.XLM, 40_000_000_000n);
+  assert.equal(c.swap, false, 'swaps off (D5)');
+  assert.equal(c.ridePay, false, 'ride pay off (D5)');
+  assert.ok(c.testers.has('2348031234567') && c.testers.has('2348098765432'));
+  const m = smartWalletConfigFromEnv({ ...good(), CRYPTO_NETWORK: 'mainnet', CRYPTO_RPC_URL: 'https://rpc.example.com' });
+  assert.equal(m.tokens.USDC, TOKENS.mainnet.USDC);
+  assert.equal(m.horizonUrl, 'https://horizon.stellar.org');
+});
+
+test('amounts: plain, positive, at most 7 decimals, exact both ways', () => {
+  assert.equal(toUnits('1'), 10_000_000n);
+  assert.equal(toUnits('0.0000001'), 1n);
+  assert.equal(toUnits('12.5'), 125_000_000n);
+  assert.equal(toUnits(' 3 '), 30_000_000n);
+  for (const bad of ['0', '0.0', '-1', '1e3', '1.00000001', 'abc', '', null, '1,000']) assert.equal(toUnits(bad), null, String(bad));
+  assert.equal(fromUnits(125_000_000n), '12.5');
+  assert.equal(fromUnits('10000000'), '1');
+  assert.equal(fromUnits(1n), '0.0000001');
+});
+
+test('a phone signature (DER) becomes raw r||s with low S, and still verifies', () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const n = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+  for (let i = 0; i < 40; i++) {
+    const msg = crypto.randomBytes(40);
+    const der = crypto.sign('sha256', msg, privateKey);
+    const raw = S.derToRawLowS(der);
+    assert.equal(raw.length, 64);
+    assert.ok(BigInt('0x' + raw.subarray(32).toString('hex')) <= n / 2n, 'low S');
+    assert.ok(crypto.verify('sha256', msg, { key: publicKey, dsaEncoding: 'ieee-p1363' }, raw));
+  }
+  assert.throws(() => S.derToRawLowS(Buffer.from([1, 2, 3])));
+});
+
+test('a stored passkey (COSE) gives its P-256 key; other kinds are refused', () => {
+  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const raw = publicKey.export({ type: 'spki', format: 'der' }).subarray(-65);
+  const cose = Buffer.concat([Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), raw.subarray(1, 33), Buffer.from([0x22, 0x58, 0x20]), raw.subarray(33)]);
+  assert.deepEqual(S.coseToRawP256(cose), Buffer.from(raw));
+  // Same key labelled alg -35 (ES384): not usable by the wallet.
+  const es384 = Buffer.concat([cose.subarray(0, 4), Buffer.from([0x38, 0x22]), cose.subarray(5)]);
+  assert.equal(S.coseToRawP256(es384), null, 'ES384');
+  assert.equal(S.coseToRawP256(Buffer.from([0xa1, 0x01, 0x03])), null, 'RSA key type');
+  assert.equal(S.coseToRawP256(Buffer.from('not cbor')), null);
+  const data = S.keyData(raw, Buffer.alloc(20, 7));
+  assert.equal(data.length, 85, 'key then credential id');
+  assert.equal(S.keyData(raw, Buffer.alloc(300, 7)).length, 65, 'a credential id too long is left off');
+});
+
+test('drivers never get it; testers only while "testers"', () => {
+  const config = smartWalletConfigFromEnv(good());
+  const w = createSmartWallet({ config, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [] });
+  assert.equal(w.allowed({ id: 'a', phone: '+2348031234567', role: 'RIDER' }), true);
+  assert.equal(w.allowed({ id: 'b', phone: '+2348031234567', role: 'DRIVER' }), false, 'Timi: drivers see no crypto');
+  assert.equal(w.allowed({ id: 'c', phone: '+2348000000000', role: 'RIDER' }), false, 'not a tester');
+  const on = createSmartWallet({ config: { ...config, mode: 'on' }, chain: {}, prices: { current: async () => null }, redis: {}, origins: () => [] });
+  assert.equal(on.allowed({ id: 'd', phone: null, role: 'BOTH' }), true);
+  assert.equal(on.allowed({ id: 'e', phone: null, role: 'DRIVER' }), false);
+});
+
+test('routes: other paths are left alone; signed out is 401', async () => {
+  const res = () => {
+    const r = { status: 0, body: null, headers: {} };
+    r.writeHead = (s, h) => { r.status = s; Object.assign(r.headers, h || {}); return r; };
+    r.setHeader = (k, v) => { r.headers[k] = v; };
+    r.end = (b) => { r.body = b ? JSON.parse(b) : null; };
+    r.statusCode = 0;
+    return r;
+  };
+  const req = { method: 'GET', headers: {} };
+  assert.equal(await handleSmartWalletRoute(req, res(), { jwtSecret: 'x', wallet: null }, new URL('http://x/wallet/overview')), false);
+  assert.equal(await handleSmartWalletRoute(req, res(), { jwtSecret: 'x', wallet: null }, new URL('http://x/wallet/cryptos')), false);
+  const r = res();
+  assert.equal(await handleSmartWalletRoute(req, r, { jwtSecret: 'x', wallet: null }, new URL('http://x/wallet/crypto')), true);
+  assert.equal(r.status || r.statusCode, 401);
+});
+
+test('what a passkey signs is bound to the wallet, the payload and the rule', () => {
+  const a = 'CCA7DZ2OJANVAU4J7TM4AZUHETOJK27X5YCZSMQ5FEQDGDI6NFS3UG7V';
+  const b = 'CDVK6RIVIXDXCIZ4X6X66CML5NQ4WRKB2B3BBLWBBEZNM2Q7UFSROPV6';
+  const p = Buffer.alloc(32, 7);
+  const d = S.authDigest(a, p, [1]);
+  assert.equal(d.length, 32);
+  assert.notDeepEqual(d, S.authDigest(b, p, [1]), 'another wallet');
+  assert.notDeepEqual(d, S.authDigest(a, Buffer.alloc(32, 8), [1]), 'another payload');
+  assert.notDeepEqual(d, S.authDigest(a, p, [2]), 'another rule');
+  assert.deepEqual(d, S.authDigest(a, p, [1]), 'stable');
+});
