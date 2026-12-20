@@ -50,7 +50,10 @@ function fail(res: ServerResponse, error: unknown, message: string): void {
   });
 }
 
-/** GET /admin/users?role=&q=&limit=&offset=&sort=&device=android|ios|computer */
+/**
+ * GET /admin/users?role=&q=&limit=&offset=&sort=&device=android|ios|computer&papers=none|waiting|verified|sent_back
+ * papers is for role=driver only; a driver list also carries `papers`, the four counts.
+ */
 export async function handleAdminListUsersRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -68,6 +71,7 @@ export async function handleAdminListUsersRoute(
   const roleParam = url.searchParams.get('role');
   const sortParam = url.searchParams.get('sort');
   const deviceParam = url.searchParams.get('device');
+  const papersParam = url.searchParams.get('papers');
   const role = roleParam === 'rider' || roleParam === 'driver' ? roleParam : 'all';
   const sort =
     sortParam === 'rides' || sortParam === 'spend' || sortParam === 'name'
@@ -82,6 +86,10 @@ export async function handleAdminListUsersRoute(
       limit: intParam(url, 'limit', 25),
       offset: intParam(url, 'offset', 0),
       device: deviceParam === 'android' || deviceParam === 'ios' || deviceParam === 'computer' ? deviceParam : undefined,
+      papers:
+        papersParam === 'none' || papersParam === 'waiting' || papersParam === 'verified' || papersParam === 'sent_back'
+          ? papersParam
+          : undefined,
     });
     // Each person's latest device (app or web), for the list's Device column.
     const items = (result as { items?: Array<{ id: string }> }).items ?? [];

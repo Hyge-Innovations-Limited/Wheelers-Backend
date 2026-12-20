@@ -97,7 +97,7 @@ export type {
   SafetyAlertStatus,
   SafetyAlertWithPeople,
 } from './clients/safety-alert.client';
-export type { AdminUserListRow } from './clients/admin-metrics.client';
+export type { AdminUserListRow, AdminDriverPapers } from './clients/admin-metrics.client';
 export type { ActivityEventInput } from './clients/activity.client';
 
 // Re-export Prisma types so services don't need to install @prisma/client directly

@@ -406,3 +406,39 @@ test('Marketplace (10 Dec): no Usage, Health, Activity or Alerts; the Studio and
     assert.equal((await call(owner, 'GET', p)).status, 200, `owner ${p}`);
   }
 });
+
+test('Users → Drivers: four tabs by documents (none, waiting, verified, sent back), each with its count; search still applies', async () => {
+  const staff = await admin('STAFF');
+  const tag = `Papers${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+  const states = { none: 'PENDING', waiting: 'SUBMITTED', verified: 'APPROVED', sent_back: 'REJECTED' };
+  const drivers = [];
+  for (const [i, [papers, kycStatus]] of Object.entries(states).entries()) {
+    // Two verified, one of each other kind: the counts must not all be 1.
+    for (let n = 0; n < (papers === 'verified' ? 2 : 1); n++) {
+      const user = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'DRIVER', name: `${tag} ${papers} ${n}`, phone: `+23481${String(Date.now() + i * 10 + n).slice(-8)}` } });
+      made.users.push(user.id);
+      drivers.push((await prisma.driver.create({ data: { userId: user.id, kycStatus } })).id);
+    }
+  }
+  try {
+    const all = await call(staff, 'GET', `/admin/users?role=driver&q=${tag}`);
+    assert.equal(all.status, 200);
+    assert.equal(all.body.total, 5);
+    assert.deepEqual(all.body.papers, { none: 1, waiting: 1, verified: 2, sent_back: 1 });
+    for (const [papers, kycStatus] of Object.entries(states)) {
+      const one = await call(staff, 'GET', `/admin/users?role=driver&q=${tag}&papers=${papers}`);
+      assert.equal(one.status, 200);
+      assert.equal(one.body.total, papers === 'verified' ? 2 : 1, papers);
+      assert.ok(one.body.items.every((u) => u.driverKycStatus === kycStatus), papers);
+      assert.deepEqual(one.body.papers, all.body.papers, 'a tab keeps every count');
+    }
+    // An unknown tab is ignored; riders and everyone carry no driver counts and ignore the tab.
+    assert.equal((await call(staff, 'GET', `/admin/users?role=driver&q=${tag}&papers=bogus`)).body.total, 5);
+    const everyone = await call(staff, 'GET', `/admin/users?q=${tag}&papers=verified`);
+    assert.equal(everyone.body.total, 5);
+    assert.equal(everyone.body.papers, undefined);
+    assert.equal((await call(staff, 'GET', `/admin/users?role=rider&q=${tag}`)).body.papers, undefined);
+  } finally {
+    await prisma.driver.deleteMany({ where: { id: { in: drivers } } });
+  }
+});

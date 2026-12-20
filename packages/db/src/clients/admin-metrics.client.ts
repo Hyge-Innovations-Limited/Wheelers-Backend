@@ -62,6 +62,10 @@ export type AdminUserListRow = {
   lastRideAt: Date | null;
 };
 
+/** The Users list's four driver tabs, by where the driver's documents are (Driver.kycStatus). */
+export type AdminDriverPapers = 'none' | 'waiting' | 'verified' | 'sent_back';
+const PAPERS_STATUS: Record<AdminDriverPapers, string> = { none: 'PENDING', waiting: 'SUBMITTED', verified: 'APPROVED', sent_back: 'REJECTED' };
+
 export const adminMetricsClient = {
   /**
    * The user directory: every rider and driver, searchable, sortable, paged.
@@ -76,6 +80,11 @@ export const adminMetricsClient = {
     sort?: 'recent' | 'rides' | 'spend' | 'name';
     /** People who have used this kind of device (app or our web pages; UserDevice). */
     device?: 'android' | 'ios' | 'computer';
+    /**
+     * Drivers only (Timi, 20 Dec 2026): where their documents are. none = never sent (PENDING), waiting = sent and
+     * not yet verified (SUBMITTED), verified (APPROVED), sent_back = sent back to fix (REJECTED).
+     */
+    papers?: AdminDriverPapers;
   } = {}) => {
     const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
     const offset = Math.max(options.offset ?? 0, 0);
@@ -102,6 +111,9 @@ export const adminMetricsClient = {
       )`);
     }
 
+    // The four driver counts follow the search and device but not the papers tab itself, so every tab keeps its number.
+    const countWhere = Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}`;
+    if (role === 'driver' && options.papers) filters.push(Prisma.sql`d."kycStatus"::text = ${PAPERS_STATUS[options.papers]}`);
     const where = Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}`;
 
     // "Rides" and "spend" mean different columns depending on which side of the
@@ -206,6 +218,19 @@ export const adminMetricsClient = {
       lastRideAt: (row.lastRideAt as Date) ?? null,
     }));
 
+    let papers: Record<AdminDriverPapers, number> | undefined;
+    if (role === 'driver') {
+      const byStatus = await prisma.$queryRaw<Array<{ status: string; count: number }>>`
+        SELECT d."kycStatus"::text AS status, COUNT(*)::int AS count
+        FROM "User" u
+        JOIN "Driver" d ON d."userId" = u.id
+        ${countWhere}
+        GROUP BY d."kycStatus"
+      `;
+      const of = (status: string) => byStatus.find((row) => row.status === status)?.count ?? 0;
+      papers = { none: of('PENDING'), waiting: of('SUBMITTED'), verified: of('APPROVED'), sent_back: of('REJECTED') };
+    }
+
     const total = totalRow[0]?.count ?? 0;
     return {
       items,
@@ -213,6 +238,7 @@ export const adminMetricsClient = {
       limit,
       offset,
       hasMore: offset + items.length < total,
+      ...(papers ? { papers } : {}),
     };
   },
 
