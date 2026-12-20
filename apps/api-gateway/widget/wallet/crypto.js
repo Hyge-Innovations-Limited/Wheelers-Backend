@@ -161,10 +161,37 @@
     ]).then(function (r) {
       me = r[0]; rate = r[1];
       if (!me || !me.enabled) { W.fatal('The crypto wallet is not on for you yet.'); return; }
-      if (!me.wallet) { W.firstView = 'empty'; W.showOnly('empty'); return; }
+      if (!me.wallet) { if (me.verifyFirst) showVerifyFirst(); W.firstView = 'empty'; W.showOnly('empty'); return; }
       renderHome();
       if (['loading', 'empty', 'home'].indexOf(currentViewName()) >= 0) W.showOnly('home');
     });
+  }
+  // The identity check is on and not passed (21 Dec 2026): it happens in the app, so this page sends them there.
+  var APP_SCHEME = 'wheelersdriver';
+  var ANDROID_PACKAGE = 'com.timmy133.wheelers.driver';
+  var PLAY_STORE = 'https://play.google.com/store/apps/details?id=' + ANDROID_PACKAGE;
+  var APP_STORE = 'https://apps.apple.com/ng/app/wheelers-driver/id6802810113';
+  function showVerifyFirst() {
+    $('empty-title').textContent = 'Crypto is in the Wheelers app';
+    $('empty-sub').textContent = 'Open the app to verify and create your wallet.';
+    var open = $('empty-open');
+    var android = /Android/i.test(navigator.userAgent);
+    open.href = android
+      ? 'intent://#Intent;scheme=' + APP_SCHEME + ';package=' + ANDROID_PACKAGE + ';S.browser_fallback_url=' + encodeURIComponent(PLAY_STORE) + ';end'
+      : APP_SCHEME + '://';
+    if (!android) {
+      // iPhone: no app to open it, so the page is still here after a moment: the App Store.
+      open.addEventListener('click', function () {
+        var left = false;
+        var away = function () { left = true; };
+        document.addEventListener('visibilitychange', away, { once: true });
+        setTimeout(function () { if (!left && !document.hidden) window.location.href = APP_STORE; }, 1500);
+      });
+    }
+    W.show(open, true);
+    var showRate = rate && rate.enabled && rate.show && rate.ngnPerUsd;
+    W.show($('empty-rate'), Boolean(showRate));
+    if (showRate) $('empty-rate').textContent = '$1 = ₦' + Number(rate.ngnPerUsd).toLocaleString('en-NG', { maximumFractionDigits: 0 }) + ' today';
   }
   function currentViewName() {
     var v = document.querySelector('[data-view]:not([hidden])');

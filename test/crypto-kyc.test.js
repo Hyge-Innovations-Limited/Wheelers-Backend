@@ -423,11 +423,12 @@ test('the job settles sessions no webhook reached, and emails a review waiting o
 test('the wallet: no new crypto wallet until verified; a wallet already made is kept', async () => {
   const fake = fakePrembly();
   const { kyc } = make(fake);
-  const wallet = { allowed: () => true, challenge: async () => ({ code: 'c' }), keepAddresses: async () => ({ ok: true }), receiveAddresses: async () => null };
+  const wallet = { allowed: () => true, challenge: async () => ({ code: 'c' }), keepAddresses: async () => ({ ok: true }), receiveAddresses: async () => null, summary: async () => ({ enabled: true, network: 'test', wallet: null }) };
   const { call, close } = await serve(kyc, wallet);
   try {
     const u = await rider();
     const token = local.createLocalAccessToken(u.id, JWT_SECRET);
+    assert.equal((await (await call('GET', '/wallet/own', { token })).json()).verifyFirst, true, 'the WhatsApp page is told to send them to the app');
     const r = await call('POST', '/wallet/own/challenge', { token, body: {} });
     assert.equal(r.status, 403);
     assert.equal((await r.json()).code, 'VERIFY_FIRST');
@@ -437,6 +438,7 @@ test('the wallet: no new crypto wallet until verified; a wallet already made is 
     fake.set(s, 'VERIFIED');
     await kyc.settle(s);
     assert.equal((await call('POST', '/wallet/own/challenge', { token, body: {} })).status, 200);
+    assert.equal((await (await call('GET', '/wallet/own', { token })).json()).verifyFirst, undefined, 'verified: no flag');
 
     const old = await rider();
     await prisma.cryptoAddress.create({ data: { userId: old.id, chain: 'stellar', network: 'test', address: `G${old.id.replace(/-/g, '').toUpperCase().padEnd(55, 'A')}` } });

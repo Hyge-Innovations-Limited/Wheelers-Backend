@@ -96,7 +96,11 @@ export async function handleOwnWalletRoute(req: IncomingMessage, res: ServerResp
 
   try {
     if (path === '/wallet/own' && req.method === 'GET') {
-      sendJson(res, 200, (await wallet.summary(user)) as unknown as Record<string, unknown>);
+      const summary = (await wallet.summary(user)) as unknown as Record<string, unknown>;
+      // No wallet yet and the identity check is on and not passed: the WhatsApp page says verify in the app
+      // (the page's link cannot read /crypto-kyc, which needs the app's login).
+      if (summary.enabled === true && !summary.wallet && deps.kyc && !(await deps.kyc.walletAllowed(user))) summary.verifyFirst = true;
+      sendJson(res, 200, summary);
       return true;
     }
     if (path === '/wallet/own/page/qr' && req.method === 'GET') {
