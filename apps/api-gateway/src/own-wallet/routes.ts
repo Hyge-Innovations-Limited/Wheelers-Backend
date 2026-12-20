@@ -10,6 +10,7 @@ import { isRecord } from '../utils/object';
 import { isChain } from './config';
 import { OwnWalletError } from './chains';
 import type { OwnWallet } from './service';
+import type { CryptoKyc } from '../crypto-kyc/service';
 
 /**
  * The own-key crypto wallet over HTTP (riders only; drivers get { enabled: false }).
@@ -57,6 +58,8 @@ export interface OwnWalletRouteDeps {
   jwtSecret: string;
   wallet: OwnWallet | null;
   redis?: RedisClient;
+  /** The crypto identity check: when on, a rider is verified before making a wallet (Timi, 20 Dec 2026, D1). */
+  kyc?: Pick<CryptoKyc, 'walletAllowed'> | null;
 }
 
 const notFound = (res: ServerResponse): true => {
@@ -142,6 +145,12 @@ export async function handleOwnWalletRoute(req: IncomingMessage, res: ServerResp
     }
     const raw = await readJsonBody(req, 16 * 1024).catch(() => null);
     const body = isRecord(raw) ? raw : {};
+    // A new wallet (made here or brought from another app) needs the identity check first, when it is on.
+    // A rider who already has one keeps it; nothing they hold is touched.
+    if ((path === '/wallet/own/challenge' || path === '/wallet/own/addresses') && deps.kyc && (await prisma.cryptoAddress.count({ where: { userId: user.id } })) === 0 && !(await deps.kyc.walletAllowed(user))) {
+      sendJson(res, 403, { error: 'Verify your identity to create a crypto wallet.', code: 'VERIFY_FIRST' });
+      return true;
+    }
     if (path === '/wallet/own/challenge') {
       sendJson(res, 200, await wallet.challenge(user));
       return true;

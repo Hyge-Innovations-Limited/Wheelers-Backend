@@ -70,6 +70,8 @@ export const ADMIN_PUSH_KINDS = {
   'event-found': { label: 'New event found', sees: (_r, a) => a.feed },
   'access-request': { label: 'Access requests', sees: (r) => r === 'OWNER' },
   'new-device-signin': { label: 'Sign-in on a new device', sees: () => true },
+  // A crypto identity check waiting for a person (21 Dec 2026): whoever has the Crypto checks tick.
+  'crypto-kyc': { label: 'Crypto check to review', sees: (_r, a) => a['crypto-kyc'] },
 } satisfies Record<string, KindDef>;
 export type AdminPushKind = keyof typeof ADMIN_PUSH_KINDS;
 export const ADMIN_PUSH_KIND_KEYS = Object.keys(ADMIN_PUSH_KINDS) as AdminPushKind[];

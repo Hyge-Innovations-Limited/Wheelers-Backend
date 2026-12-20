@@ -255,3 +255,33 @@ export function buildPasswordResetEmail(code: string): { subject: string; html: 
     from: 'Wheelers <noreply@wheelersng.com>',
   };
 }
+
+// ── Crypto identity check (21 Dec 2026) ─────────────────────────────
+
+/** To the rider: verified, the wallet is next. */
+export function buildCryptoVerifiedEmail(name?: string | null): { subject: string; html: string; from: string } {
+  const greeting = name ? `Hi ${escapeHtml(name)},` : 'Hi there,';
+  const html = emailShell(`
+  <h1 style="margin:0 0 16px;font-size:22px;font-weight:800;color:#0D0D0D;line-height:28px;letter-spacing:-0.3px;">You're verified</h1>
+  <p style="margin:0 0 16px;font-size:14px;color:#0D0D0D;line-height:22px;">${greeting}</p>
+  <p style="margin:0 0 16px;font-size:14px;color:#0D0D0D;line-height:22px;">Next, create your crypto wallet in the Wheelers app.</p>
+  <p style="margin:0;font-size:14px;color:#786F68;line-height:22px;">Daily limit: &#8358;75,000</p>`);
+  return { subject: "You're verified", html, from: 'Wheelers <hello@wheelersng.com>' };
+}
+
+/**
+ * To the reviewers (Timi and Ike, D5): a crypto check needs a person. No approve or reject link on purpose: mail
+ * scanners open every link, and emails get forwarded. The decision is made in admin, behind the login.
+ */
+export function buildCryptoKycReviewEmail(input: { who: string; phone: string | null; why: string; adminUrl: string; second?: boolean }): { subject: string; html: string; from: string } {
+  const html = emailShell(`
+  <h1 style="margin:0 0 16px;font-size:20px;font-weight:800;color:#0D0D0D;line-height:26px;">${input.second ? 'Still waiting: ' : ''}a crypto check needs a review</h1>
+  <p style="margin:0 0 8px;font-size:14px;color:#0D0D0D;line-height:22px;"><strong>${escapeHtml(input.who)}</strong>${input.phone ? ` &middot; ${escapeHtml(input.phone)}` : ''}</p>
+  <p style="margin:0 0 20px;font-size:14px;color:#0D0D0D;line-height:22px;">${escapeHtml(input.why)}</p>
+  <p style="margin:0;font-size:14px;line-height:22px;"><a href="${escapeHtml(input.adminUrl)}" style="color:#B04A00;font-weight:700;">Open in admin</a></p>`);
+  return {
+    subject: `[Wheelers crypto check] ${input.second ? 'Still waiting: ' : ''}${input.who}`,
+    html,
+    from: 'Wheelers <noreply@wheelersng.com>',
+  };
+}

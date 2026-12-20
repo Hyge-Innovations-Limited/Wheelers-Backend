@@ -91,7 +91,7 @@ import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
 import { handlePlacesRoute } from "./http/places.route";
 import { useGoogleCounter } from "./places/google-search";
-import { useAdminPushRedis } from "./admin/push";
+import { notifyAdminsLater, useAdminPushRedis } from "./admin/push";
 import { createBlogImageStore } from "./blog/blog-images";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
@@ -188,6 +188,10 @@ import { createMainnetWallet, startMainnetJob } from "./stellar-mainnet/service"
 import { handleMainnetRoute } from "./stellar-mainnet/routes";
 import { createFx } from "./own-wallet/fx";
 import { ownWalletConfigFromEnv } from "./own-wallet/config";
+import { createCryptoKyc } from "./crypto-kyc/service";
+import { cryptoKycConfigFromEnv } from "./crypto-kyc/config";
+import { createKycNotify } from "./crypto-kyc/notify";
+import { handleCryptoKycRoute } from "./crypto-kyc/routes";
 import { arrivalTeller, createBalanceReader } from "./own-wallet/arrivals";
 import { chainClients } from "./own-wallet/chains";
 import { swapClients } from "./own-wallet/swaps";
@@ -848,6 +852,29 @@ async function bootstrap(): Promise<void> {
       ownWallet.runJobs().catch((error) => console.warn("[own-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
     }, 60_000).unref();
   }
+  // The crypto identity check (21 Dec 2026, riders only): off unless CRYPTO_KYC=testers|on. Prembly checks; only its
+  // answer, fetched with our secret key, moves anyone. On, a rider must be verified before making a crypto wallet.
+  const cryptoKyc = (() => {
+    const config = cryptoKycConfigFromEnv();
+    if (!config) return null;
+    const metaToken = gatewayEnv.META_ACCESS_TOKEN;
+    const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
+    const notify = createKycNotify({
+      publisher,
+      resendApiKey: gatewayEnv.RESEND_API_KEY,
+      reviewEmails: config.reviewEmails,
+      adminUrl: `${(process.env.ADMIN_SITE_URL ?? "https://wheelersng.com").trim().replace(/\/+$/, "")}/admin/dashboard/crypto-kyc`,
+      whatsapp: metaToken && metaPhoneId
+        ? async (userId, text) => {
+            const phone = await lookupPhoneByUserId(redisCommandClient, userId);
+            if (phone) await sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text);
+          }
+        : null,
+      adminPush: (note) => notifyAdminsLater("crypto-kyc", note),
+    });
+    return createCryptoKyc({ config, notify });
+  })();
+  if (cryptoKyc?.config) console.info("[crypto-kyc] on", { mode: cryptoKyc.config.mode, testers: cryptoKyc.config.testers.size, reviewers: cryptoKyc.config.reviewEmails.length });
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
@@ -1481,8 +1508,13 @@ async function bootstrap(): Promise<void> {
       if (handled) return;
     }
 
+    if (url.pathname === "/crypto-kyc" || url.pathname.startsWith("/crypto-kyc/") || url.pathname.startsWith("/kyc/prembly/") || url.pathname === "/admin/crypto-kyc" || url.pathname.startsWith("/admin/crypto-kyc/")) {
+      const handled = await handleCryptoKycRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? "", kyc: cryptoKyc, redis: redisCommandClient }, url);
+      if (handled) return;
+    }
+
     if (url.pathname === "/wallet/own" || url.pathname.startsWith("/wallet/own/")) {
-      const handled = await handleOwnWalletRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: ownWallet, redis: redisCommandClient }, url);
+      const handled = await handleOwnWalletRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, wallet: ownWallet, redis: redisCommandClient, kyc: cryptoKyc }, url);
       if (handled) return;
     }
 
@@ -3175,6 +3207,13 @@ async function bootstrap(): Promise<void> {
     void leader.isLeader().then((lead) => (lead ? sweepFaceChecks(faceChecks) : null)).catch((error) => console.warn('[face-check] sweep failed', { error: error instanceof Error ? error.message : String(error) }));
   }, 15_000);
   faceSweep.unref();
+  // Crypto checks no webhook settled, and reviews waiting over 5 minutes (emailed again): every minute, one process.
+  const cryptoKycJob = cryptoKyc
+    ? setInterval(() => {
+        void leader.isLeader().then((lead) => (lead ? cryptoKyc.runJobs() : null)).catch((error) => console.warn("[crypto-kyc] jobs", { error: error instanceof Error ? error.message : String(error) }));
+      }, 60_000)
+    : null;
+  cryptoKycJob?.unref();
   const stopHealthJobs = startHealthJobs({
     redis: redisCommandClient,
     recorder: healthStats,
