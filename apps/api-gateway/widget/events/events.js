@@ -2,14 +2,16 @@
  * Events in Lagos, the page WhatsApp opens (Timi, 5 Dec 2026). No dependencies, no build step.
  *
  * The rider app's Events screen for the web: Wheelersapp app/events.tsx and lib/events.ts. The same list (GET /events,
- * `all`: hand-checked events kept true by the events worker), the same card, the same two buttons. Change both together.
+ * `all`: hand-checked events kept true by the events worker), the same card, the same one button. Change both together.
  *
- *   Get ticket    the organiser's own page. Wheelers sells no ticket, and nothing is asked first.
  *   Book a ride   the ride page's Plan your trip with the venue in the To box (its link's `to`). Nothing goes to the chat.
+ *
+ * Wheelers sells no ticket and, since 20 Dec 2026 (Timi), links to no ticket seller either. ticketUrl is still read,
+ * as the event's name on the server, and never opened.
  *
  * The link's token is the ride page's own: this page hands it on, and signs the tap count with it. The list is public.
  *
- * Each tap on the two buttons is counted (POST /events/tap), so an organiser can be told what their listing did.
+ * Each tap on Book a ride is counted (POST /events/tap), so an organiser can be told what their listing did.
  * The count never holds the tap up: it is sent as the page leaves, and a count that fails is dropped.
  */
 (function () {
@@ -154,12 +156,6 @@
     box.appendChild(top);
 
     var actions = el('div', 'actions');
-    var ticket = el('a', 'btn dark', 'Get ticket');
-    ticket.setAttribute('href', event.ticketUrl);
-    ticket.setAttribute('rel', 'noopener noreferrer');
-    ticket.setAttribute('aria-label', 'Get ticket for ' + event.name);
-    ticket.addEventListener('click', function () { countTap(event, 'get_ticket'); });
-    actions.appendChild(ticket);
     var ride = el('a', 'btn', 'Book a ride');
     ride.setAttribute('href', rideUrl(event));
     ride.setAttribute('aria-label', 'Book a ride to ' + event.venue);

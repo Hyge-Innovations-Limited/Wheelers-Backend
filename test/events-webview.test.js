@@ -1,5 +1,5 @@
 // The events page WhatsApp opens (Timi, 5 Dec 2026), on the page's real script: the server's one list drawn as the
-// app's cards, Get ticket straight to the organiser, Book a ride to the ride page with the venue in its link.
+// app's cards, no ticket link anywhere (20 Dec 2026), Book a ride to the ride page with the venue in its link.
 //   node --test test/events-webview.test.js
 
 const test = require('node:test');
@@ -97,7 +97,7 @@ test('the page keeps to our own files: one stylesheet, two scripts, nothing inli
   assert.doesNotMatch(HTML, /<script(?![^>]*src=)|<style|style="|onclick=|https?:\/\//, 'the page rule (CSP) allows no inline script or style');
 });
 
-test('the list as the app draws it: the day, the name, who is on, the time and place, the price, two buttons', async () => {
+test('the list as the app draws it: the day, the name, who is on, the time and place, the price, Book a ride', async () => {
   const page = await openPage(says([headstart, captain]));
   assert.equal(page.view(), 'list');
   assert.equal(page.asked.length, 1);
@@ -125,35 +125,38 @@ test('the list as the app draws it: the day, the name, who is on, the time and p
   assert.equal(poster.hidden, true, 'a poster that does not load leaves the name on ink');
 });
 
-test('Get ticket goes straight to the organiser; Book a ride opens the ride page on Plan your trip with the venue in its link', async () => {
+test('the one button is Book a ride, opening the ride page on Plan your trip with the venue in its link; no ticket link', async () => {
   const page = await openPage(says([captain]), '#t=ride%2Btoken');
-  const [ticket, ride] = byClass(page.cards()[0], 'btn');
-  assert.deepEqual([ticket.textContent, ticket.attrs.href, ticket.attrs.rel], ['Get ticket', captain.ticketUrl, 'noopener noreferrer']);
+  const buttons = byClass(page.cards()[0], 'btn');
+  assert.equal(buttons.length, 1, 'Book a ride only: Get ticket is gone');
+  const [ride] = buttons;
+  const all = (node) => [node, ...node.children.flatMap(all)];
+  const shown = page.cards().flatMap(all).flatMap((n) => [n.textContent, ...Object.values(n.attrs)]);
+  assert.ok(!shown.some((v) => v.includes(captain.ticketUrl) || /ticket/i.test(v)), 'no ticket seller and no ticket word on the card');
   assert.equal(ride.textContent, 'Book a ride');
   assert.equal(ride.attrs.href, `../ride/ride.html#t=${encodeURIComponent('ride+token')}&go=plan&to=${encodeURIComponent('The Lekki Coliseum, Lekki Phase 1')}`);
   assert.equal(page.window.location.hash, '', 'the token is wiped from the address');
   assert.ok(!byClass(page.cards()[0], 'btn').some((b) => /follow/i.test(b.textContent)), 'nothing is asked first');
 });
 
-test('each tap on the two buttons is counted, signed with the link, sent to outlive the page; a count that fails changes nothing', async () => {
+test('each tap on Book a ride is counted, signed with the link, sent to outlive the page; a count that fails changes nothing', async () => {
   const page = await openPage(says([headstart, captain]), '#t=ride-token');
   assert.equal(page.taps.length, 0, 'opening the page counts nothing');
-  const [ticket, ride] = byClass(page.cards()[1], 'btn');
-  ticket.click();
+  const [ride] = byClass(page.cards()[1], 'btn');
   ride.click();
   await page.settle();
-  assert.deepEqual(page.taps.map((t) => t.body), [{ id: 'the-captain-bnxn', tap: 'get_ticket' }, { id: 'the-captain-bnxn', tap: 'book_ride' }]);
+  assert.deepEqual(page.taps.map((t) => t.body), [{ id: 'the-captain-bnxn', tap: 'book_ride' }]);
   for (const tap of page.taps) {
     assert.equal(tap.method, 'POST');
     assert.equal(tap.keepalive, true, 'the tap leaves the page: the count must outlive it');
     assert.deepEqual({ ...tap.headers }, { Authorization: 'Bearer ride-token', 'Content-Type': 'application/json' });
   }
-  assert.equal(ticket.attrs.href, captain.ticketUrl, 'the button still goes where it went');
+  assert.match(ride.attrs.href, /^\.\.\/ride\/ride\.html#/, 'the button still goes where it went');
 
   page.failTaps();
   byClass(page.cards()[0], 'btn')[0].click();
   await page.settle();
-  assert.equal(page.taps.length, 3);
+  assert.equal(page.taps.length, 2);
   assert.equal(page.view(), 'list', 'a count that did not send shows nothing');
   assert.equal(page.asked.length, 1, 'and the list is not asked for again');
 });
