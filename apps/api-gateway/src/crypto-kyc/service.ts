@@ -314,10 +314,7 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
       if (outcome.final === 'VERIFIED') await notify.rider(attempt.userId, 'VERIFIED');
       else if (outcome.final === 'FAILED') await notify.rider(attempt.userId, 'FAILED', FAIL_REASONS[outcome.reason ?? 'NO_MATCH']);
       else if (outcome.final === 'REVIEW') {
-        const why = next === 'REVIEW' && answer.kind === 'verified'
-          ? `Prembly passed it, but the face score is ${confidence ?? '?'} (under ${config.reviewBelow}).`
-          : `Prembly sent it for review (${result}): a possible sanctions or PEP match, or a borderline face.`;
-        await notify.reviewers(attempt.userId, why);
+        await notify.reviewers(attempt.userId, reviewWhy(result, confidence));
       }
     }
     return outcome.final;
@@ -395,6 +392,15 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
 
   /* ── Admin (Timi and Ike, D5): the review queue ── */
 
+  /** Why a check waits for a person, in one line (the reviewers' email and the admin queue say the same). */
+  function reviewWhy(result: string, confidence: number | null): string {
+    const passed = ['VERIFIED', 'PASSED', 'APPROVED'].includes(result.toUpperCase());
+    const below = config?.reviewBelow ?? null;
+    return passed && below !== null && confidence !== null && confidence < below
+      ? `Prembly passed it, but the face score is ${confidence} (under ${below}).`
+      : `Prembly sent it for review (${result}): a possible sanctions or PEP match, or a borderline face.`;
+  }
+
   async function adminList(filter: { status?: string | null; limit?: number; offset?: number }) {
     const wanted = filter.status && ['REVIEW', 'PENDING', 'VERIFIED', 'FAILED', 'REJECTED'].includes(filter.status) ? filter.status : 'REVIEW';
     const rows = await prisma.cryptoKyc.findMany({
@@ -404,6 +410,9 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
       skip: Math.max(filter.offset ?? 0, 0),
     });
     const users = await prisma.user.findMany({ where: { id: { in: rows.map((r) => r.userId) } }, select: { id: true, name: true, phone: true } });
+    const sessionIds = rows.map((r) => r.sessionId).filter((id): id is string => !!id);
+    const attempts = sessionIds.length ? await prisma.cryptoKycAttempt.findMany({ where: { sessionId: { in: sessionIds } }, select: { sessionId: true, result: true, confidence: true } }) : [];
+    const attemptBy = new Map(attempts.map((a) => [a.sessionId, a]));
     const byId = new Map(users.map((u) => [u.id, u]));
     const counts = await prisma.cryptoKyc.groupBy({ by: ['status'], _count: { _all: true } });
     const t = now().getTime();
@@ -422,6 +431,7 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
         confidence: r.confidence,
         status: r.status,
         sessionId: r.sessionId,
+        why: r.status === 'REVIEW' && r.sessionId && attemptBy.get(r.sessionId) ? reviewWhy(attemptBy.get(r.sessionId)!.result ?? 'UNKNOWN', attemptBy.get(r.sessionId)!.confidence) : null,
         reviewSince: r.reviewSince?.toISOString() ?? null,
         waitingMinutes: r.reviewSince ? Math.floor((t - r.reviewSince.getTime()) / 60000) : null,
         verifiedAt: r.verifiedAt?.toISOString() ?? null,

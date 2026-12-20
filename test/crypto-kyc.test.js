@@ -315,6 +315,7 @@ test('failed: the rider can try again with the reason; review: Timi and Ike told
     const mine = list.people.find((p) => p.userId === b.id);
     assert.ok(mine, 'in the queue');
     assert.equal(typeof mine.waitingMinutes, 'number');
+    assert.match(mine.why, /MANUAL_REVIEW/, 'the queue says why it waits');
     assert.equal((await call('GET', '/admin/crypto-kyc')).status, 401, 'admin only');
     const noReason = await call('POST', `/admin/crypto-kyc/${b.id}/reject`, { headers: { 'x-admin-key': ADMIN_KEY }, body: {} });
     assert.equal(noReason.status, 400);
@@ -397,7 +398,9 @@ test('a face score under CRYPTO_KYC_REVIEW_BELOW goes to a person, even when Pre
   const s = (await prisma.cryptoKyc.findUnique({ where: { userId: u.id } })).sessionId;
   fake.set(s, 'VERIFIED', 0.62);
   assert.equal(await kyc.settle(s), 'REVIEW');
-  assert.match(told.find((t) => t.to === 'reviewers').why, /62/);
+  assert.match(told.find((t) => t.to === 'reviewers').why, /face score is 62 \(under 80\)/);
+  const queued = (await kyc.adminList({ status: 'REVIEW' })).people.find((p) => p.userId === u.id);
+  assert.match(queued.why, /face score is 62 \(under 80\)/, 'the queue says the same as the email');
 });
 
 test('the job settles sessions no webhook reached, and emails a review waiting over 5 minutes once', async () => {
