@@ -438,6 +438,7 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
         reviewedBy: r.reviewedBy,
         reviewedAt: r.reviewedAt?.toISOString() ?? null,
         rejectReason: r.rejectReason,
+        updatedAt: r.updatedAt.toISOString(),
       })),
     };
   }
