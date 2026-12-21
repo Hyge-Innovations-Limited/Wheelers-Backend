@@ -358,10 +358,18 @@ test('one BVN, one account: refused before paying; and two accounts verifying it
   assert.equal(rows.filter((r) => r.status === 'VERIFIED').length, 1);
   const loser = rows.find((r) => r.status !== 'VERIFIED');
   assert.equal(loser.rejectReason, 'IN_USE');
+  const loserUser = loser.userId === a.id ? a : b;
+  assert.equal((await kyc.status(loserUser)).reasonCode, 'IN_USE', 'the app gets a code to put in its own words');
   // A third account trying the same BVN is refused before Prembly is asked (and paid).
   const c = await rider();
   const before = fake.calls.length;
   await assert.rejects(kyc.start(c, { ...DETAILS, bvn }), (e) => e.code === 'IN_USE');
+  assert.equal(fake.calls.length, before);
+  // Each refusal uses a try, so nobody can test BVNs one after another to see which are on Wheelers.
+  assert.equal((await kyc.status(c)).attemptsLeft, 2);
+  await assert.rejects(kyc.start(c, { ...DETAILS, bvn }), (e) => e.code === 'IN_USE');
+  await assert.rejects(kyc.start(c, { ...DETAILS, bvn }), (e) => e.code === 'IN_USE');
+  await assert.rejects(kyc.start(c, { ...DETAILS, bvn: bvnFor() }), (e) => e.code === 'TOO_MANY', 'out of tries, whatever the BVN');
   assert.equal(fake.calls.length, before);
 });
 

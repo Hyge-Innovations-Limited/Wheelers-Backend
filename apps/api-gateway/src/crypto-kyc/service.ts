@@ -172,6 +172,8 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
       dailyLimitNgn: state === 'VERIFIED' ? KYC_DAILY_LIMIT_NGN : 0,
       attemptsLeft: Math.max(0, KYC_ATTEMPTS_PER_DAY - used),
       reason: state === 'FAILED' ? FAIL_REASONS[kyc?.rejectReason ?? ''] ?? FAIL_REASONS.NO_MATCH : state === 'REJECTED' ? kyc?.rejectReason ?? null : null,
+      // Failed: why, as a code the app puts in its own words (NO_MATCH, IN_USE).
+      reasonCode: state === 'FAILED' ? (kyc?.rejectReason && kyc.rejectReason in FAIL_REASONS ? kyc.rejectReason : 'NO_MATCH') : null,
       verifiedAt: kyc?.verifiedAt?.toISOString() ?? null,
       // The Details screen: the name from the profile, editable; the email is never asked again (Timi, 21 Dec).
       prefill: { legalName: kyc?.legalName ?? profile?.name ?? '' },
@@ -215,11 +217,17 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
       const kyc = await tx.cryptoKyc.findUnique({ where: { userId: user.id }, select: { status: true } });
       if (kyc?.status === 'VERIFIED') throw new CryptoKycError('ALREADY', KYC_ERRORS.ALREADY, 409);
       if (kyc?.status === 'REVIEW') throw new CryptoKycError('IN_REVIEW', KYC_ERRORS.IN_REVIEW, 409);
-      // Verified on another account: refused before Prembly is asked (and paid).
-      const taken = await tx.cryptoKyc.findFirst({ where: { bvnHash: hash, status: 'VERIFIED', NOT: { userId: user.id } }, select: { id: true } });
-      if (taken) throw new CryptoKycError('IN_USE', KYC_ERRORS.IN_USE, 409);
       const used = await tx.cryptoKycAttempt.count({ where: { userId: user.id, createdAt: { gte: new Date(now().getTime() - DAY_MS) }, NOT: { status: 'ERROR' } } });
       if (used >= KYC_ATTEMPTS_PER_DAY) throw new CryptoKycError('TOO_MANY', KYC_ERRORS.TOO_MANY, 429);
+      // Verified on another account: refused before Prembly is asked (and paid). It uses up a try, so the
+      // refusal cannot be used to test which BVNs are on Wheelers.
+      const taken = await tx.cryptoKyc.findFirst({ where: { bvnHash: hash, status: 'VERIFIED', NOT: { userId: user.id } }, select: { id: true } });
+      if (taken) {
+        await tx.cryptoKycAttempt.create({
+          data: { userId: user.id, bvnLast4: bvn.slice(-4), bvnHash: hash, status: 'FAILED', reason: 'IN_USE', settledAt: now(), ip: meta.ip?.slice(0, 64) ?? null },
+        });
+        return null;
+      }
       return tx.cryptoKycAttempt.create({
         data: {
           userId: user.id,
@@ -230,6 +238,8 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
         },
       });
     });
+
+    if (!attempt) throw new CryptoKycError('IN_USE', KYC_ERRORS.IN_USE, 409);
 
     const answer = await startKycSession(config, { firstName: name.first, lastName: name.last, email, bvn }, fetchImpl);
     if (answer.kind !== 'ok') {
