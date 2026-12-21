@@ -1,11 +1,11 @@
 import { KYC_FIELD_LABELS, rejectedFieldsFrom } from '../drivers/kyc-fields';
-import { smsText } from './driver-sms';
 
 /**
  * The one text each driver gets from `npm run drivers:sms` (Timi, 21 Dec 2026: drivers never read the emails, so
  * an approved driver may not know it): by where they stand, with their first name and the link that opens the app
  * (or the store when it is not installed). Nothing about papers: the app tells them when they go online. One SMS
- * each: a greeting that does not fit is dropped, then the longer wording.
+ * each: a greeting that does not fit is dropped, then the longer wording. No "Wheelers:" in front (Timi, 21 Dec 2026):
+ * just "Hi Name," and the message; the sender already shows Wheelers.
  */
 export const APP_LINK = 'wheelersng.com/download';
 
@@ -63,17 +63,19 @@ function bodies(d: NudgeDriver): string[] {
 }
 
 const capital = (s: string) => s[0]!.toUpperCase() + s.slice(1);
-const fits = (s: string) => smsText(s).length <= 160 && !smsText(s).endsWith('...');
+/** One line, one space between words. */
+const line = (s: string) => s.replace(/\s+/g, ' ').trim();
+const fits = (s: string) => line(s).length <= 160;
 
-/** The text for this driver, always one SMS (starts "Wheelers: "). */
+/** The text for this driver, always one SMS. */
 export function nudgeText(d: NudgeDriver): string {
   const name = firstName(d.name);
   const options = bodies(d);
   for (const body of options) {
-    if (name && fits(`Hi ${name}, ${body}`)) return smsText(`Hi ${name}, ${body}`);
+    if (name && fits(`Hi ${name}, ${body}`)) return line(`Hi ${name}, ${body}`);
   }
   for (const body of options) {
-    if (fits(capital(body))) return smsText(capital(body));
+    if (fits(capital(body))) return line(capital(body));
   }
-  return smsText(capital(options[options.length - 1]!));
+  return line(capital(options[options.length - 1]!)).slice(0, 160);
 }
