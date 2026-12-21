@@ -192,6 +192,8 @@ import { createCryptoKyc } from "./crypto-kyc/service";
 import { cryptoKycConfigFromEnv } from "./crypto-kyc/config";
 import { createKycNotify } from "./crypto-kyc/notify";
 import { handleCryptoKycRoute } from "./crypto-kyc/routes";
+import { createLinq } from "./linq/service";
+import { handleLinqRoute } from "./linq/routes";
 import { arrivalTeller, createBalanceReader } from "./own-wallet/arrivals";
 import { chainClients } from "./own-wallet/chains";
 import { swapClients } from "./own-wallet/swaps";
@@ -875,6 +877,17 @@ async function bootstrap(): Promise<void> {
     return createCryptoKyc({ config, notify });
   })();
   if (cryptoKyc?.config) console.info("[crypto-kyc] on", { mode: cryptoKyc.config.mode, testers: cryptoKyc.config.testers.size, reviewers: cryptoKyc.config.reviewEmails.length });
+  // Naira → crypto through Linq (21 Dec 2026): needs the crypto wallet on mainnet (Linq has no testnet).
+  const linq = (() => {
+    const service = createLinq({ walletNetwork: ownWalletConfig?.network ?? null });
+    if (!service.config) return null;
+    if (ownWalletConfig?.network !== "main") {
+      console.error("[linq] off: the crypto wallet is not on mainnet (Linq has no testnet)");
+      return null;
+    }
+    console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret) });
+    return service;
+  })();
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.
@@ -1510,6 +1523,11 @@ async function bootstrap(): Promise<void> {
 
     if (url.pathname === "/crypto-kyc" || url.pathname.startsWith("/crypto-kyc/") || url.pathname.startsWith("/kyc/prembly/") || url.pathname === "/admin/crypto-kyc" || url.pathname.startsWith("/admin/crypto-kyc/")) {
       const handled = await handleCryptoKycRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, adminApiKey: process.env.ADMIN_API_KEY ?? "", kyc: cryptoKyc, redis: redisCommandClient }, url);
+      if (handled) return;
+    }
+
+    if (url.pathname === "/linq/webhook" || url.pathname === "/wallet/own/naira" || url.pathname.startsWith("/wallet/own/naira/")) {
+      const handled = await handleLinqRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, linq, redis: redisCommandClient }, url);
       if (handled) return;
     }
 
@@ -3214,6 +3232,13 @@ async function bootstrap(): Promise<void> {
       }, 60_000)
     : null;
   cryptoKycJob?.unref();
+  // Linq orders no webhook settled: every minute, one process.
+  const linqJob = linq
+    ? setInterval(() => {
+        void leader.isLeader().then((lead) => (lead ? linq.runJobs() : null)).catch((error) => console.warn("[linq] jobs", { error: error instanceof Error ? error.message : String(error) }));
+      }, 60_000)
+    : null;
+  linqJob?.unref();
   const stopHealthJobs = startHealthJobs({
     redis: redisCommandClient,
     recorder: healthStats,

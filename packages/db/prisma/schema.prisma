@@ -3001,10 +3001,48 @@ model CryptoKyc {
   reviewedBy   String?
   reviewedAt   DateTime?
   rejectReason String?
+  /// Linq knows this rider (B2B customer, customerRef = userId) and has checked their NIN: naira → crypto may start.
+  linqVerifiedAt DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
   @@index([status, reviewSince])
+}
+
+/// Naira → crypto through Linq's B2B onramp (21 Dec 2026, plan memory/plans/2026-12-20-linq-crypto-kyc.md §10):
+/// the rider pays naira into the account Linq gives, and Linq sends USDC to the rider's own Stellar address.
+/// Wheelers never holds the naira or the crypto. Linq's own status string is kept as it says it.
+model LinqOrder {
+  id            String    @id @default(uuid())
+  userId        String
+  /// Linq's orderId.
+  orderId       String    @unique
+  /// "stellar" (USDC on Stellar): the only one Linq's onramp delivers today.
+  chain         String    @default("stellar")
+  coin          String    @default("USDC")
+  walletAddress String
+  /// What the rider gets, in USDC.
+  amountCoin    Float
+  /// What the rider pays, fee included, in naira.
+  amountNgn     Float
+  feeNgn        Float     @default(0)
+  /// NGN per USDC, locked on the order.
+  rate          Float
+  bankName      String
+  accountNumber String
+  accountName   String
+  expiresAt     DateTime
+  /// Linq's status as it wrote it ("awaiting payment", "completed", "expired", ...).
+  status        String
+  /// OPEN, DONE or ENDED (failed, expired or refunded): ours, for limits and the app.
+  stage         String    @default("OPEN")
+  txHash        String?
+  lastCheckedAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([stage, createdAt])
 }
 
 /// Every try at the crypto identity check: one Prembly session each (3 a day).
