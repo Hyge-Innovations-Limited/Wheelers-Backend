@@ -384,6 +384,7 @@ test('v2 quote: one price with every fee in, held a minute; the rider gets exact
   assert.equal(q.payNgn, Math.round((10.2 * 1546.15 + 50) * 100) / 100, 'Linq fee + 2% margin, one figure');
   assert.ok(new Date(q.expiresAt).getTime() - Date.now() <= 60_000);
   assert.equal(q.needsUsdc, false);
+  assert.deepEqual((await linq.status(u)).quote, { minNgn: 1547, newWallet: true });
   // Another rider cannot use it; an unknown one has run out.
   const v = await rider({ ninDone: true });
   await assert.rejects(linq.order(v, { quoteId: q.quoteId, walletAddress: v.address }), { code: 'QUOTE_EXPIRED' });

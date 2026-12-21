@@ -289,6 +289,8 @@ export function createLinq(deps: LinqDeps = {}) {
       minUsdc: config!.minUsdc,
       /** The least naira an order can be: the smallest order Linq takes, plus its fee. */
       minNgn: ngnPerUsd ? Math.ceil(config!.minUsdc * ngnPerUsd + LINQ_FEE_NGN) : null,
+      /** v2 (newer apps): ask POST quote for one all-in price; the least naira to type; whether a never-started wallet can be added to. */
+      quote: { minNgn: ngnPerUsd ? Math.ceil(config!.minUsdc * ngnPerUsd) : null, newWallet: Boolean(config!.feeAddress) },
       dailyLimitNgn: KYC_DAILY_LIMIT_NGN,
       leftTodayNgn: Math.max(0, round2(KYC_DAILY_LIMIT_NGN - used)),
       order: order && order.stage === 'OPEN' ? view(order) : null,
