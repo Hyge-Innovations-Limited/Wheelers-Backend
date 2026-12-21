@@ -69,6 +69,8 @@
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
 //   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
 //                                            included); the lowest offer and the top bid move with it. 0: off
+//   npm run pricing short 30 8 14 [save]     short trips up 30%: the full 30% under 8 km, fading to nothing by 14 km
+//                                            (shows the prices before and after; "save" uses it). short 0 save: off
 //   npm run pricing outer areas ikorodu,alimosho,ajah,ibeju-lekki,badagry   which areas the cap is for
 //   npm run pricing minimum share 0.85 | off the lowest offer is that share of the suggested price (off: the fixed gap)
 //   npm run pricing linc bonus 10 1000|off   price against Linc before its bonus (10%, at most ₦1,000); prices are saved as shown
@@ -129,6 +131,7 @@ async function status() {
   console.log(`inDrive as the guide: ${on(settings.indriveGuideOn)}${settings.indriveOffsetNgn ? `, ${settings.indriveOffsetNgn > 0 ? '+' : '−'}${naira(Math.abs(settings.indriveOffsetNgn))}` : ''}  (npm run pricing indrive guide on [N] | off)`);
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
   console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + settings.raisePercent / 100) * 100) / 100 / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
+  console.log(`Short trips raised: ${settings.shortRaisePercent > 0 ? `${settings.shortRaisePercent}% under ${settings.shortRaiseKm} km, fading to nothing by ${settings.shortRaiseEndKm} km` : 'off'}  (npm run pricing short 30 8 14 [save] | short 0 save)`);
   console.log(`Outer-area cap: ${settings.outerCapNgn === null ? 'off' : `${naira(settings.outerCapNgn)} for ${settings.outerCapAreas.join(', ')} (not ${settings.outerCapExceptAreas.join(', ') || 'none'})`}  (npm run pricing outer cap 17000 | off)`);
   console.log(`Minimum offer: ${settings.minOfferShare !== null ? `${Math.round(settings.minOfferShare * 100)}% of the suggested price (npm run pricing minimum share N | off)` : settings.minOfferGapNgn > 0 ? `the suggested price less ${naira(settings.minOfferGapNgn)}` : 'a tenth off (older rule)'}`);
   console.log(`  other app, quiet hours: ${f(settings.quiet)}`);
@@ -881,6 +884,56 @@ const commands = {
       ? `Every price is now up ${s.raisePercent}%, after every other rule: ₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + s.raisePercent / 100) * 100) / 100 / 50) * 50)}, the minimum ${naira(Math.ceil(Math.round(config.MIN_FARE_NGN * (1 + s.raisePercent / 100) * 100) / 100 / 50) * 50)}. The lowest offer and the top bid move with it.`
       : 'No raise: prices are back to the rules alone.'));
   },
+  short: async () => {
+    // npm run pricing short 30 8 14        what short trips would cost with +30% under 8 km, fading out by 14 km
+    // npm run pricing short 30 8 14 save   use it (Timi, 21 Dec 2026); short 0 save to switch it off
+    const words = rest.filter((w) => w !== 'save');
+    const saving = rest.includes('save');
+    const { settings } = await pricingClient.loadSettings();
+    if (words.length === 0) {
+      console.log(settings.shortRaisePercent > 0
+        ? `Short trips are up ${settings.shortRaisePercent}% under ${settings.shortRaiseKm} km, fading to nothing by ${settings.shortRaiseEndKm} km.`
+        : 'No short-trip raise. Try: npm run pricing short 30 8 14');
+      return;
+    }
+    const pct = words[0] === 'off' ? 0 : number(words[0], 'the raise, in %');
+    if (!(pct >= 0 && pct <= 100)) throw new Error('Say the raise in %, 0 to 100: npm run pricing short 30 8 14');
+    const fullKm = words[1] === undefined ? settings.shortRaiseKm : number(words[1], 'the km under which the full raise applies');
+    const endKm = words[2] === undefined ? Math.max(settings.shortRaiseEndKm, fullKm) : number(words[2], 'the km by which the raise has faded out');
+    if (!(fullKm >= 1 && fullKm <= 30)) throw new Error('Say the km between 1 and 30: npm run pricing short 30 8 14');
+    if (!(endKm >= fullKm && endKm <= 40)) throw new Error(`The km it fades out by must be ${fullKm} to 40: npm run pricing short ${pct} ${fullKm} ${Math.min(40, fullKm + 4)}`);
+    const change = { shortRaisePercent: pct, shortRaiseKm: fullKm, shortRaiseEndKm: endKm };
+    const before = config.normalizePricingSettings({ ...settings, shortRaisePercent: 0 });
+    const after = config.normalizePricingSettings({ ...settings, ...change });
+    // Lagos, clear road: about 2.5 minutes a km plus 4 to get going.
+    const minutesFor = (km) => Math.round(km * 2.5 + 4);
+    const quote = (s, km) => {
+      config.setPricingSettings(s);
+      return config.calculateSuggestedFare(km, { durationSeconds: minutesFor(km) * 60, trafficRatio: 1 });
+    };
+    const kms = [...new Set([1, 2, 3, 4, 5, 6, 7, fullKm, (fullKm + endKm) / 2, endKm, endKm + 2, 15.5].map((k) => Math.round(k * 10) / 10))].sort((a, b) => a - b);
+    console.log(`Short trips +${pct}% under ${fullKm} km, fading to nothing by ${endKm} km, priced now on a clear road:`);
+    console.table(kms.map((km) => {
+      const was = quote(before, km); const now = quote(after, km);
+      return { km, minutes: minutesFor(km), was: naira(was.suggestedFareNgn), now: naira(now.suggestedFareNgn), up: was.suggestedFareNgn ? `${Math.round((now.suggestedFareNgn / was.suggestedFareNgn - 1) * 100)}%` : '—', lowestOfferWas: naira(was.minOfferNgn), lowestOfferNow: naira(now.minOfferNgn), topBidNow: naira(now.maxOfferNgn) };
+    }));
+    // A longer trip must never show less than a shorter one because of this: walk every 100 m and compare the drops.
+    let worst = null;
+    for (let km = 0.5; km <= endKm + 3; km = Math.round((km + 0.1) * 10) / 10) {
+      const next = Math.round((km + 0.1) * 10) / 10;
+      const dropAfter = quote(after, km).suggestedFareNgn - quote(after, next).suggestedFareNgn;
+      const dropBefore = quote(before, km).suggestedFareNgn - quote(before, next).suggestedFareNgn;
+      // One ₦50 step is rounding (the old price flat for a stretch while the raise fades); more is a real cliff.
+      if (dropAfter > Math.max(50, dropBefore) && (!worst || dropAfter > worst.drop)) worst = { km, next, drop: dropAfter };
+    }
+    config.setPricingSettings(settings);
+    if (worst) console.log(`Careful: ${worst.next} km would show ${naira(worst.drop)} less than ${worst.km} km. Fade it out over more km (e.g. npm run pricing short ${pct} ${fullKm} ${Math.min(40, endKm + 3)}).`);
+    else console.log('A longer trip never shows less than a shorter one because of this (beyond one ₦50 rounding step).');
+    if (!saving) { console.log(`Nothing saved. To use it: npm run pricing short ${pct} ${fullKm} ${endKm} save`); return; }
+    return save(() => change, (s) => (s.shortRaisePercent > 0
+      ? `Short trips are now up ${s.shortRaisePercent}% under ${s.shortRaiseKm} km, fading to nothing by ${s.shortRaiseEndKm} km. The lowest offer and the top bid sit around the new price.`
+      : 'No short-trip raise: short trips are priced as before.'));
+  },
   minimum: async () => {
     const [word, value] = rest;
     if (word !== 'share') throw new Error('npm run pricing minimum share 0.85 | minimum share off');
@@ -894,7 +947,7 @@ const commands = {
 
 const run = commands[command];
 if (!run) {
-  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
+  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | short PERCENT [KM] [END_KM] [save] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
 } else {
   await run().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; });
 }

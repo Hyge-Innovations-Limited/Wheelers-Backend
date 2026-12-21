@@ -638,6 +638,14 @@ export type PricingSettings = {
    * rider's lowest offer and the drivers' top bid moving with it (Timi, 17 Dec 2026: all trips +10%). 0: off.
    */
   raisePercent: number;
+  /**
+   * Short trips up by this share (Timi, 21 Dec 2026: short and very short trips +30%): the full share under
+   * shortRaiseKm, fading to nothing by shortRaiseEndKm, so a longer trip never shows less than a shorter one.
+   * Taken after the minimum fare (a minimum-fare trip rises too) and before raisePercent. 0: off.
+   */
+  shortRaisePercent: number;
+  shortRaiseKm: number;
+  shortRaiseEndKm: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -718,6 +726,9 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   lincBelowPercent: null,
   outerCapNgn: null,
   raisePercent: 0,
+  shortRaisePercent: 0,
+  shortRaiseKm: 8,
+  shortRaiseEndKm: 14,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -961,6 +972,7 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       ? null
       : Math.round(finite(v.outerCapNgn, 17_000, 2_000, 200_000) / 50) * 50,
     raisePercent: Math.round(finite(v.raisePercent, d.raisePercent, 0, 50) * 10) / 10,
+    ...shortRaiseFrom(v as Record<string, unknown>, d),
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1536,11 +1548,23 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // above. The minimum and the drivers' top bid stay where they were: offerLimitsNgn works them out on the
   // price before this cut.
   suggestedFareNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(suggestedFareNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT));
+  // Short trips up (Timi, 21 Dec 2026: +30%), after the minimum so a minimum-fare trip rises too. The offer limits
+  // are worked out on the price shown as on any other, so the lowest offer and the top bid sit around it.
+  const short = shortRaiseFactor(distanceKm, settings);
+  let beforeRaise = suggestedFareNgn;
+  if (short !== 1) {
+    beforeRaise = round2(suggestedFareNgn * short);
+    // The outer cap still holds (its figure after the recommended cut, as above).
+    if (settings.outerCapNgn !== null && underOuterCap(settings, factors.origin, factors.destination)) {
+      beforeRaise = Math.min(beforeRaise, Math.max(MIN_FARE_NGN, roundUpToIncrement(settings.outerCapNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT)));
+    }
+  }
   // Last of all, the raise (Timi, 17 Dec 2026): every price up by raisePercent, the minimum fare and the outer cap
   // included. offerLimitsNgn takes it back off before working out the limits, then puts it on them too.
   const raise = raiseFactor();
-  // round2 first: 3000 × 1.1 is 3300.0000000000005 in floating point, which would round up to ₦3,350.
-  if (raise !== 1) suggestedFareNgn = roundUpToIncrement(round2(suggestedFareNgn * raise), FARE_ROUNDING_INCREMENT);
+  // round2 first: 3000 × 1.1 is 3300.0000000000005 in floating point, which would round up to ₦3,350. One rounding
+  // for both raises: rounding after each would make a longer trip up to ₦100 cheaper where the short raise fades.
+  if (raise !== 1 || short !== 1) suggestedFareNgn = roundUpToIncrement(round2(beforeRaise * raise), FARE_ROUNDING_INCREMENT);
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1625,6 +1649,28 @@ export const RECOMMENDED_CUT_PERCENT = (() => {
   return Number.isFinite(n) && n >= 0 && n <= 30 ? n : 6;
 })();
 const RECOMMENDED_FACTOR = 1 - RECOMMENDED_CUT_PERCENT / 100;
+
+/** The short-trip raise from saved settings: a share of 0–100%, under 1–30 km, fading out by that and up to 40 km. */
+function shortRaiseFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'shortRaisePercent' | 'shortRaiseKm' | 'shortRaiseEndKm'> {
+  const shortRaisePercent = Math.round(finite(v.shortRaisePercent, d.shortRaisePercent, 0, 100) * 10) / 10;
+  const shortRaiseKm = Math.round(finite(v.shortRaiseKm, d.shortRaiseKm, 1, 30) * 10) / 10;
+  const shortRaiseEndKm = Math.round(finite(v.shortRaiseEndKm, Math.max(d.shortRaiseEndKm, shortRaiseKm), shortRaiseKm, 40) * 10) / 10;
+  return { shortRaisePercent, shortRaiseKm, shortRaiseEndKm };
+}
+
+/**
+ * What a trip of this length is multiplied by for the short-trip raise: 1 + the share under shortRaiseKm, falling
+ * in a straight line to 1 at shortRaiseEndKm, 1 beyond (and 1 when it is off).
+ */
+export function shortRaiseFactor(distanceKm: number, settings: Pick<PricingSettings, 'shortRaisePercent' | 'shortRaiseKm' | 'shortRaiseEndKm'> = pricingSettings): number {
+  const share = (settings.shortRaisePercent ?? 0) / 100;
+  if (!(share > 0) || !Number.isFinite(distanceKm) || distanceKm < 0) return 1;
+  const full = settings.shortRaiseKm;
+  const end = Math.max(settings.shortRaiseEndKm, full);
+  if (distanceKm <= full) return 1 + share;
+  if (distanceKm >= end) return 1;
+  return 1 + share * ((end - distanceKm) / (end - full));
+}
 
 /** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
 export function raiseFactor(): number {
