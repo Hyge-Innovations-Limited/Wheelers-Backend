@@ -10,7 +10,9 @@ import { LinqError, type Linq } from './service';
  * Rider (the app's login):
  *   GET  /wallet/own/naira               → { enabled, step, rate, feeNgn, minUsdc, leftTodayNgn, order }
  *   POST /wallet/own/naira/nin           { nin } → Linq checks it once; we never keep it
- *   POST /wallet/own/naira/order         { coin: USDC|XLM, amountNgn, walletAddress } (old builds: { amountUsdc }) → Linq's bank account, amount and expiry
+ *   POST /wallet/own/naira/quote         { coin, amountNgn } → { quoteId, get, payNgn, expiresAt }: one all-in price held a minute
+ *   POST /wallet/own/naira/order         { quoteId, walletAddress } (older builds: { coin, amountNgn } or { amountUsdc }) → Linq's bank account, amount and expiry
+ *   POST /wallet/own/naira/order/<id>/finish { step, moveId } → the phone did a finishing send/swap; the next step or done
  *   GET  /wallet/own/naira/order/<id>    one of the rider's own orders, asked of Linq while open
  * Linq:
  *   POST /linq/webhook                   signed with LINQ_WEBHOOK_SECRET; only makes us ask Linq
@@ -101,6 +103,23 @@ export async function handleLinqRoute(
         return true;
       }
       sendJson(res, 200, (await linq.confirmNin(user, body)) as Record<string, unknown>);
+      return true;
+    }
+    if (path === '/wallet/own/naira/quote') {
+      if (await overLimit(deps.redis, `linq:quote:${user.id}`, 60, 60 * 60)) {
+        sendJson(res, 429, { error: 'Too many tries. Try again later.', code: 'TOO_MANY' });
+        return true;
+      }
+      sendJson(res, 200, (await linq.quote(user, body)) as Record<string, unknown>);
+      return true;
+    }
+    const finishing = /^\/wallet\/own\/naira\/order\/([0-9a-f-]{36})\/finish$/i.exec(path);
+    if (finishing) {
+      if (await overLimit(deps.redis, `linq:finish:${user.id}`, 30, 60 * 60)) {
+        sendJson(res, 429, { error: 'Too many tries. Try again later.', code: 'TOO_MANY' });
+        return true;
+      }
+      sendJson(res, 200, (await linq.finish(user, finishing[1]!, body)) as Record<string, unknown>);
       return true;
     }
     if (path === '/wallet/own/naira/order') {

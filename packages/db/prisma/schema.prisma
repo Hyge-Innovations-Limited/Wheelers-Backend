@@ -3038,11 +3038,29 @@ model LinqOrder {
   stage         String    @default("OPEN")
   txHash        String?
   lastCheckedAt DateTime?
+  /// Receive naira v2 (21 Dec 2026): PLAIN (before v2: what Linq sends is what the rider gets), DIRECT (Linq sends
+  /// the coin plus our margin; the phone sends the margin on) or OPEN (a never-started wallet: Linq sends XLM, the
+  /// phone switches USDC on, swaps to exactly getAmount USDC and sends what is left over on).
+  route         String    @default("PLAIN")
+  /// What the rider was shown and gets, exactly.
+  getCoin       String?
+  getAmount     Float?
+  /// DIRECT: our margin in the delivered coin. OPEN: what we expect to be left over (margin + buffer).
+  marginAmount  Float?
+  /// NONE, NEEDED (Linq delivered; the phone has steps to do), SWAPPED (OPEN: the rider has getAmount), DONE, SHORT
+  /// (OPEN: the price fell past the buffer; the rider got less and we cover the gap by hand).
+  finishState   String    @default("NONE")
+  finishedAt    DateTime?
+  /// What reached the Wheelers fee wallet.
+  marginPaid    Float?
+  /// SHORT: what we owe the rider, in USDC.
+  shortAmount   Float?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   @@index([userId, createdAt])
   @@index([stage, createdAt])
+  @@index([userId, finishState])
 }
 
 /// Every try at the crypto identity check: one Prembly session each (3 a day).

@@ -84,6 +84,7 @@ async function serve(linq) {
 test.before(() => { console.warn = () => {}; console.info = () => {}; console.error = () => {}; });
 test.after(async () => {
   await prisma.linqOrder.deleteMany({ where: { userId: { in: made } } });
+  await prisma.cryptoSend.deleteMany({ where: { userId: { in: made } } });
   await prisma.cryptoKyc.deleteMany({ where: { userId: { in: made } } });
   await prisma.cryptoAddress.deleteMany({ where: { userId: { in: made } } });
   await prisma.user.deleteMany({ where: { id: { in: made } } });
@@ -345,4 +346,171 @@ test('the NIN from the identity check goes to Linq once, before the check ends; 
   fake.state.ninOk = false;
   assert.equal(await linq.handOverNin(await rider({ kyc: 'PENDING' }), '12345678901'), false);
   assert.equal(await make(fake, { mode: 'testers' }).handOverNin(await rider({ kyc: 'PENDING' }), '12345678901'), false, 'not allowed: nothing sent');
+});
+
+/* ------------------------------------------------------------- v2: one all-in price, finished by the phone */
+
+const FEE = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+function v2(fake, chain, { xlm = 0.3, xlmPerUsdc = 3.4, fee = FEE } = {}) {
+  const store = new Map();
+  const alerts = [];
+  const linq = svc.createLinq({
+    config: { ...CONFIG, feeAddress: fee, marginPercent: 2, xlmBufferPercent: 3 },
+    walletNetwork: 'main', fetchImpl: fake.fetchImpl,
+    stellarAccount: async () => ({ started: chain.started, usdcOn: chain.usdcOn }),
+    stellarBalances: async () => ({ ...chain }),
+    xlmUsd: async () => xlm,
+    xlmForUsdc: async (usdc) => usdc * xlmPerUsdc,
+    quotes: { get: async (k) => store.get(k) ?? null, set: async (k, v) => { store.set(k, v); } },
+    alert: (note) => alerts.push(note),
+  });
+  return { linq, store, alerts };
+}
+const move = (u, data) => prisma.cryptoSend.create({ data: { userId: u.id, chain: 'stellar', network: 'main', txHash: randomUUID(), status: 'SUCCESS', ...data } });
+async function deliver(fake, linq, u, id) {
+  const row = await prisma.linqOrder.findUnique({ where: { id } });
+  fake.set(row.orderId, 'completed');
+  await prisma.linqOrder.update({ where: { id }, data: { lastCheckedAt: new Date(0) } });
+  return linq.orderNow(u, id);
+}
+
+test('v2 quote: one price with every fee in, held a minute; the rider gets exactly what was shown', async () => {
+  const fake = fakeLinq();
+  const chain = { started: true, usdcOn: true, spendableXlm: 5, usdc: 0 };
+  const { linq, store } = v2(fake, chain);
+  const u = await rider({ ninDone: true });
+  const q = await linq.quote(u, { coin: 'USDC', amountNgn: 15461.5 });
+  assert.equal(q.get, 10);
+  assert.equal(q.payNgn, Math.round((10.2 * 1546.15 + 50) * 100) / 100, 'Linq fee + 2% margin, one figure');
+  assert.ok(new Date(q.expiresAt).getTime() - Date.now() <= 60_000);
+  assert.equal(q.needsUsdc, false);
+  // Another rider cannot use it; an unknown one has run out.
+  const v = await rider({ ninDone: true });
+  await assert.rejects(linq.order(v, { quoteId: q.quoteId, walletAddress: v.address }), { code: 'QUOTE_EXPIRED' });
+  await assert.rejects(linq.order(u, { quoteId: randomUUID(), walletAddress: u.address }), { code: 'QUOTE_EXPIRED' });
+  await assert.rejects(linq.order(u, { quoteId: q.quoteId, walletAddress: v.address }), { code: 'WALLET_MISMATCH' });
+  // Linq's price moved more than half a percent: the rider sees the new one first.
+  fake.state.rate = 1546.15 * 1.01;
+  await assert.rejects(linq.order(u, { quoteId: q.quoteId, walletAddress: u.address }), { code: 'RATE_CHANGED' });
+  fake.state.rate = 1546.15;
+  const o = await linq.order(u, { quoteId: q.quoteId, walletAddress: u.address });
+  const sent = fake.calls.filter((c) => c.path === '/b2b/onramp').pop().body;
+  assert.deepEqual(sent.coin, { stellar: true });
+  assert.equal(sent.amountStableCoin, 10.2, 'Linq sends what is shown plus our margin');
+  assert.equal(o.route, 'DIRECT');
+  assert.equal(o.getAmount, 10);
+  assert.equal(o.amountNgn, q.payNgn);
+  assert.equal(store.get(`linq:quote:${q.quoteId}`), '', 'used once');
+  // Delivered: the phone sends the margin on, then it is done.
+  const d = await deliver(fake, linq, u, o.id);
+  assert.equal(d.finishState, 'NEEDED');
+  assert.deepEqual(d.finish, { step: 'pay', coin: 'USDC', units: '2000000', to: FEE });
+  assert.equal((await linq.status(u)).finishing.id, o.id);
+  const wrong = await move(u, { kind: 'send', coin: 'USDC', units: '2000000', toAddress: STELLAR });
+  await assert.rejects(linq.finish(u, o.id, { step: 'pay', moveId: wrong.id }), { code: 'FINISH_STEP' }, 'not to our fee wallet');
+  const small = await move(u, { kind: 'send', coin: 'USDC', units: '1000000', toAddress: FEE });
+  await assert.rejects(linq.finish(u, o.id, { step: 'pay', moveId: small.id }), { code: 'FINISH_STEP' }, 'less than the margin');
+  const waiting = await move(u, { kind: 'send', coin: 'USDC', units: '2000000', toAddress: FEE, status: 'SUBMITTED' });
+  await assert.rejects(linq.finish(u, o.id, { step: 'pay', moveId: waiting.id }), { code: 'FINISH_PENDING' });
+  await assert.rejects(linq.finish(v, o.id, { step: 'pay', moveId: waiting.id }), { code: 'NOT_FOUND' });
+  await prisma.cryptoSend.update({ where: { id: waiting.id }, data: { status: 'SUCCESS' } });
+  const done = await linq.finish(u, o.id, { step: 'pay', moveId: waiting.id });
+  assert.equal(done.finishState, 'DONE');
+  assert.equal(done.finish, null);
+  assert.equal((await prisma.linqOrder.findUnique({ where: { id: o.id } })).marginPaid, 0.2);
+  assert.equal((await linq.status(u)).finishing, null);
+  await assert.rejects(linq.finish(u, o.id, { step: 'pay', moveId: waiting.id }), { code: 'NOTHING_TO_FINISH' });
+});
+
+test('v2 new wallet: Linq sends XLM (which opens it) with a buffer; the phone swaps to exactly what was shown and sends the rest on', async () => {
+  const fake = fakeLinq();
+  const chain = { started: false, usdcOn: false, spendableXlm: 0, usdc: 0 };
+  const { linq, alerts } = v2(fake, chain);
+  const u = await rider({ ninDone: true });
+  const q = await linq.quote(u, { coin: 'USDC', amountNgn: 15461.5 });
+  assert.equal(q.get, 10);
+  const o = await linq.order(u, { quoteId: q.quoteId, walletAddress: u.address });
+  const sent = fake.calls.filter((c) => c.path === '/b2b/onramp').pop().body;
+  assert.deepEqual(sent.coin, { xlm: true });
+  assert.equal(sent.amountStableCoin, 37.3, '34 XLM × (1 + 2% + 3%) + 1.6 to open it');
+  assert.equal(o.route, 'OPEN');
+  Object.assign(chain, { started: true, usdcOn: false, spendableXlm: 36.3 });
+  let d = await deliver(fake, linq, u, o.id);
+  assert.deepEqual(d.finish, { step: 'enableUsdc' });
+  const on = await move(u, { kind: 'enable-usdc', coin: 'USDC', units: '0', toAddress: u.address });
+  Object.assign(chain, { usdcOn: true, spendableXlm: 35.8 });
+  d = await linq.finish(u, o.id, { step: 'enableUsdc', moveId: on.id });
+  assert.deepEqual(d.finish, { step: 'swap', sellUnits: '357000000', leastUnits: '100000000' });
+  const lowSwap = await move(u, { kind: 'swap', coin: 'XLM', units: '357000000', toAddress: u.address, toCoin: 'USDC', toUnits: '90000000' });
+  await assert.rejects(linq.finish(u, o.id, { step: 'swap', moveId: lowSwap.id }), { code: 'FINISH_STEP' }, 'signed for less than shown');
+  const swap = await move(u, { kind: 'swap', coin: 'XLM', units: '357000000', toAddress: u.address, toCoin: 'USDC', toUnits: '100000000' });
+  Object.assign(chain, { spendableXlm: 0.1, usdc: 10.45 });
+  d = await linq.finish(u, o.id, { step: 'swap', moveId: swap.id });
+  assert.equal(d.finishState, 'SWAPPED');
+  assert.deepEqual(d.finish, { step: 'pay', coin: 'USDC', units: '4500000', to: FEE });
+  const pay = await move(u, { kind: 'send', coin: 'USDC', units: '4500000', toAddress: FEE });
+  d = await linq.finish(u, o.id, { step: 'pay', moveId: pay.id });
+  assert.equal(d.finishState, 'DONE');
+  assert.equal(alerts.length, 0);
+});
+
+test('v2 XLM fell past the buffer: one try at the exchange price, the gap noted and an admin told to cover it', async () => {
+  const fake = fakeLinq();
+  const chain = { started: false, usdcOn: false, spendableXlm: 0, usdc: 0 };
+  const { linq, alerts } = v2(fake, chain);
+  const u = await rider({ ninDone: true });
+  const o = await linq.order(u, { quoteId: (await linq.quote(u, { coin: 'USDC', amountNgn: 15461.5 })).quoteId, walletAddress: u.address });
+  Object.assign(chain, { started: true, usdcOn: true, spendableXlm: 35.8 });
+  await deliver(fake, linq, u, o.id);
+  const failed = await move(u, { kind: 'swap', coin: 'XLM', units: '357000000', toAddress: u.address, toCoin: 'USDC', toUnits: '100000000', status: 'FAILED' });
+  let d = await linq.finish(u, o.id, { step: 'swap', moveId: failed.id });
+  assert.equal(d.finishState, 'SHORT_SWAP');
+  assert.deepEqual(d.finish, { step: 'swap', sellUnits: '357000000', leastUnits: null });
+  const short = await move(u, { kind: 'swap', coin: 'XLM', units: '357000000', toAddress: u.address, toCoin: 'USDC', toUnits: '95000000' });
+  Object.assign(chain, { spendableXlm: 0.1, usdc: 9.6 });
+  d = await linq.finish(u, o.id, { step: 'swap', moveId: short.id });
+  assert.equal(d.finishState, 'SHORT');
+  assert.equal((await prisma.linqOrder.findUnique({ where: { id: o.id } })).shortAmount, 0.4);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].body, /0\.4 USDC/);
+});
+
+test('v2 refusals: no fee wallet means no new-wallet route; XLM adds what opens the wallet; old orders still work', async () => {
+  const fake = fakeLinq();
+  const u = await rider({ ninDone: true });
+  await assert.rejects(v2(fake, { started: false, usdcOn: false, spendableXlm: 0, usdc: 0 }, { fee: null }).linq.quote(u, { coin: 'USDC', amountNgn: 15461.5 }), { code: 'NEED_START' });
+  const { linq } = v2(fake, { started: false, usdcOn: false, spendableXlm: 0, usdc: 0 });
+  const q = await linq.quote(u, { coin: 'XLM', amountNgn: 10000 });
+  assert.equal(q.get, 21.55, '₦10,000 at 463.85 a coin, rounded down');
+  const o = await linq.order(u, { quoteId: q.quoteId, walletAddress: u.address });
+  assert.equal(fake.calls.filter((c) => c.path === '/b2b/onramp').pop().body.amountStableCoin, Math.ceil((21.55 + 0.44 + 1.1) * 100 - 1e-9) / 100);
+  assert.equal(o.route, 'DIRECT');
+  await assert.rejects(linq.quote(u, { coin: 'BTC', amountNgn: 5000 }), { code: 'COIN' });
+  await assert.rejects(linq.quote(u, { coin: 'USDC', amountNgn: 500 }), { code: 'AMOUNT_LOW' });
+  // A plain (older build) order never asks the phone for anything.
+  const v = await rider({ ninDone: true });
+  const plain = await withChain(fake, { started: true, usdcOn: true }).order(v, { coin: 'USDC', amountNgn: 15511.5, walletAddress: v.address });
+  const d = await deliver(fake, linq, v, plain.id);
+  assert.equal(d.finishState, 'NONE');
+  assert.equal(d.finish, null);
+});
+
+test('v2 over HTTP: quote and finish routes answer the rider only', async () => {
+  const fake = fakeLinq();
+  const { linq } = v2(fake, { started: true, usdcOn: true, spendableXlm: 5, usdc: 0 });
+  const { call, close } = await serve(linq);
+  try {
+    const u = await rider({ ninDone: true });
+    assert.equal((await call('POST', '/wallet/own/naira/quote', { body: { coin: 'USDC', amountNgn: 15461.5 } })).status, 401);
+    const r = await call('POST', '/wallet/own/naira/quote', { userId: u.id, body: { coin: 'USDC', amountNgn: 15461.5 } });
+    assert.equal(r.status, 200);
+    const q = await r.json();
+    const o = await (await call('POST', '/wallet/own/naira/order', { userId: u.id, body: { quoteId: q.quoteId, walletAddress: u.address } })).json();
+    assert.equal(o.route, 'DIRECT');
+    const f = await call('POST', `/wallet/own/naira/order/${o.id}/finish`, { userId: u.id, body: { step: 'pay', moveId: randomUUID() } });
+    assert.equal(f.status, 409);
+    assert.equal((await f.json()).code, 'NOTHING_TO_FINISH');
+  } finally {
+    await close();
+  }
 });

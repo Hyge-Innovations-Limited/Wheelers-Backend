@@ -1,3 +1,4 @@
+import { StrKey } from '@stellar/stellar-sdk';
 import { phoneKey } from '../own-wallet/config';
 
 /**
@@ -11,6 +12,12 @@ import { phoneKey } from '../own-wallet/config';
  *   LINQ_WEBHOOK_SECRET          optional: signs Linq's webhooks; without it the job checks open orders every minute
  *   LINQ_BASE_URL                optional: Linq's API (the address in Linq's docs by default)
  *   LINQ_MIN_USDC                optional: the least a rider may buy, in USDC (1 by default)
+ *   LINQ_FEE_STELLAR             optional: the Wheelers Stellar address (G…, public only, USDC switched on) our margin
+ *                                and every leftover goes to. Without it: no margin, and a never-started wallet cannot
+ *                                take a deposit (Receive naira v2, Timi 21 Dec 2026)
+ *   LINQ_MARGIN_PERCENT          optional: ours on top of Linq's price (2 by default)
+ *   LINQ_XLM_BUFFER_PERCENT      optional: extra XLM bought for a never-started wallet, so a falling price never
+ *                                leaves the rider short; what is left after the swap is ours (3 by default)
  *
  * A wrong or missing setting turns it off and says so in the log; it never stops the gateway.
  */
@@ -24,6 +31,10 @@ export interface LinqConfig {
   baseUrl: string;
   minUsdc: number;
   timeoutMs: number;
+  /** Wheelers' Stellar address for the margin and leftovers; null: no margin, no never-started wallets. */
+  feeAddress: string | null;
+  marginPercent: number;
+  xlmBufferPercent: number;
 }
 
 export const LINQ_DEFAULT_BASE_URL = 'https://confidential-brianna-uselinq-52e2b233.koyeb.app';
@@ -43,6 +54,17 @@ export function linqConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LinqCon
   const minRaw = (env.LINQ_MIN_USDC ?? '').trim();
   const minUsdc = minRaw ? Number(minRaw) : 1;
   if (!Number.isFinite(minUsdc) || minUsdc <= 0 || minUsdc > 1000) return off('LINQ_MIN_USDC must be a number above 0');
+  const feeRaw = (env.LINQ_FEE_STELLAR ?? '').trim();
+  if (feeRaw && !StrKey.isValidEd25519PublicKey(feeRaw)) return off('LINQ_FEE_STELLAR must be a Stellar address (G…)');
+  const pct = (name: string, fallback: number, max: number): number | null => {
+    const t = (env[name] ?? '').trim();
+    const n = t ? Number(t) : fallback;
+    return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+  };
+  const marginPercent = pct('LINQ_MARGIN_PERCENT', 2, 20);
+  if (marginPercent === null) return off('LINQ_MARGIN_PERCENT must be 0 to 20');
+  const xlmBufferPercent = pct('LINQ_XLM_BUFFER_PERCENT', 3, 30);
+  if (xlmBufferPercent === null) return off('LINQ_XLM_BUFFER_PERCENT must be 0 to 30');
   const testersRaw = (env.LINQ_TESTERS ?? '').trim() || (env.CRYPTO_KYC_TESTERS ?? '').trim() || (env.CRYPTO_OWN_KEYS_TESTERS ?? '');
   return {
     mode: raw,
@@ -52,6 +74,9 @@ export function linqConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LinqCon
     baseUrl,
     minUsdc,
     timeoutMs: 15_000,
+    feeAddress: feeRaw || null,
+    marginPercent,
+    xlmBufferPercent,
   };
 }
 

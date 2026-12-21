@@ -869,6 +869,44 @@ async function bootstrap(): Promise<void> {
           }
         : undefined,
       xlmUsd: async () => (await xlmPrices.usd()).XLM ?? null,
+      // v2 (21 Dec 2026): what the rider's wallet holds now, the XLM the exchange wants for some USDC, the held prices.
+      stellarBalances: stellarChain
+        ? async (address) => {
+            const b = await stellarChain.balance(address);
+            return {
+              started: b.exists,
+              usdcOn: Boolean(b.usdcReady),
+              spendableXlm: Number(b.spendableNative) / 1e7,
+              usdc: Number(b.coins.USDC ?? 0n) / 1e7,
+            };
+          }
+        : undefined,
+      xlmForUsdc: ownWalletConfig
+        ? async (usdc) => {
+            const q = new URLSearchParams({
+              source_assets: "native",
+              destination_asset_type: "credit_alphanum4",
+              destination_asset_code: "USDC",
+              destination_asset_issuer: ownWalletConfig.usdc.stellarIssuer,
+              destination_amount: usdc.toFixed(7),
+            });
+            const r = await fetch(`${ownWalletConfig.horizonUrl}/paths/strict-receive?${q}`, { signal: AbortSignal.timeout(8_000) });
+            if (!r.ok) return null;
+            const body = (await r.json()) as { _embedded?: { records?: Array<{ source_amount?: string }> } };
+            const asks = (body._embedded?.records ?? []).map((p) => Number(p.source_amount)).filter((n) => Number.isFinite(n) && n > 0);
+            return asks.length ? Math.min(...asks) : null;
+          }
+        : undefined,
+      quotes: {
+        get: async (key) => {
+          const v = await redisCommandClient.send("GET", key);
+          return typeof v === "string" && v ? v : null;
+        },
+        set: async (key, value, ttl) => {
+          await redisCommandClient.send("SET", key, value, "EX", String(ttl));
+        },
+      },
+      alert: (note) => notifyAdminsLater("linq", { ...note, url: "/admin/dashboard" }),
     });
     if (!service.config) return null;
     if (ownWalletConfig?.network !== "main") {
