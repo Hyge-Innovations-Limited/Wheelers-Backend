@@ -248,8 +248,49 @@ export function createLinq(deps: LinqDeps = {}) {
     return { step: 'ready', address };
   }
 
+  /**
+   * "I've sent it" on an unpaid deposit sets it aside (Timi, 21 Dec 2026: tapped without sending, the screen must start
+   * fresh): it no longer comes back on the Add money screen and no longer stops a new deposit. We still follow it until
+   * Linq closes it, so naira that did go to it still lands (and shows in Activity).
+   */
+  const asideKey = (id: string) => `linq:aside:${id}`;
+  async function isAside(id: string): Promise<boolean> {
+    if (!deps.quotes) return false;
+    return (await deps.quotes.get(asideKey(id)).catch(() => null)) === '1';
+  }
+
+  /** The newest open deposit the rider has not set aside (an unpaid one they tapped "I've sent it" on). */
   async function openOrder(userId: string) {
-    return prisma.linqOrder.findFirst({ where: { userId, stage: 'OPEN' }, orderBy: { createdAt: 'desc' } });
+    const rows = await prisma.linqOrder.findMany({ where: { userId, stage: 'OPEN' }, orderBy: { createdAt: 'desc' }, take: 10 });
+    for (const row of rows) {
+      if (orderStep(row.status) === 'pay' && (await isAside(row.id))) continue;
+      return row;
+    }
+    return null;
+  }
+
+  /** One deposit at a time: naira on its way, or an unpaid one still in its time and not set aside, stops a new one. */
+  async function mustHaveNoOpen(userId: string) {
+    const rows = await prisma.linqOrder.findMany({ where: { userId, stage: 'OPEN' }, orderBy: { createdAt: 'desc' }, take: 10 });
+    for (const row of rows) {
+      const o = await check(row);
+      if (o.stage !== 'OPEN') continue;
+      if (orderStep(o.status) !== 'pay') throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
+      // An unpaid order past its time no longer blocks a new one (we still follow it until Linq closes it).
+      if (o.expiresAt.getTime() > now().getTime() && !(await isAside(o.id))) throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
+    }
+  }
+
+  /** The rider tapped "I've sent it": an unpaid deposit is set aside until well after its time ends. */
+  async function sent(user: User, id: string) {
+    if (!allowed(user)) throw new LinqError('NOT_AVAILABLE', LINQ_ERRORS.NOT_AVAILABLE, 403);
+    const row = await prisma.linqOrder.findFirst({ where: { id, userId: user.id } });
+    if (!row) throw new LinqError('NOT_FOUND', LINQ_ERRORS.NOT_FOUND, 404);
+    if (row.stage === 'OPEN' && orderStep(row.status) === 'pay' && deps.quotes) {
+      const ttl = Math.max(60, Math.ceil((row.expiresAt.getTime() - now().getTime()) / 1000) + 24 * 3600);
+      await deps.quotes.set(asideKey(row.id), '1', ttl);
+    }
+    return { ok: true };
   }
 
   /** Asks Linq where an order is (never the webhook's word), and keeps what it says. */
@@ -449,14 +490,7 @@ export function createLinq(deps: LinqDeps = {}) {
       const chain = await stellarState(address);
       if (chain.started === false) throw new LinqError('NEED_START', LINQ_ERRORS.NEED_START, 409);
       if (coin === 'USDC' && chain.usdcOn === false) throw new LinqError('NEED_USDC', LINQ_ERRORS.NEED_USDC, 409);
-      const open = await openOrder(user.id);
-      if (open) {
-        // An unpaid order past its time no longer blocks a new one (we still follow it until Linq closes it).
-        const o = await check(open);
-        if (o.stage === 'OPEN' && (orderStep(o.status) !== 'pay' || o.expiresAt.getTime() > now().getTime())) {
-          throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
-        }
-      }
+      await mustHaveNoOpen(user.id);
       const ngnPerUsd = await rate(true);
       const ngnPerCoin = coin === 'USDC' ? ngnPerUsd : await ngnPer(coin);
       if (!ngnPerUsd || !ngnPerCoin) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
@@ -589,13 +623,7 @@ export function createLinq(deps: LinqDeps = {}) {
         if (chain.started === false) throw new LinqError('NEED_START', LINQ_ERRORS.NEED_START, 409);
         if (chain.usdcOn === false) throw new LinqError('NEED_USDC', LINQ_ERRORS.NEED_USDC, 409);
       }
-      const open = await openOrder(user.id);
-      if (open) {
-        const o = await check(open);
-        if (o.stage === 'OPEN' && (orderStep(o.status) !== 'pay' || o.expiresAt.getTime() > now().getTime())) {
-          throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
-        }
-      }
+      await mustHaveNoOpen(user.id);
       // Linq's price now: moved more than a little since the rider saw it, they see the new one first.
       const fresh = await ngnPer(quoted.deliverCoin, true);
       if (!fresh) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
@@ -744,7 +772,7 @@ export function createLinq(deps: LinqDeps = {}) {
     for (const row of rows) await check(row).catch((error) => console.warn('[linq] job', { orderId: row.orderId, error: error instanceof Error ? error.message : String(error) }));
   }
 
-  return { config, allowed, status, confirmNin, handOverNin, quote, order, finish, orderNow, webhook, runJobs, rate };
+  return { config, allowed, status, confirmNin, handOverNin, quote, order, finish, sent, orderNow, webhook, runJobs, rate };
 }
 
 export type Linq = ReturnType<typeof createLinq>;

@@ -502,6 +502,37 @@ test('v2 refusals: no fee wallet means no new-wallet route; XLM adds what opens 
   assert.equal(d.finish, null);
 });
 
+test('"I\'ve sent it" with nothing sent: the next visit starts fresh; the old one still lands if it was paid; two taps at once still make one', async () => {
+  const fake = fakeLinq();
+  const chain = { started: true, usdcOn: true, spendableXlm: 5, usdc: 0 };
+  const { linq } = v2(fake, chain);
+  const u = await rider({ ninDone: true });
+  const first = await linq.order(u, { quoteId: (await linq.quote(u, { coin: 'USDC', amountNgn: 15461.5 })).quoteId, walletAddress: u.address });
+  assert.equal((await linq.status(u)).order.id, first.id, 'not tapped yet: the transfer screen comes back');
+  await assert.rejects(linq.order(u, { quoteId: (await linq.quote(u, { coin: 'USDC', amountNgn: 3100 })).quoteId, walletAddress: u.address }), { code: 'ORDER_OPEN' });
+  // Another rider's tap does nothing to this order.
+  const v = await rider({ ninDone: true });
+  await assert.rejects(linq.sent(v, first.id), { code: 'NOT_FOUND' });
+  assert.equal((await linq.status(u)).order.id, first.id);
+  // Tapped: the Add money screen opens fresh, and a new deposit may start.
+  assert.deepEqual(await linq.sent(u, first.id), { ok: true });
+  assert.equal((await linq.status(u)).order, null);
+  const tries = await Promise.allSettled([1, 2, 3].map(async () => linq.order(u, { quoteId: (await linq.quote(u, { coin: 'USDC', amountNgn: 3100 })).quoteId, walletAddress: u.address })));
+  assert.equal(tries.filter((t) => t.status === 'fulfilled').length, 1, 'three taps at once: one new deposit');
+  const second = tries.find((t) => t.status === 'fulfilled').value;
+  assert.equal((await linq.status(u)).order.id, second.id);
+  // The first one was paid after all: still followed, it lands and shows in Activity.
+  await linq.runJobs();
+  assert.equal((await deliver(fake, linq, u, first.id)).step, 'done');
+  assert.ok((await linq.status(u)).recent.some((r) => r.id === first.id));
+  // Naira on its way stops a new deposit, tapped or not.
+  const row = await prisma.linqOrder.findUnique({ where: { id: second.id } });
+  fake.set(row.orderId, 'processing');
+  await prisma.linqOrder.update({ where: { id: second.id }, data: { lastCheckedAt: new Date(0) } });
+  await linq.sent(u, second.id);
+  await assert.rejects(linq.order(u, { quoteId: (await linq.quote(u, { coin: 'USDC', amountNgn: 3100 })).quoteId, walletAddress: u.address }), { code: 'ORDER_OPEN' });
+});
+
 test('v2 over HTTP: quote and finish routes answer the rider only', async () => {
   const fake = fakeLinq();
   const { linq } = v2(fake, { started: true, usdcOn: true, spendableXlm: 5, usdc: 0 });
@@ -517,6 +548,12 @@ test('v2 over HTTP: quote and finish routes answer the rider only', async () => 
     const f = await call('POST', `/wallet/own/naira/order/${o.id}/finish`, { userId: u.id, body: { step: 'pay', moveId: randomUUID() } });
     assert.equal(f.status, 409);
     assert.equal((await f.json()).code, 'NOTHING_TO_FINISH');
+    // "I've sent it": signed in, the rider's own order only.
+    assert.equal((await call('POST', `/wallet/own/naira/order/${o.id}/sent`, {})).status, 401);
+    const v = await rider({ ninDone: true });
+    assert.equal((await call('POST', `/wallet/own/naira/order/${o.id}/sent`, { userId: v.id })).status, 404);
+    assert.equal((await call('POST', `/wallet/own/naira/order/${o.id}/sent`, { userId: u.id })).status, 200);
+    assert.equal((await (await call('GET', '/wallet/own/naira', { userId: u.id })).json()).order, null);
   } finally {
     await close();
   }

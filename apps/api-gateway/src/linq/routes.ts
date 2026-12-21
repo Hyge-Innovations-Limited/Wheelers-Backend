@@ -13,6 +13,7 @@ import { LinqError, type Linq } from './service';
  *   POST /wallet/own/naira/quote         { coin, amountNgn } → { quoteId, get, payNgn, expiresAt }: one all-in price held a minute
  *   POST /wallet/own/naira/order         { quoteId, walletAddress } (older builds: { coin, amountNgn } or { amountUsdc }) → Linq's bank account, amount and expiry
  *   POST /wallet/own/naira/order/<id>/finish { step, moveId } → the phone did a finishing send/swap; the next step or done
+ *   POST /wallet/own/naira/order/<id>/sent  the rider tapped "I've sent it": an unpaid deposit is set aside (a new one may start)
  *   GET  /wallet/own/naira/order/<id>    one of the rider's own orders, asked of Linq while open
  * Linq:
  *   POST /linq/webhook                   signed with LINQ_WEBHOOK_SECRET; only makes us ask Linq
@@ -111,6 +112,15 @@ export async function handleLinqRoute(
         return true;
       }
       sendJson(res, 200, (await linq.quote(user, body)) as Record<string, unknown>);
+      return true;
+    }
+    const sentTap = /^\/wallet\/own\/naira\/order\/([0-9a-f-]{36})\/sent$/i.exec(path);
+    if (sentTap) {
+      if (await overLimit(deps.redis, `linq:sent:${user.id}`, 20, 60 * 60)) {
+        sendJson(res, 429, { error: 'Too many tries. Try again later.', code: 'TOO_MANY' });
+        return true;
+      }
+      sendJson(res, 200, (await linq.sent(user, sentTap[1]!)) as Record<string, unknown>);
       return true;
     }
     const finishing = /^\/wallet\/own\/naira\/order\/([0-9a-f-]{36})\/finish$/i.exec(path);
