@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 /**
- * One text to every driver (Timi, 21 Dec 2026), through the same SMS providers as the driver texts
- * (Termii's DND route first when SMS_PROVIDER=termii, Twilio behind it). Run after `npm run build`.
+ * One text to every driver, by where they stand (Timi, 21 Dec 2026: drivers never read the emails), with their
+ * first name and the link that opens the app (wheelersng.com/download). The words: apps/api-gateway/src/sms/driver-nudge.ts.
+ *   approved                       you have been approved, open the app and go online
+ *   sent, being checked            we are checking, we will text you once approved
+ *   sent back                      what needs a fix, open the app to send it again
+ *   not started (just downloaded)  finish signing up, send your documents
+ * Nothing about papers: the app tells drivers what is missing when they go online.
+ * Same SMS providers as the driver texts (Termii's DND route first when SMS_PROVIDER=termii, Twilio behind it).
+ * Run after `npm run build`.
  *
- *   npm run drivers:sms                       → who would get it and the text (sends nothing)
- *   npm run drivers:sms -- --send             → send it
- *   npm run drivers:sms -- --text "…"         → another text (with --send to send it)
+ *   npm run drivers:sms                          → how many in each group and a sample of each (sends nothing)
+ *   npm run drivers:sms -- --send                → send them all
+ *   npm run drivers:sms -- --only needs-fix      → one group only (with --send to send)
  *
- * One text per number (the number the driver proved first, else the one on the account). Every number
- * sent to is written to ~/drivers-sms-<day>.txt: run it again after a stop and those are skipped, so
- * nobody gets it twice that day.
+ * One text per number (the number the driver proved first, else the one on the account). Every number sent to
+ * is written to ~/drivers-sms-<day>.txt: run it again after a stop and those are skipped, so nobody gets two that day.
  */
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -18,17 +24,15 @@ import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { deliverOtp, smsChannels } = require('../apps/api-gateway/dist/otp/channels.js');
-const { smsPhone, smsText } = require('../apps/api-gateway/dist/sms/driver-sms.js');
+const { smsPhone } = require('../apps/api-gateway/dist/sms/driver-sms.js');
+const { nudgeGroup, nudgeText } = require('../apps/api-gateway/dist/sms/driver-nudge.js');
 
-const DEFAULT_TEXT = 'Please update the app, then send your vehicle registration in Settings > Your papers. Roadworthiness must be issued within the last 6 months.';
-
+const GROUPS = ['approved', 'submitted', 'needs-fix', 'not-started'];
 const args = process.argv.slice(2);
 const SEND = args.includes('--send');
-const textAt = args.indexOf('--text');
-const body = textAt >= 0 ? String(args[textAt + 1] ?? '').trim() : DEFAULT_TEXT;
-if (!body) { console.error('--text needs the words after it.'); process.exit(1); }
-const text = smsText(body);
-if (text.length > 160 || text.endsWith('...')) { console.error(`Too long for one text (${`Wheelers: ${body}`.length} of 160). Make it shorter.`); process.exit(1); }
+const onlyAt = args.indexOf('--only');
+const ONLY = onlyAt >= 0 ? String(args[onlyAt + 1] ?? '') : null;
+if (ONLY !== null && !GROUPS.includes(ONLY)) { console.error(`--only takes one of: ${GROUPS.join(', ')}`); process.exit(1); }
 if (!process.env.DATABASE_URL) { console.error('DATABASE_URL missing — run it as npm run drivers:sms'); process.exit(1); }
 
 const config = {
@@ -48,23 +52,43 @@ const alreadySent = new Set(existsSync(logFile) ? readFileSync(logFile, 'utf8').
 
 const { prisma } = require('@wheleers/db');
 try {
-  const drivers = await prisma.driver.findMany({ select: { kycStatus: true, verifiedPhone: true, user: { select: { phone: true } } } });
+  const drivers = await prisma.driver.findMany({
+    select: {
+      id: true, kycStatus: true, verifiedPhone: true, legalName: true,
+      user: { select: { phone: true, name: true } },
+      kycSubmission: { select: { rejectedFields: true, fieldStatuses: true } },
+    },
+  });
+  // One text per number: the driver furthest along keeps it (an approved account over a forgotten second one).
+  const rank = { APPROVED: 0, SUBMITTED: 1, REJECTED: 2 };
+  drivers.sort((x, y) => (rank[x.kycStatus] ?? 3) - (rank[y.kycStatus] ?? 3));
   const byPhone = new Map();
   let noPhone = 0;
   for (const d of drivers) {
     const phone = smsPhone(d.verifiedPhone) ?? smsPhone(d.user?.phone);
     if (!phone) { noPhone += 1; continue; }
-    if (!byPhone.has(phone)) byPhone.set(phone, d.kycStatus);
+    if (byPhone.has(phone)) continue;
+    const who = {
+      kycStatus: String(d.kycStatus),
+      name: d.user?.name ?? d.legalName ?? null,
+      rejectedFields: d.kycSubmission?.rejectedFields ?? [],
+      fieldStatuses: d.kycSubmission?.fieldStatuses ?? null,
+    };
+    byPhone.set(phone, { group: nudgeGroup(who), text: nudgeText(who) });
   }
-  const counts = {};
-  for (const status of byPhone.values()) counts[status] = (counts[status] ?? 0) + 1;
-  const toSend = [...byPhone.keys()].filter((p) => !alreadySent.has(p));
+  const chosen = [...byPhone].filter(([, m]) => ONLY === null || m.group === ONLY);
+  const toSend = chosen.filter(([p]) => !alreadySent.has(p));
 
-  console.log(`Text (${text.length} of 160):\n  ${text}\n`);
-  console.log(`${drivers.length} drivers; ${byPhone.size} numbers (${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}); ${noPhone} with no usable number.`);
-  if (alreadySent.size) console.log(`${byPhone.size - toSend.length} already sent today (${logFile}); ${toSend.length} left.`);
+  console.log(`${drivers.length} drivers; ${byPhone.size} numbers; ${noPhone} with no usable number.\n`);
+  for (const g of GROUPS) {
+    if (ONLY !== null && g !== ONLY) continue;
+    const inGroup = chosen.filter(([, m]) => m.group === g);
+    if (!inGroup.length) { console.log(`${g}: 0\n`); continue; }
+    console.log(`${g}: ${inGroup.length}\n  e.g. ${inGroup[0][1].text}\n`);
+  }
+  if (alreadySent.size) console.log(`${chosen.length - toSend.length} already sent today (${logFile}); ${toSend.length} left.`);
   if (!SEND) {
-    console.log(`\nNothing sent. To send to ${toSend.length}: npm run drivers:sms -- --send${textAt >= 0 ? ' --text "…"' : ''}`);
+    console.log(`Nothing sent. To send to ${toSend.length}: npm run drivers:sms -- --send${ONLY ? ` --only ${ONLY}` : ''}`);
     process.exit(0);
   }
   if (!(config.termiiApiKey && config.termiiSenderId) && !(config.twilioAccountSid && config.twilioAuthToken)) {
@@ -74,7 +98,7 @@ try {
 
   let sent = 0;
   const failed = [];
-  for (const phone of toSend) {
+  for (const [phone, { text }] of toSend) {
     try {
       await deliverOtp(config, { phone, code: '', body: text, order: smsChannels(config) });
       appendFileSync(logFile, `${phone}\n`);

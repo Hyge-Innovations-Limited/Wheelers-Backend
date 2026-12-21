@@ -1,7 +1,6 @@
-// The 21 Dec 2026 meeting (Timi): vehicle registration needed and roadworthiness optional; a roadworthiness or VIO
+// The 21 Dec 2026 meeting (Timi): "vehicle registration" is a new car, sent from Settings and approved by an admin; a roadworthiness or VIO
 // paper issued over six months ago refused; car photos with their places and the open boot required; drivers told
-// of their verification by SMS, not email; and a verified driver's new car, sent from Settings and approved by an
-// admin. Real Postgres (local), fresh accounts, storage and SMS faked.
+// of their verification by SMS, not email. Real Postgres (local), fresh accounts, storage and SMS faked.
 //
 //   npm run build && node scripts/run-with-env.cjs node --test --test-concurrency=1 --test-force-exit test/driver-new-car.test.js
 
@@ -116,7 +115,7 @@ test('roadworthiness and VIO: one issued over six months ago is refused; an olde
   const doc = ok.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document;
   assert.equal(doc.issuedOn, six);
   // A paper with no such rule is not asked for one.
-  assert.equal((await call(d.token, 'POST', '/drivers/papers', { type: 'vehicleRegistration', file: pdf() })).status, 200);
+  assert.equal((await call(d.token, 'POST', '/drivers/papers', { type: 'proofOfOwnership', file: pdf() })).status, 200);
   const staff = await admin();
   const opened = await call(staff, 'GET', `/admin/drivers/${d.id}/papers`);
   assert.equal(opened.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document.issuedOn, six, 'the admin sees the issue date');
@@ -219,7 +218,7 @@ test('the verification decision goes by SMS (no email); a paper sent back too; r
 
 // ── a new car ───────────────────────────────────────────────────────────────
 
-test('a new car: only a verified driver; camera photos with front, back and boot; vehicle registration and insurance; one at a time', async () => {
+test('a new car: only a verified driver; camera photos with front, back and boot; roadworthiness and insurance; one at a time', async () => {
   const pending = await driver({ kycStatus: 'PENDING' });
   assert.equal((await call(pending.token, 'POST', '/drivers/vehicle-change/photo', { place: 'front', image: jpeg() })).body.code, 'NOT_VERIFIED');
   assert.equal((await call(null, 'GET', '/drivers/vehicle-change')).status, 401);
@@ -228,7 +227,7 @@ test('a new car: only a verified driver; camera photos with front, back and boot
   const first = await call(d.token, 'GET', '/drivers/vehicle-change');
   assert.equal(first.body.change, null);
   assert.deepEqual(first.body.current, { vehicleMake: 'Toyota', vehicleModel: 'Corolla', vehiclePlate: 'KJA-123-AB', vehicleYear: 2012 });
-  assert.deepEqual(first.body.needs.filter((n) => n.required).map((n) => n.key), ['registration', 'insurance']);
+  assert.deepEqual(first.body.needs.filter((n) => n.required).map((n) => n.key), ['roadworthy', 'insurance']);
 
   const photo = async (place, who = d) => (await call(who.token, 'POST', '/drivers/vehicle-change/photo', { place, image: jpeg() })).body.photo;
   const paper = async (type, file = jpeg(), who = d) => (await call(who.token, 'POST', '/drivers/vehicle-change/paper', { type, file })).body.paper;
@@ -236,26 +235,25 @@ test('a new car: only a verified driver; camera photos with front, back and boot
   assert.equal((await call(d.token, 'POST', '/drivers/vehicle-change/photo', { place: 'front', image: pdf() })).body.code, 'BAD_UPLOAD', 'a photo, not a PDF');
 
   const photos = [{ place: 'front', photo: await photo('front') }, { place: 'back', photo: await photo('back') }, { place: 'boot', photo: await photo('boot') }];
-  const reg = await paper('vehicleRegistration', pdf());
   const ins = await paper('insurance');
   const rw = await paper('roadworthiness');
   const car = { vehicleMake: 'Honda', vehicleModel: 'Accord', vehiclePlate: 'lsr 456 cd', vehicleYear: 2016 };
-  const papers = [{ type: 'vehicleRegistration', paper: reg }, { type: 'insurance', paper: ins, expiresOn: inDays(300), number: 'POL-77' }];
+  const papers = [{ type: 'roadworthiness', paper: rw, expiresOn: inDays(100), issuedOn: inDays(-20) }, { type: 'insurance', paper: ins, expiresOn: inDays(300), number: 'POL-77' }];
   const send = (extra) => call(d.token, 'POST', '/drivers/vehicle-change', { ...car, photos, papers, ...extra });
 
   assert.equal((await send({ vehiclePlate: '!' })).body.code, 'BAD_CAR');
   assert.equal((await send({ vehicleYear: 1970 })).body.code, 'BAD_CAR');
   assert.equal((await send({ photos: photos.slice(0, 2) })).body.code, 'CAR_PHOTOS_NEEDED', 'no boot');
   assert.equal((await send({ photos: [...photos.slice(0, 2), { place: 'boot', photo: photos[0].photo }] })).body.code, 'BAD_PHOTO', 'a front photo sent again as the boot');
-  assert.deepEqual((await send({ papers: papers.slice(1) })).body.missing, ['registration']);
-  assert.equal((await send({ papers: [...papers, { type: 'roadworthiness', paper: rw, expiresOn: inDays(100), issuedOn: inDays(-300) }] })).body.code, 'TOO_OLD');
-  assert.equal((await send({ papers: [papers[0], { type: 'insurance', paper: reg }] })).body.code, 'BAD_PAPER', 'a paper id is for its own type only');
+  assert.deepEqual((await send({ papers: papers.slice(1) })).body.missing, ['roadworthy']);
+  assert.equal((await send({ papers: [{ ...papers[0], issuedOn: inDays(-300) }, papers[1]] })).body.code, 'TOO_OLD');
+  assert.equal((await send({ papers: [papers[0], { type: 'insurance', paper: rw, expiresOn: inDays(300) }] })).body.code, 'BAD_PAPER', 'a paper id is for its own type only');
   // Another driver's uploads cannot be used.
   const other = await driver();
   assert.equal((await send({ papers: [papers[0], { type: 'insurance', paper: await paper('insurance', jpeg(), other), expiresOn: inDays(300) }] })).body.code, 'BAD_PAPER');
   assert.equal((await send({ photos: [...photos.slice(0, 2), { place: 'boot', photo: await photo('boot', other) }] })).body.code, 'BAD_PHOTO');
 
-  const sent = await send({ papers: [...papers, { type: 'roadworthiness', paper: rw, expiresOn: inDays(100), issuedOn: inDays(-20) }] });
+  const sent = await send({});
   assert.equal(sent.status, 200);
   assert.deepEqual([sent.body.change.status, sent.body.change.vehiclePlate], ['PENDING', 'LSR 456 CD']);
   assert.equal((await send({})).body.code, 'ALREADY_WAITING', 'one at a time');
@@ -277,7 +275,7 @@ test('the admin sees the old car and the new one with its photos and papers, sen
   const request = async () => (await call(d.token, 'POST', '/drivers/vehicle-change', {
     vehicleMake: 'Kia', vehicleModel: 'Rio', vehiclePlate: 'EPE-901-KK', vehicleYear: 2019,
     photos: [{ place: 'boot', photo: await photo('boot') }, { place: 'front', photo: await photo('front') }, { place: 'back', photo: await photo('back') }, { place: 'side', photo: await photo('side') }],
-    papers: [{ type: 'vehicleRegistration', paper: await paper('vehicleRegistration', pdf()) }, { type: 'insurance', paper: await paper('insurance'), expiresOn: inDays(365), number: 'NEW-1' }],
+    papers: [{ type: 'roadworthiness', paper: await paper('roadworthiness', pdf()), expiresOn: inDays(200), issuedOn: inDays(-10) }, { type: 'insurance', paper: await paper('insurance'), expiresOn: inDays(365), number: 'NEW-1' }],
   })).body.change;
 
   const staff = await admin();
@@ -290,7 +288,7 @@ test('the admin sees the old car and the new one with its photos and papers, sen
   const one = await call(staff, 'GET', `/admin/vehicle-changes/${first.id}`);
   assert.deepEqual(one.body.photos.map((p) => p.place), ['boot', 'front', 'back', 'side']);
   assert.match(one.body.photos[0].url, /^https:\/\/files\.test\/mem\//);
-  assert.deepEqual(one.body.papers.map((p) => [p.label, p.fileType, p.number, p.expiresOn]), [['Vehicle registration', 'application/pdf', null, null], ['Insurance', 'image/jpeg', 'NEW-1', inDays(365)]]);
+  assert.deepEqual(one.body.papers.map((p) => [p.label, p.fileType, p.number, p.expiresOn]), [['Roadworthiness certificate', 'application/pdf', null, inDays(200)], ['Insurance', 'image/jpeg', 'NEW-1', inDays(365)]]);
 
   const decide = (id, body) => call(staff, 'POST', `/admin/vehicle-changes/${id}/decide`, body);
   assert.equal((await decide(first.id, { decision: 'reject' })).body.code, 'REASON_NEEDED');
@@ -317,7 +315,7 @@ test('the admin sees the old car and the new one with its photos and papers, sen
   assert.equal(sub.vehicleImageKeys.length, 4);
   assert.equal(sub.status, 'APPROVED', 'still verified');
   const docs = await prisma.driverDocument.findMany({ where: { driverId: d.id }, orderBy: { type: 'asc' } });
-  assert.deepEqual(docs.map((x) => [x.type, x.status, x.number]), [['insurance', 'APPROVED', 'NEW-1'], ['vehicleRegistration', 'APPROVED', null]], "the old car's hackney permit is gone");
+  assert.deepEqual(docs.map((x) => [x.type, x.status, x.number]), [['insurance', 'APPROVED', 'NEW-1'], ['roadworthiness', 'APPROVED', null]], "the old car's hackney permit is gone");
   assert.notEqual(docs[0].fileKey, 'old-ins');
   assert.deepEqual(texts.map((t) => t.body), ['Wheelers: Your new car is approved. Riders now see it when you drive.']);
   const log = await prisma.adminActivity.findMany({ where: { adminId: made.admins.at(-1) } });

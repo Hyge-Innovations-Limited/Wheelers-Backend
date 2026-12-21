@@ -49,11 +49,10 @@ export async function assertDriverApproved(userId: string): Promise<void> {
   }
   const requiredFrom = papersRequiredFrom();
   if (driver && requiredFrom && lagosToday().getTime() >= requiredFrom.getTime()) {
-    // A paper that only warns (vehicle registration) never stops them: the app tells them and takes them to send it.
-    const { blockingToDo } = await driverPapersView(driver.id);
-    if (blockingToDo > 0) {
+    const { toDo } = await driverPapersView(driver.id);
+    if (toDo > 0) {
       approvedUntil.delete(userId);
-      throw new DriverPapersError(blockingToDo);
+      throw new DriverPapersError(toDo);
     }
   }
   if (approvedUntil.size > 50_000) approvedUntil.clear();

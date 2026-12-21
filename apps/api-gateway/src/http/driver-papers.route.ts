@@ -185,23 +185,20 @@ export async function driverPapersView(driverId: string, now = new Date()) {
       };
     });
     const state = papers.reduce<PaperState>((best, p) => (RANK[p.document?.state ?? 'missing'] > RANK[best] ? p.document!.state : best), 'missing');
-    return { key: need.key, label: need.label, required: need.required, warnOnly: Boolean(need.warnOnly), state, papers };
+    return { key: need.key, label: need.label, required: need.required, state, papers };
   });
 
   const licenceExpired = Boolean(details?.licenceExpiresOn && details.licenceExpiresOn.getTime() < today.getTime());
   // The name is all sign-up asks for now; a licence number and date are optional (an expired date still counts).
   const detailsComplete = Boolean(details?.legalName) && !licenceExpired;
   // What the driver still has to do: a required need with nothing good against it, or the details.
-  const open = needs.filter((n) => n.required && (n.state === 'missing' || n.state === 'rejected' || n.state === 'expired'));
-  const toDo = open.length + (detailsComplete ? 0 : 1);
-  // What can stop going online once papers are required: not a paper that only warns (vehicle registration).
-  const blockingToDo = open.filter((n) => !n.warnOnly).length + (detailsComplete ? 0 : 1);
+  const toDo = needs.filter((n) => n.required && (n.state === 'missing' || n.state === 'rejected' || n.state === 'expired')).length + (detailsComplete ? 0 : 1);
 
   const requiredFrom = papersRequiredFrom();
   return {
     // The day papers start to be needed to go online (null: no such day is set), and whether this driver is stopped by it now.
     requiredFrom: day(requiredFrom),
-    blocked: Boolean(requiredFrom && today.getTime() >= requiredFrom.getTime() && blockingToDo > 0),
+    blocked: Boolean(requiredFrom && today.getTime() >= requiredFrom.getTime() && toDo > 0),
     details: {
       legalName: details?.legalName ?? null,
       licenceNumber: details?.licenceNumber ?? null,
@@ -211,7 +208,6 @@ export async function driverPapersView(driverId: string, now = new Date()) {
     },
     needs,
     toDo,
-    blockingToDo,
     expiringSoon: needs.flatMap((n) => n.papers).filter((p) => p.document?.expiringSoon).map((p) => p.label),
   };
 }
