@@ -46,6 +46,12 @@ export interface DriverPaperNeed {
   required: boolean;
   /** Any ONE of these meets the need. */
   anyOf: DriverPaperType[];
+  /**
+   * Asked for, and needed at sign-up, but never stops a driver going online: they are told and taken to send it
+   * (Timi, 21 Dec 2026: drivers on older apps can only be told once they try to go online). Even with
+   * DRIVER_PAPERS_REQUIRED_FROM set.
+   */
+  warnOnly?: boolean;
 }
 
 export const DRIVER_PAPERS: readonly DriverPaper[] = [
@@ -64,7 +70,7 @@ export const DRIVER_PAPERS: readonly DriverPaper[] = [
 export const DRIVER_PAPER_NEEDS: readonly DriverPaperNeed[] = [
   // Vehicle registration and insurance are needed; roadworthiness became optional (Timi, 21 Dec 2026; was
   // insurance and roadworthiness from 14 Dec). The rest are optional.
-  { key: 'registration', label: 'Vehicle registration', required: true, anyOf: ['vehicleRegistration'] },
+  { key: 'registration', label: 'Vehicle registration', required: true, anyOf: ['vehicleRegistration'], warnOnly: true },
   { key: 'hackney', label: 'Hackney permit', required: false, anyOf: ['hackneyPermit'] },
   { key: 'vehicleLicence', label: 'Vehicle licence', required: false, anyOf: ['vehicleLicence'] },
   { key: 'roadworthy', label: 'Roadworthiness or VIO inspection', required: false, anyOf: ['roadworthiness', 'vioInspection'] },

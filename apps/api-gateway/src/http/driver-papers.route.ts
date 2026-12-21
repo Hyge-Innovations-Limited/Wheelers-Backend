@@ -124,9 +124,12 @@ export function readPaperFields(paper: DriverPaper, body: Record<string, unknown
     if (expiresOn.getTime() > today.getTime() + 15 * 366 * DAY_MS) return { ok: false, error: 'Check the expiry date: that is too far away.', code: 'BAD_DATE' };
   }
   let issuedOn: Date | null = null;
-  if (paper.maxAgeMonths) {
+  // Sent with no issue date (an app from before 21 Dec 2026 cannot ask for one): taken, and checked by eye in the admin.
+  // Sent with one: within the last maxAgeMonths, else refused (Timi, 21 Dec 2026).
+  const issuedSent = body.issuedOn !== undefined && body.issuedOn !== null && body.issuedOn !== '';
+  if (paper.maxAgeMonths && issuedSent) {
     issuedOn = parseDay(body.issuedOn);
-    if (!issuedOn) return { ok: false, error: `Enter the date your ${what} was issued.`, code: 'BAD_ISSUE_DATE' };
+    if (!issuedOn) return { ok: false, error: `Check the date your ${what} was issued.`, code: 'BAD_ISSUE_DATE' };
     if (issuedOn.getTime() > today.getTime()) return { ok: false, error: 'Check the issue date: that day has not come yet.', code: 'BAD_ISSUE_DATE' };
     if (expiresOn && issuedOn.getTime() >= expiresOn.getTime()) return { ok: false, error: 'Check the dates: it must be issued before it expires.', code: 'BAD_ISSUE_DATE' };
     if (issuedOn.getTime() < monthsBefore(today, paper.maxAgeMonths).getTime()) {
@@ -182,20 +185,23 @@ export async function driverPapersView(driverId: string, now = new Date()) {
       };
     });
     const state = papers.reduce<PaperState>((best, p) => (RANK[p.document?.state ?? 'missing'] > RANK[best] ? p.document!.state : best), 'missing');
-    return { key: need.key, label: need.label, required: need.required, state, papers };
+    return { key: need.key, label: need.label, required: need.required, warnOnly: Boolean(need.warnOnly), state, papers };
   });
 
   const licenceExpired = Boolean(details?.licenceExpiresOn && details.licenceExpiresOn.getTime() < today.getTime());
   // The name is all sign-up asks for now; a licence number and date are optional (an expired date still counts).
   const detailsComplete = Boolean(details?.legalName) && !licenceExpired;
   // What the driver still has to do: a required need with nothing good against it, or the details.
-  const toDo = needs.filter((n) => n.required && (n.state === 'missing' || n.state === 'rejected' || n.state === 'expired')).length + (detailsComplete ? 0 : 1);
+  const open = needs.filter((n) => n.required && (n.state === 'missing' || n.state === 'rejected' || n.state === 'expired'));
+  const toDo = open.length + (detailsComplete ? 0 : 1);
+  // What can stop going online once papers are required: not a paper that only warns (vehicle registration).
+  const blockingToDo = open.filter((n) => !n.warnOnly).length + (detailsComplete ? 0 : 1);
 
   const requiredFrom = papersRequiredFrom();
   return {
     // The day papers start to be needed to go online (null: no such day is set), and whether this driver is stopped by it now.
     requiredFrom: day(requiredFrom),
-    blocked: Boolean(requiredFrom && today.getTime() >= requiredFrom.getTime() && toDo > 0),
+    blocked: Boolean(requiredFrom && today.getTime() >= requiredFrom.getTime() && blockingToDo > 0),
     details: {
       legalName: details?.legalName ?? null,
       licenceNumber: details?.licenceNumber ?? null,
@@ -205,6 +211,7 @@ export async function driverPapersView(driverId: string, now = new Date()) {
     },
     needs,
     toDo,
+    blockingToDo,
     expiringSoon: needs.flatMap((n) => n.papers).filter((p) => p.document?.expiringSoon).map((p) => p.label),
   };
 }

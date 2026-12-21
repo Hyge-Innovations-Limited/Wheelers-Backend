@@ -97,12 +97,15 @@ test.after(async () => {
 
 // ── papers ──────────────────────────────────────────────────────────────────
 
-test('roadworthiness and VIO: the issue date is asked for, and one issued over six months ago is refused', async () => {
+test('roadworthiness and VIO: one issued over six months ago is refused; an older app that sends no issue date is still taken', async () => {
   assert.equal(papersRoute.monthsBefore(new Date('2026-08-31T00:00:00Z'), 6).toISOString().slice(0, 10), '2026-02-28', 'the last day of a shorter month');
   assert.equal(papersRoute.monthsBefore(new Date('2026-12-21T00:00:00Z'), 6).toISOString().slice(0, 10), '2026-06-21');
   const d = await driver();
   const send = (body) => call(d.token, 'POST', '/drivers/papers', { type: 'roadworthiness', file: jpeg(), expiresOn: inDays(200), ...body });
-  assert.equal((await send({})).body.code, 'BAD_ISSUE_DATE', 'no issue date');
+  const old = await send({});
+  assert.equal(old.status, 200, 'no issue date (an app from before): taken');
+  assert.equal(old.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document.issuedOn, null);
+  assert.equal((await send({ issuedOn: 'yesterday' })).body.code, 'BAD_ISSUE_DATE', 'not a date');
   assert.equal((await send({ issuedOn: inDays(2) })).body.code, 'BAD_ISSUE_DATE', 'a day not come yet');
   assert.equal((await send({ issuedOn: inDays(-200) })).body.code, 'TOO_OLD');
   assert.match((await send({ issuedOn: inDays(-200) })).body.error, /over 6 months old/);

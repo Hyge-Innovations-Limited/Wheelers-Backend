@@ -302,17 +302,20 @@ test('with no day set papers stop nobody; from the day they are required, a driv
 
     process.env.DRIVER_PAPERS_REQUIRED_FROM = inDays(-1);
     const stopped = await driver();
-    await assert.rejects(assertDriverApproved(stopped.userId), (error) => error.code === 'PAPERS_REQUIRED' && /3 of your papers are missing/.test(error.message));
+    // Vehicle registration only warns (Timi, 21 Dec 2026): insurance and the details stop them, the registration does not.
+    await assert.rejects(assertDriverApproved(stopped.userId), (error) => error.code === 'PAPERS_REQUIRED' && /2 of your papers are missing/.test(error.message));
     assert.equal((await call(stopped.token, 'GET', '/drivers/papers')).body.blocked, true);
 
     // The needed ones sent (still waiting to be checked) are enough; the optional ones never stop anyone.
     await call(stopped.token, 'PUT', '/drivers/papers/details', { legalName: 'Kemi Ade Bello', licenceNumber: 'KJA7654321', licenceExpiresOn: inDays(300) });
     await call(stopped.token, 'POST', '/drivers/papers', { type: 'insurance', file: jpeg(), expiresOn: inDays(120) });
     await call(stopped.token, 'POST', '/drivers/papers', { type: 'lagosVehicle', file: jpeg() });
-    await assert.rejects(assertDriverApproved(stopped.userId), (error) => /One of your papers/.test(error.message));
+    await assertDriverApproved(stopped.userId);
+    const warned = (await call(stopped.token, 'GET', '/drivers/papers')).body;
+    assert.deepEqual([warned.blocked, warned.toDo, warned.blockingToDo], [false, 1, 0], 'no registration yet: online, and the app still warns about it');
     await call(stopped.token, 'POST', '/drivers/papers', { type: 'vehicleRegistration', file: jpeg() });
     await assertDriverApproved(stopped.userId);
-    assert.equal((await call(stopped.token, 'GET', '/drivers/papers')).body.blocked, false);
+    assert.equal((await call(stopped.token, 'GET', '/drivers/papers')).body.toDo, 0);
   } finally {
     delete process.env.DRIVER_PAPERS_REQUIRED_FROM;
   }
