@@ -296,7 +296,24 @@ export function createLinq(deps: LinqDeps = {}) {
       order: order && order.stage === 'OPEN' ? view(order) : null,
       /** A delivered v2 order whose last steps are not done yet (the app finishes it, or shows "Finish adding"). */
       finishing: await finishingView(user.id),
+      /** The last 30 days' deposits for the wallet's Activity (newest first): unpaid ones only while their time runs. */
+      recent: await recentViews(user.id),
     };
+  }
+
+  async function recentViews(userId: string) {
+    const rows = await prisma.linqOrder.findMany({
+      where: { userId, createdAt: { gte: new Date(now().getTime() - 30 * DAY_MS) } },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+    return rows
+      .filter((r) => {
+        const step = orderStep(r.status);
+        return step !== 'expired' && !(step === 'pay' && r.expiresAt.getTime() <= now().getTime());
+      })
+      .slice(0, 10)
+      .map(view);
   }
 
   const FINISHING = ['NEEDED', 'SWAPPED', 'SHORT_SWAP'];

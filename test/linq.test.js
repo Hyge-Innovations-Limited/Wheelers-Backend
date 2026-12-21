@@ -191,6 +191,7 @@ test('an unpaid order past its time no longer blocks a new one', async () => {
   await prisma.linqOrder.update({ where: { id: o.id }, data: { expiresAt: new Date(Date.now() - 60_000), lastCheckedAt: new Date(0) } });
   const next = await linq.order(u, { amountUsdc: 3, walletAddress: u.address });
   assert.notEqual(next.id, o.id);
+  assert.deepEqual((await linq.status(u)).recent.map((r) => [r.id, r.step]), [[next.id, 'pay']], 'Activity: the unpaid one past its time is gone, the open one shows');
 });
 
 test('the webhook: only a signed one, and even then Linq is asked; an order of another rider is never shown', async () => {
@@ -420,6 +421,7 @@ test('v2 quote: one price with every fee in, held a minute; the rider gets exact
   assert.equal(done.finish, null);
   assert.equal((await prisma.linqOrder.findUnique({ where: { id: o.id } })).marginPaid, 0.2);
   assert.equal((await linq.status(u)).finishing, null);
+  assert.deepEqual((await linq.status(u)).recent.map((r) => [r.id, r.step, r.finishState]), [[o.id, 'done', 'DONE']], 'in Activity, done');
   await assert.rejects(linq.finish(u, o.id, { step: 'pay', moveId: waiting.id }), { code: 'NOTHING_TO_FINISH' });
 });
 
