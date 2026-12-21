@@ -46,7 +46,8 @@ async function call(config: LinqConfig, path: string, init: { method: 'GET' | 'P
   }
   if (!res.ok) {
     const message = isObject(raw) ? str(raw.message) ?? str(raw.error) : null;
-    return { ok: false, status: res.status, detail: (message ?? `Linq answered ${res.status}.`).slice(0, 300) };
+    // A long number in Linq's words (a NIN, an account) never reaches our logs.
+    return { ok: false, status: res.status, detail: (message ?? `Linq answered ${res.status}.`).replace(/\d{7,}/g, '[number]').slice(0, 300) };
   }
   return { ok: true, data: raw };
 }
@@ -115,6 +116,9 @@ export async function createOnramp(
   if (!orderId || !accountNumber || !/^\d{10}$/.test(accountNumber) || !bankName || amountNgn === null || amountNgn <= 0 || !expires || Number.isNaN(expires.getTime())) {
     return { ok: false, status: null, detail: 'Linq gave an order we could not read.' };
   }
+  // If Linq says where the coins go, it must be the address we sent.
+  const echoed = str(d.walletAddress);
+  if (echoed && echoed !== order.walletAddress) return { ok: false, status: null, detail: 'Linq named another wallet for the order.' };
   return {
     ok: true,
     data: {

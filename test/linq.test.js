@@ -59,8 +59,9 @@ async function rider({ role = 'RIDER', email = 'ada@example.com', kyc = 'VERIFIE
   await prisma.user.create({ data: { id, privyDid: `test:linq:${id}`, role, name: 'Ada Okafor', email: email ? `${id.slice(0, 8)}.${email}` : null, phone } });
   made.push(id);
   if (kyc) await prisma.cryptoKyc.create({ data: { userId: id, status: kyc, tier: kyc === 'VERIFIED' ? 1 : 0, legalName: 'Ada Chiamaka Okafor', linqVerifiedAt: ninDone ? new Date() : null } });
-  if (wallet) await prisma.cryptoAddress.create({ data: { userId: id, chain: 'stellar', network: 'main', address: `${STELLAR.slice(0, 20)}${id.replace(/-/g, '').slice(0, 36).toUpperCase().replace(/[^A-Z2-7]/g, 'A')}`.slice(0, 56) } });
-  return { id, role, phone };
+  const address = `${STELLAR.slice(0, 20)}${id.replace(/-/g, '').slice(0, 36).toUpperCase().replace(/[^A-Z2-7]/g, 'A')}`.slice(0, 56);
+  if (wallet) await prisma.cryptoAddress.create({ data: { userId: id, chain: 'stellar', network: 'main', address } });
+  return { id, role, phone, address };
 }
 const make = (fake, extra = {}) => svc.createLinq({ config: { ...CONFIG, ...extra }, walletNetwork: extra.walletNetwork ?? 'main', fetchImpl: fake.fetchImpl });
 
@@ -146,9 +147,9 @@ test('an order: Linq rate as it is, Linq bank account kept, one unpaid at a time
   const fake = fakeLinq();
   const linq = make(fake);
   const u = await rider({ ninDone: true });
-  await assert.rejects(linq.order(u, { amountUsdc: 0.5 }), { code: 'AMOUNT_LOW' });
-  await assert.rejects(linq.order(u, { amountUsdc: 60 }), { code: 'OVER_LIMIT' }, '60 × ₦1,546 is over ₦75,000');
-  const o = await linq.order(u, { amountUsdc: 10 });
+  await assert.rejects(linq.order(u, { amountUsdc: 0.5, walletAddress: u.address }), { code: 'AMOUNT_LOW' });
+  await assert.rejects(linq.order(u, { amountUsdc: 60, walletAddress: u.address }), { code: 'OVER_LIMIT' }, '60 × ₦1,546 is over ₦75,000');
+  const o = await linq.order(u, { amountUsdc: 10, walletAddress: u.address });
   assert.equal(o.accountNumber, '9876543210');
   assert.equal(o.bankName, 'Wema Bank');
   assert.equal(o.amountNgn, 15511.5);
@@ -158,7 +159,7 @@ test('an order: Linq rate as it is, Linq bank account kept, one unpaid at a time
   assert.deepEqual(sent.coin, { stellar: true });
   assert.equal(sent.customerRef, u.id);
   assert.match(sent.walletAddress, /^G/);
-  await assert.rejects(linq.order(u, { amountUsdc: 5 }), { code: 'ORDER_OPEN' });
+  await assert.rejects(linq.order(u, { amountUsdc: 5, walletAddress: u.address }), { code: 'ORDER_OPEN' });
   assert.equal((await linq.status(u)).order.id, o.id);
   // Paid and delivered: the next order is allowed, the day's total counts both.
   const row = await prisma.linqOrder.findUnique({ where: { id: o.id } });
@@ -168,22 +169,22 @@ test('an order: Linq rate as it is, Linq bank account kept, one unpaid at a time
   const s = await linq.status(u);
   assert.equal(s.order, null);
   assert.equal(s.leftTodayNgn, 75000 - 15511.5);
-  await assert.rejects(linq.order(u, { amountUsdc: 40 }), { code: 'OVER_LIMIT' });
+  await assert.rejects(linq.order(u, { amountUsdc: 40, walletAddress: u.address }), { code: 'OVER_LIMIT' });
   // Linq down: nothing made, the rider told in our words.
   fake.state.orderDown = true;
-  await assert.rejects(linq.order(u, { amountUsdc: 2 }), { code: 'UNAVAILABLE' });
+  await assert.rejects(linq.order(u, { amountUsdc: 2, walletAddress: u.address }), { code: 'UNAVAILABLE' });
   fake.state.rateDown = true;
   fake.state.orderDown = false;
-  await assert.rejects(linq.order(u, { amountUsdc: 2 }), { code: 'UNAVAILABLE' });
+  await assert.rejects(linq.order(u, { amountUsdc: 2, walletAddress: u.address }), { code: 'UNAVAILABLE' });
 });
 
 test('an unpaid order past its time no longer blocks a new one', async () => {
   const fake = fakeLinq();
   const linq = make(fake);
   const u = await rider({ ninDone: true });
-  const o = await linq.order(u, { amountUsdc: 2 });
+  const o = await linq.order(u, { amountUsdc: 2, walletAddress: u.address });
   await prisma.linqOrder.update({ where: { id: o.id }, data: { expiresAt: new Date(Date.now() - 60_000), lastCheckedAt: new Date(0) } });
-  const next = await linq.order(u, { amountUsdc: 3 });
+  const next = await linq.order(u, { amountUsdc: 3, walletAddress: u.address });
   assert.notEqual(next.id, o.id);
 });
 
@@ -193,7 +194,7 @@ test('the webhook: only a signed one, and even then Linq is asked; an order of a
   const { call, close } = await serve(linq);
   try {
     const u = await rider({ ninDone: true });
-    const o = await (await call('POST', '/wallet/own/naira/order', { userId: u.id, body: { amountUsdc: 4 } })).json();
+    const o = await (await call('POST', '/wallet/own/naira/order', { userId: u.id, body: { amountUsdc: 4, walletAddress: u.address } })).json();
     const row = await prisma.linqOrder.findUnique({ where: { id: o.id } });
     const raw = JSON.stringify({ event: 'order.completed', orderId: row.orderId, customerRef: u.id, status: 'completed' });
     const sig = 'sha256=' + createHmac('sha256', SECRET).update(raw).digest('hex');
@@ -224,9 +225,48 @@ test('off, a driver, or a wallet not on mainnet: no Naira box', async () => {
   try {
     const u = await rider();
     assert.deepEqual(await (await call('GET', '/wallet/own/naira', { userId: u.id })).json(), { enabled: false });
-    assert.equal((await call('POST', '/wallet/own/naira/order', { userId: u.id, body: { amountUsdc: 2 } })).status, 403);
+    assert.equal((await call('POST', '/wallet/own/naira/order', { userId: u.id, body: { amountUsdc: 2, walletAddress: u.address } })).status, 403);
     assert.equal((await call('POST', '/linq/webhook', { raw: '{}' })).status, 404);
   } finally {
     await close();
   }
+});
+
+test('audit: two orders at once never both pass (one open order, one day limit), the lock is per rider', async () => {
+  const fake = fakeLinq();
+  const linq = make(fake);
+  const u = await rider({ ninDone: true });
+  const v = await rider({ ninDone: true });
+  const tries = await Promise.allSettled([1, 2, 3, 4, 5].map(() => linq.order(u, { amountUsdc: 10, walletAddress: u.address })));
+  const made = tries.filter((t) => t.status === 'fulfilled');
+  assert.equal(made.length, 1, 'only one of five taps at once makes an order');
+  for (const t of tries.filter((t) => t.status === 'rejected')) assert.equal(t.reason.code, 'ORDER_OPEN');
+  assert.equal(await prisma.linqOrder.count({ where: { userId: u.id } }), 1);
+  assert.equal(fake.calls.filter((c) => c.path === '/b2b/onramp').length, 1, 'Linq was asked once');
+  // Another rider at the same moment is not held up by the first one's lock.
+  const [a, b] = await Promise.all([linq.order(v, { amountUsdc: 3, walletAddress: v.address }), linq.status(u)]);
+  assert.ok(a.id);
+  assert.equal(b.order.id, made[0].value.id);
+});
+
+test('audit: the deposit goes only to the wallet on the rider\'s own phone; a swapped or missing address is refused before Linq is asked', async () => {
+  const fake = fakeLinq();
+  const linq = make(fake);
+  const u = await rider({ ninDone: true });
+  await assert.rejects(linq.order(u, { amountUsdc: 5 }), { code: 'WALLET_MISMATCH' }, 'no address from the phone');
+  await assert.rejects(linq.order(u, { amountUsdc: 5, walletAddress: STELLAR }), { code: 'WALLET_MISMATCH' }, 'a thief swapped the kept address');
+  assert.equal(fake.calls.filter((c) => c.path === '/b2b/onramp').length, 0);
+  const o = await linq.order(u, { amountUsdc: 5, walletAddress: ` ${u.address} ` });
+  assert.equal(o.walletAddress, u.address, 'the app is told where it goes');
+  assert.equal(fake.calls.find((c) => c.path === '/b2b/onramp').body.walletAddress, u.address);
+});
+
+test('audit: Linq naming another wallet for the order is refused; a long number in Linq\'s error never reaches the logs', async () => {
+  const other = async () => new Response(JSON.stringify({ orderId: 'o1', accountNumber: '9876543210', bankName: 'Wema Bank', amountNgn: 7780, amountStableCoin: 5, fee: 50, expiresAt: new Date(Date.now() + 1800000).toISOString(), status: 'awaiting payment', walletAddress: STELLAR }), { status: 200 });
+  const a = await client.createOnramp(CONFIG, { customerRef: 'c', amountUsdc: 5, walletAddress: 'GOTHER', rate: 1546 }, other);
+  assert.equal(a.ok, false);
+  const nin = async () => new Response(JSON.stringify({ message: 'NIN 12345678901 not found' }), { status: 400 });
+  const b = await client.verifyCustomerNin(CONFIG, 'c', '12345678901', nin);
+  assert.equal(b.ok, false);
+  assert.doesNotMatch(b.detail, /12345678901/);
 });

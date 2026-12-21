@@ -41,6 +41,7 @@ export const LINQ_ERRORS = {
   OVER_LIMIT: "That's over what you can add today.",
   ORDER_OPEN: 'Finish or wait out your last deposit first.',
   UNAVAILABLE: "We couldn't reach our partner. Try again in a few minutes.",
+  WALLET_MISMATCH: "This phone's wallet isn't the one on your account.",
   NOT_FOUND: 'Not found.',
 } as const;
 
@@ -107,6 +108,8 @@ function view(o: NonNullable<OrderRow>) {
     accountNumber: o.accountNumber,
     accountName: o.accountName,
     expiresAt: o.expiresAt.toISOString(),
+    /** Where the USDC goes: the app shows it and checks it is the wallet on this phone. */
+    walletAddress: o.walletAddress,
     step: orderStep(o.status),
     createdAt: o.createdAt.toISOString(),
   };
@@ -229,55 +232,71 @@ export function createLinq(deps: LinqDeps = {}) {
     return status(user);
   }
 
-  /** A deposit: Linq's fresh rate, Linq's bank account and amount, kept as Linq gave them. */
+  /**
+   * A deposit: Linq's fresh rate, Linq's bank account and amount, kept as Linq gave them.
+   *
+   * Audit 21 Dec 2026: (1) one rider's orders are made one at a time (a lock per rider held to the end), so two taps
+   * at once can never both pass the one-open-order and daily-limit checks; (2) the phone sends the Stellar address
+   * its own words make, and it must be the one kept for the account, so a login taken over and a wallet swapped on
+   * the server can never receive the rider's deposit.
+   */
   async function order(user: User, body: unknown) {
     if (!allowed(user)) throw new LinqError('NOT_AVAILABLE', LINQ_ERRORS.NOT_AVAILABLE, 403);
     const raw = isObject(body) ? Number(body.amountUsdc) : NaN;
     if (!Number.isFinite(raw) || raw <= 0) throw new LinqError('AMOUNT', LINQ_ERRORS.AMOUNT);
     const amountUsdc = round2(raw);
     if (amountUsdc < config!.minUsdc) throw new LinqError('AMOUNT_LOW', LINQ_ERRORS.AMOUNT_LOW);
-    const { step, address } = await where(user);
-    if (step !== 'ready' || !address) {
-      const code = { verify: 'VERIFY_FIRST', email: 'NEED_EMAIL', nin: 'NEED_NIN', wallet: 'NEED_WALLET', usdc: 'NEED_USDC', ready: 'NEED_WALLET' }[step] as keyof typeof LINQ_ERRORS;
-      throw new LinqError(code, LINQ_ERRORS[code], 403);
-    }
-    const open = await openOrder(user.id);
-    if (open) {
-      // An unpaid order past its time no longer blocks a new one (we still follow it until Linq closes it).
-      const o = await check(open);
-      if (o.stage === 'OPEN' && (orderStep(o.status) !== 'pay' || o.expiresAt.getTime() > now().getTime())) {
-        throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
+    const phoneAddress = isObject(body) && typeof body.walletAddress === 'string' ? body.walletAddress.trim() : '';
+    return prisma.$transaction(async (tx) => {
+      // Held until this order is saved (or refused); a second order for the same rider waits here, then sees the first.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`linq-order:${user.id}`}))`;
+      const { step, address } = await where(user);
+      if (step !== 'ready' || !address) {
+        const code = { verify: 'VERIFY_FIRST', email: 'NEED_EMAIL', nin: 'NEED_NIN', wallet: 'NEED_WALLET', usdc: 'NEED_USDC', ready: 'NEED_WALLET' }[step] as keyof typeof LINQ_ERRORS;
+        throw new LinqError(code, LINQ_ERRORS[code], 403);
       }
-    }
-    const ngnPerUsd = await rate(true);
-    if (!ngnPerUsd) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
-    const estimate = amountUsdc * ngnPerUsd + LINQ_FEE_NGN;
-    if (estimate > KYC_DAILY_LIMIT_NGN - (await usedTodayNgn(user.id))) throw new LinqError('OVER_LIMIT', LINQ_ERRORS.OVER_LIMIT);
-    const made = await createOnramp(config!, { customerRef: user.id, amountUsdc, walletAddress: address, rate: ngnPerUsd }, fetchImpl);
-    if (!made.ok) {
-      console.warn('[linq] order', { userId: user.id, status: made.status, detail: made.detail });
-      throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
-    }
-    const d = made.data;
-    const row = await prisma.linqOrder.create({
-      data: {
-        userId: user.id,
-        orderId: d.orderId,
-        walletAddress: address,
-        amountCoin: d.amountStableCoin,
-        amountNgn: d.amountNgn,
-        feeNgn: d.fee,
-        rate: ngnPerUsd,
-        bankName: d.bankName,
-        accountNumber: d.accountNumber,
-        accountName: d.accountName,
-        expiresAt: d.expiresAt,
-        status: d.status,
-        stage: stageOf(d.status),
-        lastCheckedAt: now(),
-      },
-    });
-    return view(row);
+      if (phoneAddress !== address) {
+        console.warn('[linq] wallet on the phone is not the one kept', { userId: user.id, sent: Boolean(phoneAddress) });
+        throw new LinqError('WALLET_MISMATCH', LINQ_ERRORS.WALLET_MISMATCH, 409);
+      }
+      const open = await openOrder(user.id);
+      if (open) {
+        // An unpaid order past its time no longer blocks a new one (we still follow it until Linq closes it).
+        const o = await check(open);
+        if (o.stage === 'OPEN' && (orderStep(o.status) !== 'pay' || o.expiresAt.getTime() > now().getTime())) {
+          throw new LinqError('ORDER_OPEN', LINQ_ERRORS.ORDER_OPEN, 409);
+        }
+      }
+      const ngnPerUsd = await rate(true);
+      if (!ngnPerUsd) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
+      const estimate = amountUsdc * ngnPerUsd + LINQ_FEE_NGN;
+      if (estimate > KYC_DAILY_LIMIT_NGN - (await usedTodayNgn(user.id))) throw new LinqError('OVER_LIMIT', LINQ_ERRORS.OVER_LIMIT);
+      const made = await createOnramp(config!, { customerRef: user.id, amountUsdc, walletAddress: address, rate: ngnPerUsd }, fetchImpl);
+      if (!made.ok) {
+        console.warn('[linq] order', { userId: user.id, status: made.status, detail: made.detail });
+        throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
+      }
+      const d = made.data;
+      const row = await prisma.linqOrder.create({
+        data: {
+          userId: user.id,
+          orderId: d.orderId,
+          walletAddress: address,
+          amountCoin: d.amountStableCoin,
+          amountNgn: d.amountNgn,
+          feeNgn: d.fee,
+          rate: ngnPerUsd,
+          bankName: d.bankName,
+          accountNumber: d.accountNumber,
+          accountName: d.accountName,
+          expiresAt: d.expiresAt,
+          status: d.status,
+          stage: stageOf(d.status),
+          lastCheckedAt: now(),
+        },
+      });
+      return view(row);
+    }, { maxWait: 20_000, timeout: 60_000 });
   }
 
   /** One of the rider's own orders, asked of Linq when it is still open. */
