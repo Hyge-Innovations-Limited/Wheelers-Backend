@@ -43,6 +43,34 @@ test('the naira rate: the market crypto apps use (Quidax), only when it makes se
   assert.equal(calls.filter((u) => u.includes('quidax')).length, 2);
 });
 
+test('the half-hour rate: one kept before Linq (Quidax) never shows once Linq is the source', async () => {
+  const { createWindowRate } = require('../apps/api-gateway/dist/own-wallet/prices.js');
+  const store = new Map();
+  const redis = {
+    get: async (k) => store.get(k) ?? null,
+    set: async (k, v) => { store.set(k, v); },
+    setIfNotExists: async (k, v) => (store.has(k) ? false : (store.set(k, v), true)),
+  };
+  const at = new Date('2026-12-21T18:10:00Z');
+  const now = () => at;
+  // Before the deploy: Quidax set this half hour and "last".
+  const quidax = createWindowRate({ fx: { ngnPerUsd: async () => 1450 }, redis, now });
+  assert.equal((await quidax()).ngnPerUsd, 1450);
+  // After: Linq is the source; the same half hour shows Linq's rate at once.
+  let linq = 1530.25;
+  const linqRate = createWindowRate({ fx: { source: 'linq', ngnPerUsd: async () => linq }, redis, now });
+  assert.equal((await linqRate()).ngnPerUsd, 1530.25, 'Linq now, not the Quidax ₦1,450 kept for this half hour');
+  linq = 1600;
+  assert.equal((await linqRate()).ngnPerUsd, 1530.25, 'held for the half hour');
+  // Linq not answering in a new half hour: its own last rate, never Quidax's.
+  at.setTime(at.getTime() + 30 * 60_000);
+  linq = null;
+  assert.equal((await linqRate()).ngnPerUsd, 1530.25);
+  const fresh = new Map();
+  const none = createWindowRate({ fx: { source: 'linq', ngnPerUsd: async () => null }, redis: { ...redis, get: async (k) => fresh.get(k) ?? store.get(k.includes(':linq:') ? '' : k) ?? null }, now });
+  assert.equal(await none(), null, 'no Linq rate ever kept: no rate (naira only), the Quidax one is not used');
+});
+
 test('the WhatsApp page link: opens only the crypto page, and only for 30 minutes', async () => {
   const { createWalletPageToken, verifyWalletPageToken } = require('../apps/api-gateway/dist/auth/local.js');
   const { cryptoPageUrl } = require('../apps/api-gateway/dist/own-wallet/page-link.js');

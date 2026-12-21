@@ -831,44 +831,6 @@ async function bootstrap(): Promise<void> {
   if (mainnetWallet) console.info("[stellar-mainnet] fee account", { publicKey: mainnetWallet.feeAccountPublicKey() });
   // The own-key crypto wallet (19 Dec 2026, riders only): off unless CRYPTO_OWN_KEYS=testers|on. The phone holds the keys; we hold none and pay no fee.
   const ownWalletConfig = ownWalletConfigFromEnv();
-  const ownWallet = ownWalletConfig
-    ? (() => {
-        const chains = chainClients(ownWalletConfig);
-        const swaps = swapClients(ownWalletConfig, chains);
-        // Coins arriving: one WhatsApp line to a rider who uses the chat, never while on the ride page (as a naira top-up).
-        const metaToken = gatewayEnv.META_ACCESS_TOKEN;
-        const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
-        const tellRider = metaToken && metaPhoneId
-          ? arrivalTeller({
-              onRidePage: (userId) => isRidePageOpen(redisCommandClient, userId),
-              chatPhone: (userId) => lookupPhoneByUserId(redisCommandClient, userId),
-              send: (phone, text) => sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text),
-            })
-          : undefined;
-        const reader = createBalanceReader({ config: ownWalletConfig, chains });
-        // A naira deposit still finishing may swap and pay the fee wallet before the first $3 deposit counts.
-        const feeRaw = (process.env.LINQ_FEE_STELLAR ?? "").trim();
-        const nairaFinish = {
-          feeAddress: feeRaw || null,
-          finishing: async (userId: string) =>
-            Boolean(await prisma.linqOrder.findFirst({ where: { userId, finishState: { in: ["NEEDED", "SWAPPED", "SHORT_SWAP"] } }, select: { id: true } })),
-        };
-        // Naira per $1 (Timi, 21 Dec 2026: "use Linq, we can't use Quidax"): Linq's rate for wallet worth and ride
-        // prices in USDC. Quidax only where Linq is not set up at all (testnet, a laptop).
-        const quidax = createFx();
-        const fx = { ngnPerUsd: async () => (linq ? linq.rate() : quidax.ngnPerUsd()) };
-        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx, prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish,
-          // Linq's naira-per-$1 (made further down; read only when asked).
-          walletRate: async () => (linq ? linq.rate() : null),
-        });
-      })()
-    : null;
-  if (ownWalletConfig && ownWallet) {
-    console.info("[own-wallet] on", { mode: ownWalletConfig.mode, network: ownWalletConfig.network, testers: ownWalletConfig.testers.size });
-    setInterval(() => {
-      ownWallet.runJobs().catch((error) => console.warn("[own-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
-    }, 60_000).unref();
-  }
   // Naira → crypto through Linq (21 Dec 2026): needs the crypto wallet on mainnet (Linq has no testnet). USDC or XLM on
   // Stellar; the chain's own answer says whether the rider's Stellar account is started and takes USDC.
   const linq = (() => {
@@ -930,6 +892,43 @@ async function bootstrap(): Promise<void> {
     console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret) });
     return service;
   })();
+  const ownWallet = ownWalletConfig
+    ? (() => {
+        const chains = chainClients(ownWalletConfig);
+        const swaps = swapClients(ownWalletConfig, chains);
+        // Coins arriving: one WhatsApp line to a rider who uses the chat, never while on the ride page (as a naira top-up).
+        const metaToken = gatewayEnv.META_ACCESS_TOKEN;
+        const metaPhoneId = gatewayEnv.META_PHONE_NUMBER_ID;
+        const tellRider = metaToken && metaPhoneId
+          ? arrivalTeller({
+              onRidePage: (userId) => isRidePageOpen(redisCommandClient, userId),
+              chatPhone: (userId) => lookupPhoneByUserId(redisCommandClient, userId),
+              send: (phone, text) => sendMetaWhatsappMessage({ metaAccessToken: metaToken, metaPhoneNumberId: metaPhoneId }, phone, text),
+            })
+          : undefined;
+        const reader = createBalanceReader({ config: ownWalletConfig, chains });
+        // A naira deposit still finishing may swap and pay the fee wallet before the first $3 deposit counts.
+        const feeRaw = (process.env.LINQ_FEE_STELLAR ?? "").trim();
+        const nairaFinish = {
+          feeAddress: feeRaw || null,
+          finishing: async (userId: string) =>
+            Boolean(await prisma.linqOrder.findFirst({ where: { userId, finishState: { in: ["NEEDED", "SWAPPED", "SHORT_SWAP"] } }, select: { id: true } })),
+        };
+        // Naira per $1 (Timi, 21 Dec 2026: "use Linq, we can't use Quidax"): Linq's rate for wallet worth and ride
+        // prices in USDC. Quidax only where Linq is not set up at all (testnet, a laptop).
+        // The half-hour rate is kept under Linq's own name, so a market rate kept before never shows once Linq is on.
+        const fx = linq ? { source: "linq", ngnPerUsd: () => linq.rate() } : createFx();
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx, prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish,
+          walletRate: async () => (linq ? linq.rate() : null),
+        });
+      })()
+    : null;
+  if (ownWalletConfig && ownWallet) {
+    console.info("[own-wallet] on", { mode: ownWalletConfig.mode, network: ownWalletConfig.network, testers: ownWalletConfig.testers.size });
+    setInterval(() => {
+      ownWallet.runJobs().catch((error) => console.warn("[own-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
+    }, 60_000).unref();
+  }
   // The crypto identity check (21 Dec 2026, riders only): off unless CRYPTO_KYC=testers|on. Prembly checks; only its
   // answer, fetched with our secret key, moves anyone. On, a rider must be verified before making a crypto wallet.
   const cryptoKyc = (() => {

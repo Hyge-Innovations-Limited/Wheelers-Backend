@@ -15,6 +15,8 @@ type Fetch = typeof fetch;
 export interface FxSource {
   /** Naira per $1 now, or null when it can't be read or doesn't make sense. */
   ngnPerUsd(): Promise<number | null>;
+  /** Where the rate comes from (e.g. "linq"); a kept rate is only ever read back from the same source. */
+  source?: string;
 }
 
 const QUIDAX = 'https://app.quidax.io/api/v1/markets/tickers/usdtngn';

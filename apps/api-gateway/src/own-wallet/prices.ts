@@ -62,21 +62,24 @@ export function createWindowRate(deps: { fx: FxSource; redis: RedisClient; now?:
       return null;
     }
   };
+  // Keys carry the source, so switching source (Quidax → Linq) never serves the old one's kept rate.
+  const prefix = deps.fx.source ? `own-wallet:usdc-rate:${deps.fx.source}:` : 'own-wallet:usdc-rate:';
+  const lastKey = `${prefix}last`;
   return async function windowRate(): Promise<Rate | null> {
     const t = now().getTime();
     const windowStart = Math.floor(t / USDC_RATE_WINDOW_MS) * USDC_RATE_WINDOW_MS;
-    const key = `own-wallet:usdc-rate:${windowStart}`;
+    const key = `${prefix}${windowStart}`;
     const set = await read(key);
     if (set) return set;
     const ngnPerUsd = await deps.fx.ngnPerUsd().catch(() => null);
     if (ngnPerUsd) {
       const fresh: Rate = { ngnPerUsd, at: windowStart };
       if (await deps.redis.setIfNotExists(key, JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000))) {
-        await deps.redis.set('own-wallet:usdc-rate:last', JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000)).catch(() => undefined);
+        await deps.redis.set(lastKey, JSON.stringify(fresh), Math.ceil(RATE_KEEP_MS / 1000)).catch(() => undefined);
       }
       return (await read(key)) ?? fresh;
     }
-    const last = await read('own-wallet:usdc-rate:last');
+    const last = await read(lastKey);
     return last && t - last.at < RATE_KEEP_MS ? last : null;
   };
 }
