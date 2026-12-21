@@ -7,7 +7,7 @@ import type { CryptoKycConfig } from './config';
  *   Start      POST /api/v1/compliance-workflow/sdk/sessions/initiate/      X-API-Key (secret)
  *              { workflow_id, first_name, last_name, email, prefill: { bvn }, redirect_url } → data.session_url
  *              The BVN set here is locked: the rider sees it masked and cannot change it (an ID sent from a phone can be).
- *   Look up    GET  /api/v1/checker-widget/sdk/sessions/{session_id}/         x-api-key (secret) + x-organisation-id
+ *   Look up    GET  /api/v1/checker-widget/sdk/sessions/{session_id}/         x-api-key (secret), + x-organisation-id when set
  *              → response.verification_status ("VERIFIED", ...), response.confidence_score
  *   Webhook    X-Prembly-Signature = base64(HMAC-SHA256(public key, raw body)). Signed with a PUBLIC key, so it only
  *              tells us something finished: we always look the session up ourselves before acting.
@@ -113,7 +113,7 @@ export async function lookupKycSession(config: CryptoKycConfig, sessionId: strin
   if (!SESSION_ID.test(sessionId)) return { kind: 'not_found', detail: 'Not a session id.' };
   const { res, raw, detail } = await call(config, `/api/v1/checker-widget/sdk/sessions/${encodeURIComponent(sessionId)}/`, {
     method: 'GET',
-    headers: { accept: 'application/json', 'x-api-key': config.apiKey, 'x-organisation-id': config.orgId },
+    headers: { accept: 'application/json', 'x-api-key': config.apiKey, ...(config.orgId ? { 'x-organisation-id': config.orgId } : {}) },
   }, fetchImpl);
   if (!res) return { kind: 'error', detail };
   if (res.status === 404) return { kind: 'not_found', detail };

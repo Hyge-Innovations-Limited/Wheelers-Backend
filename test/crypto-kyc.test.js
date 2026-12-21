@@ -140,8 +140,11 @@ test('config: off by default; every missing or wrong setting turns it off; a sec
   assert.equal(on.mode, 'testers');
   assert.deepEqual(on.publicKeys, ['test_pk_a', 'live_pk_b']);
   assert.ok(on.testers.has('2348031234567'), 'the wallet testers by default');
-  for (const k of ['PREMBLY_API_KEY', 'PREMBLY_ORG_ID', 'PREMBLY_KYC_WORKFLOW_ID', 'PREMBLY_PUBLIC_KEYS', 'PREMBLY_WEBHOOK_TOKEN']) assert.equal(cfg.cryptoKycConfigFromEnv({ ...full, [k]: '' }), null, k);
+  for (const k of ['PREMBLY_API_KEY', 'PREMBLY_KYC_WORKFLOW_ID', 'PREMBLY_PUBLIC_KEYS', 'PREMBLY_WEBHOOK_TOKEN']) assert.equal(cfg.cryptoKycConfigFromEnv({ ...full, [k]: '' }), null, k);
   assert.equal(cfg.cryptoKycConfigFromEnv({ ...full, PREMBLY_PUBLIC_KEYS: 'live_sk_x' }), null, 'the secret key as the signing key');
+  const noOrg = cfg.cryptoKycConfigFromEnv({ ...full, PREMBLY_ORG_ID: '' });
+  assert.ok(noOrg, 'the organisation ID is optional (Prembly does not show it)');
+  assert.equal(noOrg.orgId, '');
   assert.equal(cfg.cryptoKycConfigFromEnv({ ...full, PREMBLY_WEBHOOK_TOKEN: 'short' }), null);
   assert.equal(cfg.cryptoKycConfigFromEnv({ ...full, CRYPTO_KYC: 'maybe' }), null);
   assert.equal(cfg.kycAllowed(on, { phone: '+2348031234567', role: 'RIDER' }), true);
@@ -512,4 +515,18 @@ test('admin: the Crypto checks tick is owners-only by default', () => {
   assert.equal(access.effectiveAccess('SUPPORT', null)['crypto-kyc'], false);
   assert.equal(access.effectiveAccess('OWNER', null)['crypto-kyc'], true);
   assert.equal(access.effectiveAccess('STAFF', { 'crypto-kyc': true })['crypto-kyc'], true, 'an owner ticks Ike');
+});
+
+test('session lookup: the organisation ID header goes only when it is set', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push(init.headers);
+    return new Response(JSON.stringify({ status: true, response: { session_id: 'sess_abc123', verification_status: 'PENDING' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  await pk.lookupKycSession({ ...CONFIG, orgId: '' }, 'sess_abc123', fetchImpl);
+  await pk.lookupKycSession(CONFIG, 'sess_abc123', fetchImpl);
+  assert.equal(seen.length, 2);
+  assert.ok(!('x-organisation-id' in seen[0]), 'no empty header');
+  assert.equal(seen[0]['x-api-key'], 'test_sk_secret');
+  assert.equal(seen[1]['x-organisation-id'], 'org-1');
 });

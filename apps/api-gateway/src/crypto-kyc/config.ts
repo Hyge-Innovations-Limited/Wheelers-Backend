@@ -9,7 +9,8 @@ import { phoneKey } from '../own-wallet/config';
  *   CRYPTO_KYC=off|testers|on          off (the default): nothing at all, and the wallet works as before
  *   CRYPTO_KYC_TESTERS=<phones>        who sees it while "testers" (empty: the crypto wallet's testers)
  *   PREMBLY_API_KEY                    the secret key (already set for the driver checks)
- *   PREMBLY_ORG_ID                     the organisation ID (the session lookup needs it)
+ *   PREMBLY_ORG_ID                     optional: the organisation ID, sent on the session lookup only when set
+ *                                      (Prembly's API reference asks for the secret key alone; the dashboard does not show it)
  *   PREMBLY_KYC_WORKFLOW_ID            the workflow above
  *   PREMBLY_PUBLIC_KEYS                the public keys (test_pk_..., live_pk_...), comma-separated: Prembly signs its
  *                                      webhooks with them. A matching signature only says the body was not changed;
@@ -26,6 +27,7 @@ export interface CryptoKycConfig {
   mode: CryptoKycMode;
   testers: ReadonlySet<string>;
   apiKey: string;
+  /** Empty when not set: the lookup then sends no x-organisation-id header. */
   orgId: string;
   workflowId: string;
   publicKeys: string[];
@@ -56,8 +58,7 @@ export function cryptoKycConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Cr
   };
   const apiKey = need('PREMBLY_API_KEY');
   if (!apiKey) return off('PREMBLY_API_KEY is not set');
-  const orgId = need('PREMBLY_ORG_ID');
-  if (!orgId) return off('PREMBLY_ORG_ID is not set');
+  const orgId = need('PREMBLY_ORG_ID') ?? '';
   const workflowId = need('PREMBLY_KYC_WORKFLOW_ID');
   if (!workflowId) return off('PREMBLY_KYC_WORKFLOW_ID is not set');
   const publicKeys = (env.PREMBLY_PUBLIC_KEYS ?? '').split(/[,\s]+/).map((k) => k.trim()).filter(Boolean);
