@@ -99,12 +99,13 @@ export interface LinqOnrampOrder {
 
 export async function createOnramp(
   config: LinqConfig,
-  order: { customerRef: string; amountUsdc: number; walletAddress: string; rate: number },
+  order: { customerRef: string; coin: 'USDC' | 'XLM'; amount: number; walletAddress: string; rate: number },
   fetchImpl: typeof fetch = fetch,
 ): Promise<LinqAnswer<LinqOnrampOrder>> {
+  // Linq's coin switch: { stellar: true } is USDC on Stellar, { xlm: true } is XLM; the amount goes in amountStableCoin for both.
   const a = await call(config, '/b2b/onramp', {
     method: 'POST',
-    body: { customerRef: order.customerRef, amountStableCoin: order.amountUsdc, currency: 'NGN', walletAddress: order.walletAddress, rate: order.rate, coin: { stellar: true } },
+    body: { customerRef: order.customerRef, amountStableCoin: order.amount, currency: 'NGN', walletAddress: order.walletAddress, rate: order.rate, coin: order.coin === 'XLM' ? { xlm: true } : { stellar: true } },
   }, fetchImpl);
   if (!a.ok) return a;
   const d = isObject(a.data) ? a.data : {};
@@ -127,7 +128,7 @@ export async function createOnramp(
       bankName,
       accountName: str(d.accountName) ?? 'Linq',
       amountNgn,
-      amountStableCoin: num(d.amountStableCoin) ?? order.amountUsdc,
+      amountStableCoin: num(d.amountStableCoin) ?? order.amount,
       fee: num(d.fee) ?? 0,
       expiresAt: expires,
       status: str(d.status) ?? 'awaiting payment',

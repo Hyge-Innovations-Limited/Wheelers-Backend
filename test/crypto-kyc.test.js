@@ -15,6 +15,7 @@ const pk = require('../apps/api-gateway/dist/crypto-kyc/prembly-kyc.js');
 const svc = require('../apps/api-gateway/dist/crypto-kyc/service.js');
 const { handleCryptoKycRoute } = require('../apps/api-gateway/dist/crypto-kyc/routes.js');
 const { handleOwnWalletRoute } = require('../apps/api-gateway/dist/own-wallet/routes.js');
+const { ninHash } = require('../apps/api-gateway/dist/verification/rider-nin.js');
 const access = require('../apps/api-gateway/dist/admin/access.js');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 
@@ -592,4 +593,49 @@ test('a workflow run still going waits; one held for approval is a review (it re
   assert.equal(run((r) => { r.effective_status = 'expired'; }), 'expired');
   // The documented shape is read as before.
   assert.equal(pk.readSessionStatus({ status: 'completed' }).kind, 'pending');
+});
+
+// Timi, 21 Dec 2026: the NIN is taken once, in the identity check, checked with Prembly, then handed to Linq.
+test('NIN in the check: looked up against the name before the BVN session; wrong ones refused at no try; then handed over', async () => {
+  const fake = fakePrembly();
+  const looked = [];
+  const handed = [];
+  let answer = { ok: true, status: 'VERIFIED' };
+  const kyc = svc.createCryptoKyc({
+    config: CONFIG, fetchImpl: fake.fetchImpl, env: ENV,
+    ninCheck: async (userId, nin, fullName) => { looked.push({ userId, nin, fullName }); return answer; },
+    handOverNin: async (user, nin) => { handed.push({ id: user.id, nin }); return true; },
+  });
+  const u = await rider();
+  await assert.rejects(kyc.start(u, { ...DETAILS, bvn: bvnFor(), nin: '123' }), (e) => e.code === 'NIN');
+  for (const [code, status] of [['NIN_NOT_FOUND', 422], ['NIN_OTHER_NAME', 422], ['NIN_IN_USE', 422], ['NIN_TOO_MANY', 429], ['NIN_UNCHECKED', 503], ['NIN_SUSPENDED', 422]]) {
+    answer = { ok: false, code, error: 'x' };
+    await assert.rejects(kyc.start(u, { ...DETAILS, bvn: bvnFor(), nin: '12345678901' }), (e) => e.code === code && e.status === status && e.message === svc.KYC_ERRORS[code], code);
+  }
+  assert.equal(fake.calls.length, 0, 'no BVN session for a wrong NIN');
+  assert.equal(await prisma.cryptoKycAttempt.count({ where: { userId: u.id } }), 0, 'no try used');
+  answer = { ok: true, status: 'VERIFIED' };
+  await kyc.start(u, { ...DETAILS, bvn: bvnFor(), nin: '123 4567 8901' });
+  assert.deepEqual(looked.at(-1), { userId: u.id, nin: '12345678901', fullName: 'Ada Chiamaka Okafor' });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(handed, [{ id: u.id, nin: '12345678901' }]);
+  const row = await prisma.cryptoKyc.findUnique({ where: { userId: u.id } });
+  assert.ok(!JSON.stringify(row).includes('12345678901'), 'the NIN is not kept on the check');
+  // An app from before 21 Dec sends no NIN: the check still starts, nothing looked up or handed over.
+  const old = await rider();
+  const before = looked.length;
+  await kyc.start(old, { ...DETAILS, bvn: bvnFor() });
+  assert.equal(looked.length, before);
+  assert.equal(handed.length, 1);
+});
+
+test('NIN already verified at sign-up: not looked up again, but it must be that same NIN', async () => {
+  const fake = fakePrembly();
+  let looked = 0;
+  const kyc = svc.createCryptoKyc({ config: CONFIG, fetchImpl: fake.fetchImpl, env: ENV, ninCheck: async () => { looked += 1; return { ok: true, status: 'VERIFIED' }; }, handOverNin: async () => true });
+  const u = await rider();
+  await prisma.user.update({ where: { id: u.id }, data: { ninStatus: 'VERIFIED', ninHash: ninHash('11111111111', ENV) } });
+  await assert.rejects(kyc.start(u, { ...DETAILS, bvn: bvnFor(), nin: '22222222222' }), (e) => e.code === 'NIN_NOT_YOURS');
+  await kyc.start(u, { ...DETAILS, bvn: bvnFor(), nin: '11111111111' });
+  assert.equal(looked, 0);
 });

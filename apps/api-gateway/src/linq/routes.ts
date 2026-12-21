@@ -10,7 +10,7 @@ import { LinqError, type Linq } from './service';
  * Rider (the app's login):
  *   GET  /wallet/own/naira               → { enabled, step, rate, feeNgn, minUsdc, leftTodayNgn, order }
  *   POST /wallet/own/naira/nin           { nin } → Linq checks it once; we never keep it
- *   POST /wallet/own/naira/order         { amountUsdc } → Linq's bank account, amount and expiry
+ *   POST /wallet/own/naira/order         { coin: USDC|XLM, amountNgn, walletAddress } (old builds: { amountUsdc }) → Linq's bank account, amount and expiry
  *   GET  /wallet/own/naira/order/<id>    one of the rider's own orders, asked of Linq while open
  * Linq:
  *   POST /linq/webhook                   signed with LINQ_WEBHOOK_SECRET; only makes us ask Linq

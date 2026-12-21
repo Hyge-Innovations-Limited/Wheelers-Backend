@@ -137,8 +137,12 @@ test('steps: verify, email, NIN (sent to Linq, never kept), wallet, USDC on Stel
   assert.ok(row.linqVerifiedAt);
   assert.ok(!JSON.stringify(row).includes('12345678901'), 'the NIN is never kept');
   assert.equal((await linq.status(await rider({ ninDone: true, wallet: false }))).step, 'wallet');
+  // USDC off no longer stops the screen (the app switches it on in the same tap); the status says so.
   fake.state.trusts = false;
-  assert.equal((await linq.status(await rider({ ninDone: true }))).step, 'usdc');
+  const off = await linq.status(await rider({ ninDone: true }));
+  assert.equal(off.step, 'ready');
+  assert.equal(off.stellar.usdcOn, false);
+  fake.state.trusts = true;
   fake.state.ninOk = false;
   await assert.rejects(linq.confirmNin(await rider(), { nin: '12345678901' }), { code: 'NIN_FAILED' });
 });
@@ -269,4 +273,76 @@ test('audit: Linq naming another wallet for the order is refused; a long number 
   const b = await client.verifyCustomerNin(CONFIG, 'c', '12345678901', nin);
   assert.equal(b.ok, false);
   assert.doesNotMatch(b.detail, /12345678901/);
+});
+
+
+// Timi, 21 Dec 2026: pick USDC or XLM, type naira, see the account. Linq delivers on Stellar only.
+const withChain = (fake, chain, xlm = 0.3) => svc.createLinq({
+  config: CONFIG, walletNetwork: 'main', fetchImpl: fake.fetchImpl,
+  stellarAccount: async () => chain, xlmUsd: async () => xlm,
+});
+
+test('naira in: USDC or XLM, the coins worked out on the server, rounded down', async () => {
+  assert.equal(svc.coinsForNaira(15511.5, 1546.15, 50), 10);
+  assert.equal(svc.coinsForNaira(10000, 463.85, 50), 21.45);
+  assert.equal(svc.coinsForNaira(50, 1546.15, 50), 0);
+  const fake = fakeLinq();
+  const linq = withChain(fake, { started: true, usdcOn: true });
+  const u = await rider({ ninDone: true });
+  const s = await linq.status(u);
+  assert.deepEqual(s.coins.map((c) => [c.coin, c.chain, c.rate]), [['USDC', 'stellar', 1546.15], ['XLM', 'stellar', 463.85]]);
+  assert.deepEqual(s.stellar, { started: true, usdcOn: true });
+  assert.equal(s.minNgn, Math.ceil(1546.15 + 50));
+  await assert.rejects(linq.order(u, { coin: 'BTC', amountNgn: 5000, walletAddress: u.address }), { code: 'COIN' });
+  await assert.rejects(linq.order(u, { coin: 'XLM', amountUsdc: 5, walletAddress: u.address }), { code: 'AMOUNT' }, 'XLM only by naira');
+  await assert.rejects(linq.order(u, { coin: 'XLM', amountNgn: 500, walletAddress: u.address }), { code: 'AMOUNT_LOW' }, 'under $1');
+  const o = await linq.order(u, { coin: 'XLM', amountNgn: 10000, walletAddress: u.address });
+  const sent = fake.calls.filter((c) => c.path === '/b2b/onramp').pop().body;
+  assert.deepEqual(sent.coin, { xlm: true });
+  assert.equal(sent.rate, 463.85, 'XLM: Linq rate × XLM in dollars');
+  assert.equal(sent.amountStableCoin, 21.45);
+  assert.equal(o.coin, 'XLM');
+  assert.equal(o.amountCoin, 21.45);
+  assert.ok(o.amountNgn <= 10000, 'never more naira than typed');
+  const row = await prisma.linqOrder.findUnique({ where: { id: o.id } });
+  assert.equal(row.coin, 'XLM');
+  assert.equal(row.rate, 463.85);
+  // USDC by naira, another rider.
+  const v = await rider({ ninDone: true });
+  const p = await linq.order(v, { coin: 'USDC', amountNgn: 15511.5, walletAddress: v.address });
+  assert.equal(p.amountCoin, 10);
+  assert.equal(p.amountNgn, 15511.5);
+  assert.deepEqual(fake.calls.filter((c) => c.path === '/b2b/onramp').pop().body.coin, { stellar: true });
+});
+
+test('the Stellar account must be able to take the coins: never started refuses both, USDC off refuses USDC only', async () => {
+  const fake = fakeLinq();
+  const u = await rider({ ninDone: true });
+  await assert.rejects(withChain(fake, { started: false, usdcOn: false }).order(u, { coin: 'XLM', amountNgn: 5000, walletAddress: u.address }), { code: 'NEED_START' });
+  await assert.rejects(withChain(fake, { started: false, usdcOn: false }).order(u, { coin: 'USDC', amountNgn: 5000, walletAddress: u.address }), { code: 'NEED_START' });
+  const off = withChain(fake, { started: true, usdcOn: false });
+  await assert.rejects(off.order(u, { coin: 'USDC', amountNgn: 5000, walletAddress: u.address }), { code: 'NEED_USDC' });
+  assert.equal(fake.calls.filter((c) => c.path === '/b2b/onramp').length, 0, 'nothing asked of Linq');
+  const o = await off.order(u, { coin: 'XLM', amountNgn: 5000, walletAddress: u.address });
+  assert.equal(o.coin, 'XLM');
+  // No XLM price: XLM is not offered and cannot be ordered.
+  const v = await rider({ ninDone: true });
+  const noPrice = withChain(fake, { started: true, usdcOn: true }, null);
+  assert.equal((await noPrice.status(v)).coins[1].rate, null);
+  await assert.rejects(noPrice.order(v, { coin: 'XLM', amountNgn: 5000, walletAddress: v.address }), { code: 'UNAVAILABLE' });
+});
+
+test('the NIN from the identity check goes to Linq once, before the check ends; a failure never throws', async () => {
+  const fake = fakeLinq();
+  const linq = make(fake);
+  const u = await rider({ kyc: 'PENDING' });
+  assert.equal(await linq.handOverNin(u, '12345678901'), true);
+  const row = await prisma.cryptoKyc.findUnique({ where: { userId: u.id } });
+  assert.ok(row.linqVerifiedAt);
+  assert.ok(!JSON.stringify(row).includes('12345678901'));
+  assert.equal(await linq.handOverNin(u, '12345678901'), true, 'again: nothing sent twice');
+  assert.equal(fake.calls.filter((c) => c.path === '/b2b/customers/kyc').length, 1);
+  fake.state.ninOk = false;
+  assert.equal(await linq.handOverNin(await rider({ kyc: 'PENDING' }), '12345678901'), false);
+  assert.equal(await make(fake, { mode: 'testers' }).handOverNin(await rider({ kyc: 'PENDING' }), '12345678901'), false, 'not allowed: nothing sent');
 });

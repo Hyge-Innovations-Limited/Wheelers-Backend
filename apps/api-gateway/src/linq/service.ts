@@ -4,22 +4,27 @@ import { linqAllowed, linqConfigFromEnv, type LinqConfig } from './config';
 import { createOnramp, linqSignatureOk, onrampRate, onrampStatus, provisionCustomer, stageOf, stellarTakesUsdc, verifyCustomerNin } from './client';
 
 /**
- * The Naira box on Receive (Timi, 21 Dec 2026): naira in, USDC on Stellar out, through Linq's B2B onramp.
+ * The Naira box on Receive (Timi, 21 Dec 2026): naira in, USDC or XLM on Stellar out, through Linq's B2B onramp
+ * (Linq delivers on Stellar only).
  *
  * What a rider needs, in order (the app shows the first one missing):
- *   verify  our identity check (BVN + selfie, crypto-kyc) is VERIFIED
+ *   verify  our identity check (BVN + NIN + selfie, crypto-kyc) is VERIFIED
  *   email   an email on the account (Linq sends it to its payment provider)
- *   nin     Linq has checked the rider's NIN once (its own KYC; we never keep the NIN)
+ *   nin     Linq has the rider's NIN. Since 21 Dec it is handed over from the identity check (handOverNin), so this
+ *           only shows for a rider verified before that, or when the hand-over failed; we never keep the NIN
  *   wallet  a crypto wallet on mainnet (Linq has no testnet)
- *   usdc    USDC switched on in the Stellar wallet (USDC cannot land on Stellar without it)
- *   ready   type an amount; we take Linq's rate, Linq gives a bank account and an amount to pay
+ *   ready   pick USDC or XLM, type naira; we take Linq's rate, Linq gives a bank account and the naira to pay
+ * The Stellar account itself (`stellar`): USDC needs it started and USDC switched on (the app switches it on in the
+ * same tap); XLM needs it started. Neither can land on a Stellar account that has never had 1 XLM.
  *
  * Wheelers never holds the naira or the crypto: the rider pays Linq, Linq sends to the rider's own address.
  * Linq's webhook is never believed: it only makes us ask Linq ourselves. Limits: ₦75,000 a day (tier 1),
  * one unpaid order at a time.
  */
 
-export type NairaStep = 'verify' | 'email' | 'nin' | 'wallet' | 'usdc' | 'ready';
+export type NairaStep = 'verify' | 'email' | 'nin' | 'wallet' | 'ready';
+export type NairaCoin = 'USDC' | 'XLM';
+export const NAIRA_COINS: readonly NairaCoin[] = ['USDC', 'XLM'];
 
 export class LinqError extends Error {
   constructor(public code: string, message: string, public status = 400) {
@@ -36,6 +41,8 @@ export const LINQ_ERRORS = {
   NEED_NIN: 'Confirm your NIN first.',
   NEED_WALLET: 'Create your crypto wallet first.',
   NEED_USDC: 'Switch on USDC in your Stellar wallet first.',
+  NEED_START: 'Your Stellar wallet starts when 1 XLM arrives.',
+  COIN: 'Pick USDC or XLM.',
   AMOUNT: 'Enter an amount.',
   AMOUNT_LOW: 'That amount is too small.',
   OVER_LIMIT: "That's over what you can add today.",
@@ -59,10 +66,19 @@ export interface LinqDeps {
   walletNetwork?: 'test' | 'main' | null;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** The rider's Stellar account as the chain has it; null when it could not be read. */
+  stellarAccount?: (address: string) => Promise<{ started: boolean; usdcOn: boolean } | null>;
+  /** XLM in dollars (own-wallet's CoinGecko price), for Linq's XLM rate; null when there is none. */
+  xlmUsd?: () => Promise<number | null>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** Coins for a naira amount, rounded down to the cent: the rider never pays for more than arrives. */
+export function coinsForNaira(amountNgn: number, ngnPerCoin: number, feeNgn: number): number {
+  if (!(amountNgn > feeNgn) || !(ngnPerCoin > 0)) return 0;
+  return Math.floor(((amountNgn - feeNgn) / ngnPerCoin) * 100 + 1e-9) / 100;
+}
 
 /** NIN: 11 digits, spaces or dashes allowed in what was typed. */
 export function cleanNin(raw: unknown): string | null {
@@ -100,7 +116,9 @@ function view(o: NonNullable<OrderRow>) {
     id: o.id,
     coin: o.coin,
     chain: o.chain,
+    /** Old app builds read amountUsdc; it is the coin amount, whichever coin. */
     amountUsdc: o.amountCoin,
+    amountCoin: o.amountCoin,
     amountNgn: o.amountNgn,
     feeNgn: o.feeNgn,
     rate: o.rate,
@@ -146,6 +164,24 @@ export function createLinq(deps: LinqDeps = {}) {
     return row?.address ?? null;
   }
 
+  /** NGN per coin: USDC is Linq's rate as it is; XLM is that times XLM's dollar price (Linq's docs). */
+  async function ngnPer(coin: NairaCoin, fresh = false): Promise<number | null> {
+    const usd = await rate(fresh);
+    if (!usd) return null;
+    if (coin === 'USDC') return usd;
+    const xlm = deps.xlmUsd ? await deps.xlmUsd().catch(() => null) : null;
+    return xlm && xlm > 0 ? round2(usd * xlm) : null;
+  }
+
+  /** Started and USDC on, as the chain says; Linq's own trustline answer decides USDC when we cannot read it. */
+  async function stellarState(address: string | null): Promise<{ started: boolean | null; usdcOn: boolean | null }> {
+    if (!address) return { started: null, usdcOn: null };
+    const chain = deps.stellarAccount ? await deps.stellarAccount(address).catch(() => null) : null;
+    if (chain) return chain;
+    const usdcOn = await stellarTakesUsdc(config!, address, fetchImpl);
+    return { started: usdcOn === true ? true : null, usdcOn };
+  }
+
   /** The first thing missing, with what the step needs. */
   async function where(user: User): Promise<{ step: NairaStep; address: string | null }> {
     const [kyc, profile, address] = await Promise.all([
@@ -157,7 +193,6 @@ export function createLinq(deps: LinqDeps = {}) {
     if (!profile?.email) return { step: 'email', address };
     if (!kyc.linqVerifiedAt) return { step: 'nin', address };
     if (!address) return { step: 'wallet', address };
-    if ((await stellarTakesUsdc(config!, address, fetchImpl)) === false) return { step: 'usdc', address };
     return { step: 'ready', address };
   }
 
@@ -180,7 +215,7 @@ export function createLinq(deps: LinqDeps = {}) {
 
   async function status(user: User) {
     if (!allowed(user)) return { enabled: false as const };
-    const [{ step }, ngnPerUsd, used, open] = await Promise.all([where(user), rate(), usedTodayNgn(user.id), openOrder(user.id)]);
+    const [{ step, address }, ngnPerUsd, ngnPerXlm, used, open] = await Promise.all([where(user), rate(), ngnPer('XLM'), usedTodayNgn(user.id), openOrder(user.id)]);
     let order = open;
     if (order && (!order.lastCheckedAt || now().getTime() - order.lastCheckedAt.getTime() > CHECK_EVERY_MS)) order = await check(order);
     return {
@@ -189,8 +224,16 @@ export function createLinq(deps: LinqDeps = {}) {
       coin: 'USDC' as const,
       chain: 'stellar' as const,
       rate: ngnPerUsd,
+      /** What the naira can become, each with its naira price (null: no price right now). */
+      coins: [
+        { coin: 'USDC' as const, chain: 'stellar' as const, rate: ngnPerUsd },
+        { coin: 'XLM' as const, chain: 'stellar' as const, rate: ngnPerXlm },
+      ],
+      stellar: step === 'ready' ? await stellarState(address) : { started: null, usdcOn: null },
       feeNgn: LINQ_FEE_NGN,
       minUsdc: config!.minUsdc,
+      /** The least naira an order can be: the smallest order Linq takes, plus its fee. */
+      minNgn: ngnPerUsd ? Math.ceil(config!.minUsdc * ngnPerUsd + LINQ_FEE_NGN) : null,
       dailyLimitNgn: KYC_DAILY_LIMIT_NGN,
       leftTodayNgn: Math.max(0, round2(KYC_DAILY_LIMIT_NGN - used)),
       order: order && order.stage === 'OPEN' ? view(order) : null,
@@ -202,12 +245,34 @@ export function createLinq(deps: LinqDeps = {}) {
     if (!allowed(user)) throw new LinqError('NOT_AVAILABLE', LINQ_ERRORS.NOT_AVAILABLE, 403);
     const nin = cleanNin(isObject(body) ? body.nin : null);
     if (!nin) throw new LinqError('NIN', LINQ_ERRORS.NIN);
+    const kyc = await prisma.cryptoKyc.findUnique({ where: { userId: user.id }, select: { status: true } });
+    if (kyc?.status !== 'VERIFIED') throw new LinqError('VERIFY_FIRST', LINQ_ERRORS.VERIFY_FIRST, 403);
+    await register(user, nin);
+    return status(user);
+  }
+
+  /**
+   * From the identity check (Timi, 21 Dec 2026: the NIN is taken once, there, never on the Naira screen): the NIN,
+   * already checked by Prembly, goes to Linq once. Never throws; a failure only means the Naira screen asks later.
+   */
+  async function handOverNin(user: User, nin: string): Promise<boolean> {
+    if (!allowed(user)) return false;
+    try {
+      await register(user, nin);
+      return true;
+    } catch (error) {
+      console.warn('[linq] nin hand-over', { userId: user.id, code: error instanceof LinqError ? error.code : 'ERROR' });
+      return false;
+    }
+  }
+
+  async function register(user: User, nin: string): Promise<void> {
     const [kyc, profile] = await Promise.all([
-      prisma.cryptoKyc.findUnique({ where: { userId: user.id }, select: { status: true, legalName: true, linqVerifiedAt: true } }),
+      prisma.cryptoKyc.findUnique({ where: { userId: user.id }, select: { legalName: true, linqVerifiedAt: true } }),
       prisma.user.findUnique({ where: { id: user.id }, select: { email: true, phone: true, name: true } }),
     ]);
-    if (kyc?.status !== 'VERIFIED') throw new LinqError('VERIFY_FIRST', LINQ_ERRORS.VERIFY_FIRST, 403);
-    if (kyc.linqVerifiedAt) return status(user);
+    if (!kyc) throw new LinqError('VERIFY_FIRST', LINQ_ERRORS.VERIFY_FIRST, 403);
+    if (kyc.linqVerifiedAt) return;
     if (!profile?.email) throw new LinqError('NEED_EMAIL', LINQ_ERRORS.NEED_EMAIL);
     const words = (kyc.legalName ?? profile.name ?? '').trim().split(/\s+/).filter(Boolean);
     const firstName = words[0] ?? '';
@@ -229,7 +294,6 @@ export function createLinq(deps: LinqDeps = {}) {
       if (!checked.data.verified) throw new LinqError('NIN_FAILED', LINQ_ERRORS.NIN_FAILED);
     }
     await prisma.cryptoKyc.update({ where: { userId: user.id }, data: { linqVerifiedAt: now() } });
-    return status(user);
   }
 
   /**
@@ -242,10 +306,14 @@ export function createLinq(deps: LinqDeps = {}) {
    */
   async function order(user: User, body: unknown) {
     if (!allowed(user)) throw new LinqError('NOT_AVAILABLE', LINQ_ERRORS.NOT_AVAILABLE, 403);
-    const raw = isObject(body) ? Number(body.amountUsdc) : NaN;
-    if (!Number.isFinite(raw) || raw <= 0) throw new LinqError('AMOUNT', LINQ_ERRORS.AMOUNT);
-    const amountUsdc = round2(raw);
-    if (amountUsdc < config!.minUsdc) throw new LinqError('AMOUNT_LOW', LINQ_ERRORS.AMOUNT_LOW);
+    const b = isObject(body) ? body : {};
+    // New app: { coin, amountNgn }. Builds before 21 Dec: { amountUsdc } (USDC).
+    const coin: NairaCoin | null = b.coin === undefined ? 'USDC' : NAIRA_COINS.includes(b.coin as NairaCoin) ? (b.coin as NairaCoin) : null;
+    if (!coin) throw new LinqError('COIN', LINQ_ERRORS.COIN);
+    const byNaira = b.amountNgn !== undefined;
+    const raw = Number(byNaira ? b.amountNgn : b.amountUsdc);
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 100_000_000) throw new LinqError('AMOUNT', LINQ_ERRORS.AMOUNT);
+    if (!byNaira && coin !== 'USDC') throw new LinqError('AMOUNT', LINQ_ERRORS.AMOUNT);
     const phoneAddress = isObject(body) && typeof body.walletAddress === 'string' ? body.walletAddress.trim() : '';
     return prisma.$transaction(async (tx) => {
       // Held until this order is saved (or refused); a second order for the same rider waits here, then sees the first.
@@ -259,6 +327,10 @@ export function createLinq(deps: LinqDeps = {}) {
         console.warn('[linq] wallet on the phone is not the one kept', { userId: user.id, sent: Boolean(phoneAddress) });
         throw new LinqError('WALLET_MISMATCH', LINQ_ERRORS.WALLET_MISMATCH, 409);
       }
+      // The coins must be able to land: Stellar refuses a payment to an account never started, and USDC without its switch.
+      const chain = await stellarState(address);
+      if (chain.started === false) throw new LinqError('NEED_START', LINQ_ERRORS.NEED_START, 409);
+      if (coin === 'USDC' && chain.usdcOn === false) throw new LinqError('NEED_USDC', LINQ_ERRORS.NEED_USDC, 409);
       const open = await openOrder(user.id);
       if (open) {
         // An unpaid order past its time no longer blocks a new one (we still follow it until Linq closes it).
@@ -268,10 +340,14 @@ export function createLinq(deps: LinqDeps = {}) {
         }
       }
       const ngnPerUsd = await rate(true);
-      if (!ngnPerUsd) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
-      const estimate = amountUsdc * ngnPerUsd + LINQ_FEE_NGN;
+      const ngnPerCoin = coin === 'USDC' ? ngnPerUsd : await ngnPer(coin);
+      if (!ngnPerUsd || !ngnPerCoin) throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
+      const amountCoin = byNaira ? coinsForNaira(raw, ngnPerCoin, LINQ_FEE_NGN) : round2(raw);
+      // The smallest order, in dollars whichever the coin.
+      if (amountCoin <= 0 || amountCoin * (ngnPerCoin / ngnPerUsd) < config!.minUsdc - 1e-9) throw new LinqError('AMOUNT_LOW', LINQ_ERRORS.AMOUNT_LOW);
+      const estimate = amountCoin * ngnPerCoin + LINQ_FEE_NGN;
       if (estimate > KYC_DAILY_LIMIT_NGN - (await usedTodayNgn(user.id))) throw new LinqError('OVER_LIMIT', LINQ_ERRORS.OVER_LIMIT);
-      const made = await createOnramp(config!, { customerRef: user.id, amountUsdc, walletAddress: address, rate: ngnPerUsd }, fetchImpl);
+      const made = await createOnramp(config!, { customerRef: user.id, coin, amount: amountCoin, walletAddress: address, rate: ngnPerCoin }, fetchImpl);
       if (!made.ok) {
         console.warn('[linq] order', { userId: user.id, status: made.status, detail: made.detail });
         throw new LinqError('UNAVAILABLE', LINQ_ERRORS.UNAVAILABLE, 503);
@@ -282,10 +358,12 @@ export function createLinq(deps: LinqDeps = {}) {
           userId: user.id,
           orderId: d.orderId,
           walletAddress: address,
+          coin,
+          chain: 'stellar',
           amountCoin: d.amountStableCoin,
           amountNgn: d.amountNgn,
           feeNgn: d.fee,
-          rate: ngnPerUsd,
+          rate: ngnPerCoin,
           bankName: d.bankName,
           accountNumber: d.accountNumber,
           accountName: d.accountName,
@@ -342,7 +420,7 @@ export function createLinq(deps: LinqDeps = {}) {
     for (const row of rows) await check(row).catch((error) => console.warn('[linq] job', { orderId: row.orderId, error: error instanceof Error ? error.message : String(error) }));
   }
 
-  return { config, allowed, status, confirmNin, order, orderNow, webhook, runJobs, rate };
+  return { config, allowed, status, confirmNin, handOverNin, order, orderNow, webhook, runJobs, rate };
 }
 
 export type Linq = ReturnType<typeof createLinq>;

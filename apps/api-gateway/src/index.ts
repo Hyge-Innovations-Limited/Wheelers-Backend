@@ -189,6 +189,7 @@ import { handleMainnetRoute } from "./stellar-mainnet/routes";
 import { createFx } from "./own-wallet/fx";
 import { ownWalletConfigFromEnv } from "./own-wallet/config";
 import { createCryptoKyc } from "./crypto-kyc/service";
+import { checkRiderNinLive } from "./verification/rider-nin";
 import { cryptoKycConfigFromEnv } from "./crypto-kyc/config";
 import { createKycNotify } from "./crypto-kyc/notify";
 import { handleCryptoKycRoute } from "./crypto-kyc/routes";
@@ -854,6 +855,29 @@ async function bootstrap(): Promise<void> {
       ownWallet.runJobs().catch((error) => console.warn("[own-wallet] jobs", { error: error instanceof Error ? error.message : String(error) }));
     }, 60_000).unref();
   }
+  // Naira → crypto through Linq (21 Dec 2026): needs the crypto wallet on mainnet (Linq has no testnet). USDC or XLM on
+  // Stellar; the chain's own answer says whether the rider's Stellar account is started and takes USDC.
+  const linq = (() => {
+    const stellarChain = ownWalletConfig ? chainClients(ownWalletConfig).stellar : null;
+    const xlmPrices = createCoinPrices();
+    const service = createLinq({
+      walletNetwork: ownWalletConfig?.network ?? null,
+      stellarAccount: stellarChain
+        ? async (address) => {
+            const b = await stellarChain.balance(address);
+            return { started: b.exists, usdcOn: Boolean(b.usdcReady) };
+          }
+        : undefined,
+      xlmUsd: async () => (await xlmPrices.usd()).XLM ?? null,
+    });
+    if (!service.config) return null;
+    if (ownWalletConfig?.network !== "main") {
+      console.error("[linq] off: the crypto wallet is not on mainnet (Linq has no testnet)");
+      return null;
+    }
+    console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret) });
+    return service;
+  })();
   // The crypto identity check (21 Dec 2026, riders only): off unless CRYPTO_KYC=testers|on. Prembly checks; only its
   // answer, fetched with our secret key, moves anyone. On, a rider must be verified before making a crypto wallet.
   const cryptoKyc = (() => {
@@ -874,20 +898,15 @@ async function bootstrap(): Promise<void> {
         : null,
       adminPush: (note) => notifyAdminsLater("crypto-kyc", note),
     });
-    return createCryptoKyc({ config, notify });
+    return createCryptoKyc({
+      config,
+      notify,
+      // The NIN is taken once, in the identity check: Prembly looks it up against the name, then Linq gets it once.
+      ninCheck: (userId, nin, fullName) => checkRiderNinLive(userId, nin, fullName, { redis: redisCommandClient, mustCheck: true }),
+      handOverNin: (user, nin) => (linq ? linq.handOverNin(user, nin) : Promise.resolve(false)),
+    });
   })();
   if (cryptoKyc?.config) console.info("[crypto-kyc] on", { mode: cryptoKyc.config.mode, testers: cryptoKyc.config.testers.size, reviewers: cryptoKyc.config.reviewEmails.length });
-  // Naira → crypto through Linq (21 Dec 2026): needs the crypto wallet on mainnet (Linq has no testnet).
-  const linq = (() => {
-    const service = createLinq({ walletNetwork: ownWalletConfig?.network ?? null });
-    if (!service.config) return null;
-    if (ownWalletConfig?.network !== "main") {
-      console.error("[linq] off: the crypto wallet is not on mainnet (Linq has no testnet)");
-      return null;
-    }
-    console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret) });
-    return service;
-  })();
   // A listed tester's bids in the chat carry the driver's rating and trips from the rating contract; without the escrow, nothing changes.
   setBidsOnChain(escrow ? (riderId, driverIds) => escrow.reputationForRider(riderId, driverIds) : null);
   // Our own pages' address: the Trip chat page's socket comes from there.

@@ -2,12 +2,16 @@ import { createHmac } from 'node:crypto';
 import { cleanFreeText, prisma } from '@wheleers/db';
 import { cryptoKycConfigFromEnv, KYC_ATTEMPTS_PER_DAY, KYC_DAILY_LIMIT_NGN, kycAllowed, type CryptoKycConfig } from './config';
 import { lookupKycSession, premblySignatureOk, startKycSession, webhookSessionId, type LookupAnswer } from './prembly-kyc';
+import { cleanNin, ninHash, type NinLiveAnswer } from '../verification/rider-nin';
 
 /**
  * The crypto identity check (plan: memory/plans/2026-12-20-linq-crypto-kyc.md, designs OK'd by Timi 21 Dec 2026).
  *
- * 1. The rider sends their details and BVN (POST /crypto-kyc/start). We check them, refuse a BVN already verified on
- *    another account before paying Prembly, and start a Prembly session with the BVN set by us. The phone gets the
+ * 1. The rider sends their details, BVN and NIN (POST /crypto-kyc/start). The NIN (Timi, 21 Dec 2026: taken once,
+ *    here, so the Naira screen never asks) is checked with Prembly's NIN lookup against the legal name first, then,
+ *    once the check has started, handed to our naira partner (Linq) once. Never kept: only the rider-NIN fields
+ *    (last 4, status, keyed hash) the NIN lookup already writes. Builds before 21 Dec send no NIN and still work.
+ *    We check the rest, refuse a BVN already verified on another account before paying Prembly, and start a Prembly session with the BVN set by us. The phone gets the
  *    session link and opens it: Prembly takes the live selfie and matches it to the BVN photo, then screens the name
  *    it holds against sanctions and PEP lists.
  * 2. Prembly's webhook (or the rider's "check now", or our job every few minutes) makes us look the session up with
@@ -54,6 +58,14 @@ export const KYC_ERRORS = {
   ALREADY: "You're already verified.",
   UNAVAILABLE: "We couldn't start the check right now. Try again in a few minutes.",
   REFUSED: "We couldn't start the check with this BVN. Check it and try again.",
+  NIN: 'Your NIN is 11 digits.',
+  NIN_NOT_FOUND: "We couldn't find this NIN. Check the 11 digits.",
+  NIN_OTHER_NAME: "This NIN isn't in the name above. Check your NIN or your name.",
+  NIN_NOT_YOURS: "This isn't the NIN on your Wheelers account.",
+  NIN_IN_USE: 'This NIN is already on another Wheelers account.',
+  NIN_SUSPENDED: "We couldn't verify this NIN. Check it and try again.",
+  NIN_TOO_MANY: 'Too many NIN tries today. Try again tomorrow.',
+  NIN_UNCHECKED: "We couldn't check your NIN right now. Try again in a few minutes.",
 } as const;
 
 /** Why a check did not pass, in the rider's words (the Try again screen). */
@@ -141,6 +153,10 @@ export interface CryptoKycDeps {
   notify?: KycNotify;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
+  /** Prembly's NIN lookup against the name, waited for (checkRiderNinLive with mustCheck). */
+  ninCheck?: (userId: string, nin: string, fullName: string) => Promise<NinLiveAnswer>;
+  /** Gives the checked NIN to Linq once (linq.handOverNin). Never throws. */
+  handOverNin?: (user: User, nin: string) => Promise<boolean>;
 }
 
 export function createCryptoKyc(deps: CryptoKycDeps = {}) {
@@ -203,13 +219,33 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
     if (!state) throw new CryptoKycError('STATE', KYC_ERRORS.STATE);
     const bvn = cleanBvn(b.bvn);
     if (!bvn) throw new CryptoKycError('BVN', KYC_ERRORS.BVN);
+    // The NIN: required from builds that send it (every build from 21 Dec); older builds send none.
+    const ninSent = b.nin !== undefined && b.nin !== null && b.nin !== '';
+    const nin = ninSent ? cleanNin(b.nin) : null;
+    if (ninSent && !nin) throw new CryptoKycError('NIN', KYC_ERRORS.NIN);
     if (b.consent !== true) throw new CryptoKycError('CONSENT', KYC_ERRORS.CONSENT);
     const hash = bvnHash(bvn, env);
     if (!hash) throw new CryptoKycError('UNAVAILABLE', KYC_ERRORS.UNAVAILABLE, 503);
 
-    const profile = await prisma.user.findUnique({ where: { id: user.id }, select: { email: true } });
+    const profile = await prisma.user.findUnique({ where: { id: user.id }, select: { email: true, ninStatus: true, ninHash: true } });
     const email = profile?.email?.trim();
     if (!email) throw new CryptoKycError('NEED_EMAIL', KYC_ERRORS.NEED_EMAIL, 409);
+
+    if (nin) {
+      // Verified at sign-up already: it must be that same NIN (the lookup would not run again to tell).
+      const mine = ninHash(nin, env);
+      if (profile?.ninStatus === 'VERIFIED' && profile.ninHash && mine && profile.ninHash !== mine) {
+        throw new CryptoKycError('NIN_NOT_YOURS', KYC_ERRORS.NIN_NOT_YOURS, 422);
+      }
+      if (profile?.ninStatus !== 'VERIFIED') {
+        if (!deps.ninCheck) throw new CryptoKycError('NIN_UNCHECKED', KYC_ERRORS.NIN_UNCHECKED, 503);
+        const answer = await deps.ninCheck(user.id, nin, name.full);
+        if (!answer.ok) {
+          const code = answer.code === 'NIN_INVALID' ? 'NIN' : answer.code;
+          throw new CryptoKycError(code, KYC_ERRORS[code], code === 'NIN_UNCHECKED' ? 503 : code === 'NIN_TOO_MANY' ? 429 : 422);
+        }
+      }
+    }
 
     // Under a lock on the rider: two taps at once never both get past the limit (each try costs money).
     const attempt = await prisma.$transaction(async (tx) => {
@@ -257,6 +293,8 @@ export function createCryptoKyc(deps: CryptoKycDeps = {}) {
         update: { status: 'PENDING', ...details, rejectReason: null, confidence: null },
       }),
     ]);
+    // To Linq once, behind the rider's back: the Naira screen asks only if this did not go through.
+    if (nin && deps.handOverNin) void deps.handOverNin(user, nin).catch(() => false);
     return { sessionUrl: answer.sessionUrl, doneUrl: config.doneUrl, status: 'PENDING' as const };
   }
 
