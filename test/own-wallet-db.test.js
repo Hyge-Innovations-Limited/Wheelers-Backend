@@ -89,7 +89,7 @@ function fakeSwaps() {
   return { stellar: swap('stellar'), solana: swap('solana'), base: swap('base') };
 }
 
-function setup() {
+function setup(extra = {}) {
   const redis = memoryRedis();
   const { state, chains } = fakeChains();
   // Each reading of the clock moves it 11 s on, so balances are never served from the 10 s cache between steps.
@@ -102,6 +102,7 @@ function setup() {
     prices: { usd: async () => ({ XLM: 0.4, SOL: 150, ETH: 3000 }) },
     redis,
     swaps: fakeSwaps(),
+    ...extra,
   });
   return { redis, state, wallet };
 }
@@ -461,4 +462,26 @@ test('a Base swap whose approval gets no answer: the swap is never sent, nothing
   const move = await wallet.swap(user, { chain: 'base', signed: ['approve-2', 'swap-2'], requestId: 'swap-lost-2' });
   assert.equal(move.kind, 'swap');
   assert.deepEqual(state.submitted.slice(1), ['approve-2', 'swap-2']);
+});
+
+test('a naira deposit still finishing may swap and pay the fee wallet before the first deposit counts; nothing else opens', async () => {
+  let finishing = true;
+  const { wallet, state } = setup({ nairaFinish: { feeAddress: 'someone', finishing: async () => finishing } });
+  const user = await rider();
+  await withWallet(wallet, user);
+  state.coins.stellar = { USDC: 0n, XLM: 25_000_000n };
+  // Stellar: the swap and the send to the fee wallet ("someone" in the stand-in chain) go.
+  assert.equal((await wallet.swapQuote(user, { chain: 'stellar', from: 'XLM', units: '1000' })).to, 'USDC');
+  assert.equal((await wallet.send(user, { chain: 'stellar', signed: 'usdc-fee' })).status, 'SUBMITTED');
+  // Another chain is not part of it.
+  await assert.rejects(wallet.swapQuote(user, { chain: 'base', from: 'USDC', units: '2000000' }), (e) => e.code === 'NOT_STARTED');
+  // Finished: back to the $3 rule.
+  finishing = false;
+  await assert.rejects(wallet.swapQuote(user, { chain: 'stellar', from: 'XLM', units: '1000' }), (e) => e.code === 'NOT_STARTED');
+  await assert.rejects(wallet.send(user, { chain: 'stellar', signed: 'usdc-fee-2' }), (e) => e.code === 'NOT_STARTED');
+  // Finishing, but the send goes anywhere but the fee wallet: refused.
+  const other = setup({ nairaFinish: { feeAddress: 'GFEE', finishing: async () => true } });
+  const u2 = await rider();
+  await withWallet(other.wallet, u2);
+  await assert.rejects(other.wallet.send(u2, { chain: 'stellar', signed: 'usdc-elsewhere' }), (e) => e.code === 'NOT_STARTED');
 });

@@ -302,7 +302,7 @@ import {
 } from "./http/kyc.route";
 import { handleGetRideChatMessagesRoute } from "./http/chat.route";
 import { applyCorsHeaders, sendJson } from "./http/utils";
-import { driverPresence, pricingClient, userClient } from "@wheleers/db";
+import { driverPresence, pricingClient, prisma, userClient } from "@wheleers/db";
 import { createLeaderLock } from "./cluster/leader";
 import { handleAdminInsightsRoute } from "./http/admin-insights.route";
 import { handleAdminDataRoute } from "./http/admin-data.route";
@@ -846,7 +846,14 @@ async function bootstrap(): Promise<void> {
             })
           : undefined;
         const reader = createBalanceReader({ config: ownWalletConfig, chains });
-        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider });
+        // A naira deposit still finishing may swap and pay the fee wallet before the first $3 deposit counts.
+        const feeRaw = (process.env.LINQ_FEE_STELLAR ?? "").trim();
+        const nairaFinish = {
+          feeAddress: feeRaw || null,
+          finishing: async (userId: string) =>
+            Boolean(await prisma.linqOrder.findFirst({ where: { userId, finishState: { in: ["NEEDED", "SWAPPED", "SHORT_SWAP"] } }, select: { id: true } })),
+        };
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish });
       })()
     : null;
   if (ownWalletConfig && ownWallet) {

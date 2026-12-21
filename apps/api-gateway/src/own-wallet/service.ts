@@ -27,6 +27,11 @@ export interface OwnWalletDeps {
   /** Coins arriving (arrivals.ts): with tellRider, each one is a WhatsApp line. */
   reader?: BalanceReader;
   tellRider?: (userId: string, text: string) => Promise<void>;
+  /**
+   * A naira deposit still finishing (Linq, 21 Dec 2026) may swap, and send only to the Wheelers fee wallet, before
+   * the first $3 deposit is counted: its own steps, never any other send.
+   */
+  nairaFinish?: { feeAddress: string | null; finishing(userId: string): Promise<boolean> };
   now?: () => Date;
 }
 
@@ -283,6 +288,14 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     }
   }
 
+  /** A finishing naira deposit's own step (a swap, or a send to the fee wallet): allowed before the first deposit counts. */
+  async function nairaStep(userId: string, chain: ChainName, to?: string): Promise<boolean> {
+    const n = deps.nairaFinish;
+    if (!n || chain !== 'stellar') return false;
+    if (to !== undefined && (!n.feeAddress || to !== n.feeAddress)) return false;
+    return n.finishing(userId).catch(() => false);
+  }
+
   async function startedOrSay(userId: string) {
     const w = await prisma.cryptoOwnWallet.findUnique({ where: { userId_network: { userId, network } } });
     if (!w?.startedAt) {
@@ -307,7 +320,7 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     }
     const claimedTo = typeof body['to'] === 'string' ? body['to'] : undefined;
     const detail = await chains[chain].inspect(address, signed, claimedTo);
-    if (detail.kind === 'send') await startedOrSay(user.id);
+    if (detail.kind === 'send' && !(await nairaStep(user.id, chain, detail.to))) await startedOrSay(user.id);
     if (detail.kind === 'send' && detail.units <= 0n) throw new OwnWalletError('NOT_A_SEND', 'Enter an amount above 0.', 400);
 
     return keepAndSubmit(user.id, chain, address, {
@@ -404,7 +417,7 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     if (!COINS_ON[chain].includes(from) || !otherCoin(chain, from)) throw new OwnWalletError('BAD_COIN', 'Pick a coin on that network.', 400);
     const units = /^\d{1,30}$/.test(query['units'] ?? '') ? BigInt(query['units']) : 0n;
     if (units <= 0n) throw new OwnWalletError('BAD_AMOUNT', 'Enter an amount above 0.', 400);
-    await startedOrSay(user.id);
+    if (!(await nairaStep(user.id, chain))) await startedOrSay(user.id);
     if (!deps.swaps) throw new OwnWalletError('NOT_AVAILABLE', 'Swaps are not on yet.', 403);
     try {
       return await deps.swaps[chain].quote(address, from, units);
@@ -429,7 +442,7 @@ export function createOwnWallet(deps: OwnWalletDeps) {
       if (again) return view(again);
     }
     const detail = await deps.swaps[chain].inspect(address, signed);
-    await startedOrSay(user.id);
+    if (!(await nairaStep(user.id, chain))) await startedOrSay(user.id);
     return keepAndSubmit(user.id, chain, address, {
       kind: 'swap',
       coin: detail.from,
