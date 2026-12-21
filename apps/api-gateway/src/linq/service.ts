@@ -296,7 +296,7 @@ export function createLinq(deps: LinqDeps = {}) {
       order: order && order.stage === 'OPEN' ? view(order) : null,
       /** A delivered v2 order whose last steps are not done yet (the app finishes it, or shows "Finish adding"). */
       finishing: await finishingView(user.id),
-      /** The last 30 days' deposits for the wallet's Activity (newest first): unpaid ones only while their time runs. */
+      /** The last 30 days' deposits for the wallet's Activity (newest first): only once Linq has the naira (never an unpaid one). */
       recent: await recentViews(user.id),
     };
   }
@@ -308,10 +308,8 @@ export function createLinq(deps: LinqDeps = {}) {
       take: 20,
     });
     return rows
-      .filter((r) => {
-        const step = orderStep(r.status);
-        return step !== 'expired' && !(step === 'pay' && r.expiresAt.getTime() <= now().getTime());
-      })
+      // Tapping "I've sent it" proves nothing: a deposit shows only once the money has really arrived.
+      .filter((r) => !['pay', 'expired'].includes(orderStep(r.status)))
       .slice(0, 10)
       .map(view);
   }
