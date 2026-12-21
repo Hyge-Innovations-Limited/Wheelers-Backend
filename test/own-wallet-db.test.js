@@ -485,3 +485,15 @@ test('a naira deposit still finishing may swap and pay the fee wallet before the
   await withWallet(other.wallet, u2);
   await assert.rejects(other.wallet.send(u2, { chain: 'stellar', signed: 'usdc-elsewhere' }), (e) => e.code === 'NOT_STARTED');
 });
+
+test('what the wallet is worth: at Linq\'s rate when it answers, else the market rate as before', async () => {
+  let linq = 1546.15;
+  const { wallet, state } = setup({ walletRate: async () => linq });
+  const user = await rider();
+  await withWallet(wallet, user);
+  state.coins.stellar = { USDC: 10_000_000n, XLM: 0n }; // 1 USDC
+  const usdcNgn = (s) => s.wallet.chains.find((c) => c.chain === 'stellar').coins.find((c) => c.coin === 'USDC').ngn;
+  assert.equal(usdcNgn(await wallet.summary(user)), 1546);
+  linq = null;
+  assert.equal(usdcNgn(await wallet.summary(user)), 1500, 'Linq not answering: the market rate');
+});

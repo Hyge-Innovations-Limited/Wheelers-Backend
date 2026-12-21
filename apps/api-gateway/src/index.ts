@@ -853,7 +853,10 @@ async function bootstrap(): Promise<void> {
           finishing: async (userId: string) =>
             Boolean(await prisma.linqOrder.findFirst({ where: { userId, finishState: { in: ["NEEDED", "SWAPPED", "SHORT_SWAP"] } }, select: { id: true } })),
         };
-        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish });
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx: createFx(), prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish,
+          // Linq's naira-per-$1 (made further down; read only when asked).
+          walletRate: async () => (linq ? linq.rate() : null),
+        });
       })()
     : null;
   if (ownWalletConfig && ownWallet) {

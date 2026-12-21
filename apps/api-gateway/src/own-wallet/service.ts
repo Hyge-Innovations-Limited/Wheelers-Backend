@@ -32,6 +32,12 @@ export interface OwnWalletDeps {
    * the first $3 deposit is counted: its own steps, never any other send.
    */
   nairaFinish?: { feeAddress: string | null; finishing(userId: string): Promise<boolean> };
+  /**
+   * Naira per $1 for what the wallet is worth (Timi, 21 Dec 2026: "use Linq's rate"): what naira buys here, so a
+   * deposit shows at the price it was bought. Null or absent: the half-hour market rate, as before. Ride prices in
+   * USDC keep their own rate.
+   */
+  walletRate?: () => Promise<number | null>;
   now?: () => Date;
 }
 
@@ -146,9 +152,10 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     return { ok: true, addresses: proven };
   }
 
-  /** Worth in naira at the same half-hour rate ride prices use; a coin with no price shows none. */
+  /** Worth in naira at Linq's rate when it is on, else the half-hour market rate; a coin with no price shows none. */
   async function worth() {
-    const [rate, usd] = await Promise.all([windowRate(), deps.prices.usd().catch(() => ({}))]);
+    const [linq, usd] = await Promise.all([deps.walletRate ? deps.walletRate().catch(() => null) : null, deps.prices.usd().catch(() => ({}))]);
+    const rate = linq && Number.isFinite(linq) && linq > 0 ? { ngnPerUsd: linq, at: now().getTime() } : await windowRate();
     const usdPer = (coin: CoinName): number | null => (coin === 'USDC' ? 1 : ((usd as Record<string, number>)[coin] ?? null));
     return { rate, usdPer };
   }
