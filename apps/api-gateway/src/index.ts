@@ -84,6 +84,7 @@ import {
 } from "./http/driver-kyc.route";
 import { handleDriverPapersRoute, lagosToday } from "./http/driver-papers.route";
 import { handleAdminDriverPapersRoute } from "./http/admin-driver-papers.route";
+import { handleAdminVehicleChangeRoute, handleDriverVehicleChangeRoute } from "./http/driver-vehicle-change.route";
 import { handleFeedRoute } from "./http/feed.route";
 import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
@@ -187,6 +188,7 @@ import { createApprovals } from "./stellar-mainnet/approvals";
 import { createMainnetWallet, startMainnetJob } from "./stellar-mainnet/service";
 import { handleMainnetRoute } from "./stellar-mainnet/routes";
 import { createFx } from "./own-wallet/fx";
+import { setDriverSms } from "./sms/driver-sms";
 import { ownWalletConfigFromEnv } from "./own-wallet/config";
 import { createCryptoKyc } from "./crypto-kyc/service";
 import { checkRiderNinLive } from "./verification/rider-nin";
@@ -828,6 +830,17 @@ async function bootstrap(): Promise<void> {
   // Rides paid on Stellar (the accept, the trip's end, a cancel) reach it here; off, they do nothing new.
   // Wheelers' fee account takes each ride's fee: send it 3 XLM and the job adds its USDC and NGNC trustlines.
   setMainnetWallet(mainnetWallet);
+  // Texts to drivers about their verification (21 Dec 2026: SMS in place of email), on the sign-in code providers.
+  setDriverSms({
+    twilioAccountSid: gatewayEnv.TWILIO_ACCOUNT_SID,
+    twilioAuthToken: gatewayEnv.TWILIO_AUTH_TOKEN,
+    twilioFromNumber: gatewayEnv.TWILIO_FROM_NUMBER,
+    termiiApiKey: gatewayEnv.TERMII_API_KEY,
+    termiiSenderId: gatewayEnv.TERMII_SENDER_ID,
+    termiiBaseUrl: gatewayEnv.TERMII_BASE_URL,
+    termiiChannel: gatewayEnv.TERMII_CHANNEL,
+    smsProvider: gatewayEnv.SMS_PROVIDER,
+  });
   if (mainnetWallet) console.info("[stellar-mainnet] fee account", { publicKey: mainnetWallet.feeAccountPublicKey() });
   // The own-key crypto wallet (19 Dec 2026, riders only): off unless CRYPTO_OWN_KEYS=testers|on. The phone holds the keys; we hold none and pay no fee.
   const ownWalletConfig = ownWalletConfigFromEnv();
@@ -1938,6 +1951,11 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    // A verified driver's new car, from Settings (21 Dec 2026).
+    if (await handleDriverVehicleChangeRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, kycStorage: driverKycStorage }, url)) {
+      return;
+    }
+
     // The drivers' Feed and the CNG stations.
     if (await handleFeedRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, feedStorage }, url)) {
       return;
@@ -2072,6 +2090,16 @@ async function bootstrap(): Promise<void> {
 
     // Drivers' papers: the lists, one driver's papers, and approving or sending one back.
     if (await handleAdminDriverPapersRoute(req, res, {
+      adminApiKey: process.env.ADMIN_API_KEY ?? '',
+      jwtSecret: gatewayEnv.JWT_SECRET,
+      kycStorage: driverKycStorage,
+      publisher,
+    }, url)) {
+      return;
+    }
+
+    // Drivers' new cars: the list, one request, approve or send back.
+    if (await handleAdminVehicleChangeRoute(req, res, {
       adminApiKey: process.env.ADMIN_API_KEY ?? '',
       jwtSecret: gatewayEnv.JWT_SECRET,
       kycStorage: driverKycStorage,

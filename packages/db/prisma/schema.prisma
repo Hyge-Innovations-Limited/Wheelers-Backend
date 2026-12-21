@@ -155,6 +155,7 @@ model Driver {
   kycSubmission        DriverKycSubmission?
   kycReviews           DriverKycReview[]
   documents            DriverDocument[]
+  vehicleChanges       DriverVehicleChange[]
   checks               DriverCheck[]
   rides                Ride[]                @relation("DriverRides")
   bids                 DriverBid[]           @relation("DriverBids")
@@ -182,6 +183,9 @@ model DriverKycSubmission {
   /// Null: sent from an app made before the check.
   selfieCheck      String?
   vehicleImageKeys String[]  @default([])
+  /// Where each vehicle photo was taken (front, back, side, boot), in the order of vehicleImageKeys. Empty from
+  /// apps before 21 Dec 2026, whose photos were front, back, then side.
+  vehicleImagePlaces String[] @default([])
   vehicleMake      String?
   vehicleModel     String?
   vehiclePlate     String?
@@ -1864,6 +1868,8 @@ model DriverDocument {
   number          String?
   /// The day it runs out, for papers that do.
   expiresOn       DateTime?            @db.Date
+  /// The day it was issued, for papers refused when too old (roadworthiness, VIO: six months, 21 Dec 2026).
+  issuedOn        DateTime?            @db.Date
   status          DriverDocumentStatus @default(PENDING)
   rejectionReason String?
   uploadedAt      DateTime             @default(now())
@@ -3084,5 +3090,32 @@ model CryptoKycAttempt {
   settledAt  DateTime?
 
   @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// A verified driver's new car, waiting for an admin (Timi, 21 Dec 2026: "when you have a new car we see the
+/// request for changes and documents", in the driver's Settings). The driver keeps the car on file until it is
+/// approved; then this car, its photos and its papers become the driver's.
+model DriverVehicleChange {
+  id            String    @id @default(uuid())
+  driverId      String
+  /// PENDING, APPROVED or REJECTED.
+  status        String    @default("PENDING")
+  vehicleMake   String
+  vehicleModel  String
+  vehiclePlate  String
+  vehicleYear   Int
+  photoKeys     String[]
+  /// front, back, side, boot: where each of photoKeys was taken.
+  photoPlaces   String[]
+  /// The new car's papers: [{ type, fileKey, fileType, number, expiresOn, issuedOn }].
+  papers        Json
+  reason        String?
+  createdAt     DateTime  @default(now())
+  reviewedAt    DateTime?
+  reviewedBy    String?
+  driver        Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt])
   @@index([status, createdAt])
 }

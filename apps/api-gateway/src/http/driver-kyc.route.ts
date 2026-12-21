@@ -56,18 +56,36 @@ const PHOTO_ID_MAX = 600;
 const MAX_VEHICLE_PHOTOS = 10;
 /** Front and back of the car; a side view is optional (Timi, 14 Dec 2026; was 7). Old apps still send 7. */
 export const MIN_VEHICLE_PHOTOS = 2;
+/** Where a car photo is taken. Newer apps say so for each photo (21 Dec 2026). */
+export const CAR_PLACES = ['front', 'back', 'side', 'boot'] as const;
+/** With places sent: front, back and the open boot are needed (the boot shows a CNG tank; Timi, 21 Dec 2026). */
+export const CAR_PLACES_NEEDED = ['front', 'back', 'boot'] as const;
+export const CAR_PHOTOS_NEEDED = 'Take a photo of the front, the back and the open boot of the car.';
 
-function photoSignature(secret: string, driverId: string, part: PhotoPart, key: string): string {
+/**
+ * The places sent with the car photos: one per photo, each a known place, none twice; null when none were sent
+ * (an older app); 'bad' otherwise.
+ */
+export function readCarPlaces(value: unknown, photoCount: number): string[] | null | 'bad' {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length !== photoCount || value.length > CAR_PLACES.length) return 'bad';
+  const places = value.filter((v): v is string => typeof v === 'string' && (CAR_PLACES as readonly string[]).includes(v));
+  return places.length === value.length && new Set(places).size === places.length ? places : 'bad';
+}
+
+export const hasNeededCarPlaces = (places: readonly string[]) => CAR_PLACES_NEEDED.every((p) => places.includes(p));
+
+function photoSignature(secret: string, driverId: string, part: string, key: string): string {
   return createHmac('sha256', secret).update(`kyc-photo:${driverId}:${part}:${key}`).digest('base64url');
 }
 
 /** What the app keeps for a photo it sent: only this driver can use it, and only as this part. */
-export function photoIdFor(secret: string, driverId: string, part: PhotoPart, key: string): string {
+export function photoIdFor(secret: string, driverId: string, part: string, key: string): string {
   return `${Buffer.from(key, 'utf8').toString('base64url')}.${photoSignature(secret, driverId, part, key)}`;
 }
 
 /** The stored key behind a photo id, when this server gave it to this driver for this part; else null. */
-export function keyOfPhotoId(secret: string, driverId: string, part: PhotoPart, id: unknown): string | null {
+export function keyOfPhotoId(secret: string, driverId: string, part: string, id: unknown): string | null {
   if (typeof id !== 'string' || id.length === 0 || id.length > PHOTO_ID_MAX) return null;
   const dot = id.indexOf('.');
   if (dot <= 0 || dot !== id.lastIndexOf('.')) return null;
@@ -85,6 +103,10 @@ type KycInput = {
   /** How the app took the selfie; anything else is not recorded. */
   selfieCheck?: 'passed' | 'skipped' | 'unavailable';
   vehicleImages: KycPhoto[];
+  /** Where each vehicle photo was taken; null from an older app. */
+  vehiclePlaces: string[] | null;
+  /** Places were sent but do not match the photos. */
+  badPlaces: boolean;
   vehicle?: { vehicleMake: string; vehicleModel: string; vehiclePlate: string; vehicleYear: number };
   phone?: string;
   /** A photo id was sent that this server did not give this driver (or it was cut): nothing is stored. */
@@ -113,6 +135,7 @@ function readKycInput(body: Record<string, unknown>, photos: { secret: string; d
     : Array.isArray(body.vehicleImages)
       ? body.vehicleImages.filter((img): img is string => typeof img === 'string' && img.length > 0)
       : [];
+  const places = readCarPlaces(body.vehiclePhotoPlaces, vehicleImages.length);
   const licenceImage = getString(body, 'licenceImage') ?? sent('licence', body.licencePhoto);
   const selfieImage = getString(body, 'selfieImage') ?? sent('selfie', body.selfiePhoto);
   return {
@@ -121,6 +144,8 @@ function readKycInput(body: Record<string, unknown>, photos: { secret: string; d
     selfieImage,
     selfieCheck: (['passed', 'skipped', 'unavailable'] as const).find((value) => value === body.selfieCheck),
     vehicleImages,
+    vehiclePlaces: places === 'bad' ? null : places,
+    badPlaces: places === 'bad',
     vehicle: vehicleMake && vehicleModel && vehiclePlate && vehicleYear
       ? { vehicleMake, vehicleModel, vehiclePlate, vehicleYear }
       : undefined,
@@ -142,7 +167,7 @@ function missingFields(input: KycInput, fields: readonly KycField[]): KycField[]
       case 'licence': return !input.licenceImage;
       case 'selfie': return !input.selfieImage;
       case 'vehicle': return !input.vehicle;
-      case 'vehiclePhotos': return input.vehicleImages.length < MIN_VEHICLE_PHOTOS;
+      case 'vehiclePhotos': return input.vehicleImages.length < MIN_VEHICLE_PHOTOS || Boolean(input.vehiclePlaces && !hasNeededCarPlaces(input.vehiclePlaces));
     }
   });
 }
@@ -163,7 +188,8 @@ async function uploadKycFields(deps: DriverKycDeps, driverId: string, input: Kyc
     ...(licenceImageKey ? { licenceImageKey } : {}),
     // A new selfie carries how it was taken; from an older app, nothing (null), never the last photo's.
     ...(selfieKey ? { selfieKey, selfieCheck: input.selfieCheck ?? null } : {}),
-    ...(vehicleImageKeys ? { vehicleImageKeys } : {}),
+    // Sent again without places (an older app): the old places no longer describe these photos.
+    ...(vehicleImageKeys ? { vehicleImageKeys, vehicleImagePlaces: input.vehiclePlaces ?? [] } : {}),
     ...(has('vehicle') && input.vehicle ? input.vehicle : {}),
   };
 }
@@ -286,6 +312,14 @@ export async function handleDriverKycSubmitRoute(
       sendJson(res, 400, { error: 'Take a photo of the front and the back of the car.' });
       return;
     }
+    if (input.badPlaces) {
+      sendJson(res, 400, BAD_PHOTO);
+      return;
+    }
+    if (input.vehiclePlaces && !hasNeededCarPlaces(input.vehiclePlaces)) {
+      sendJson(res, 400, { error: CAR_PHOTOS_NEEDED, code: 'CAR_PHOTOS_NEEDED' });
+      return;
+    }
 
     // The name as on the licence, checked before anything is uploaded. Apps
     // from before the licence number and expiry were dropped send those too.
@@ -380,7 +414,7 @@ export async function handleDriverKycResubmitRoute(
     }
 
     const input = readKycInput(rawBody, { secret: deps.jwtSecret, driverId: driver.id });
-    if (input.badPhoto) {
+    if (input.badPhoto || input.badPlaces) {
       sendJson(res, 400, BAD_PHOTO);
       return;
     }

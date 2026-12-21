@@ -32,12 +32,12 @@ export const driverPaperClient = {
    * A paper sent (or sent again): the new file replaces the old, and it goes
    * back to waiting for review whatever it was before.
    */
-  save: (input: { driverId: string; type: string; fileKey: string; fileType: string; number: string | null; expiresOn: Date | null }) =>
+  save: (input: { driverId: string; type: string; fileKey: string; fileType: string; number: string | null; expiresOn: Date | null; issuedOn?: Date | null }) =>
     prisma.driverDocument.upsert({
       where: { driverId_type: { driverId: input.driverId, type: input.type } },
-      create: { driverId: input.driverId, type: input.type, fileKey: input.fileKey, fileType: input.fileType, number: input.number, expiresOn: input.expiresOn },
+      create: { driverId: input.driverId, type: input.type, fileKey: input.fileKey, fileType: input.fileType, number: input.number, expiresOn: input.expiresOn, issuedOn: input.issuedOn ?? null },
       update: {
-        fileKey: input.fileKey, fileType: input.fileType, number: input.number, expiresOn: input.expiresOn,
+        fileKey: input.fileKey, fileType: input.fileType, number: input.number, expiresOn: input.expiresOn, issuedOn: input.issuedOn ?? null,
         status: 'PENDING', rejectionReason: null, uploadedAt: new Date(), reviewedAt: null, reviewedBy: null, remindedAt: null,
       },
     }),

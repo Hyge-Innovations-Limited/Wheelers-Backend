@@ -127,6 +127,8 @@ export async function handleAdminGetDriverRoute(
       // How the selfie was taken: "passed", "skipped", "unavailable", or null (an older app).
       selfieCheck: submission.selfieCheck ?? null,
       vehicleImageUrls,
+      // Where each photo was taken (front, back, side, boot), in the same order; empty from older apps (front, back, side).
+      vehicleImagePlaces: submission.vehicleImagePlaces?.length === vehicleImageUrls.length ? submission.vehicleImagePlaces : [],
       rejectionReason: submission.rejectionReason,
       rejectedFields: submission.status === 'REJECTED' ? (submission.rejectedFields ?? []) : [],
       // Under review again after a fix: these were resent, the rest was approved before.

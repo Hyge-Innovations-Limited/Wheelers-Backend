@@ -176,8 +176,8 @@ export function readInsurance(
 
 /** Where an admin checks by hand what Prembly does not cover, and what each covers. */
 export const MANUAL_SOURCES = [
-  { key: 'autoreg', label: 'AutoReg (Lagos hackney permit)', url: 'https://verify.autoreg.ng', papers: ['hackneyPermit', 'vehicleLicence', 'lagosVehicle'] },
+  { key: 'autoreg', label: 'AutoReg (Lagos hackney permit)', url: 'https://verify.autoreg.ng', papers: ['hackneyPermit', 'vehicleLicence', 'lagosVehicle', 'vehicleRegistration'] },
   { key: 'dvis', label: 'DVIS (Lagos roadworthiness)', url: 'https://dvis.lg.gov.ng/verify', papers: ['roadworthiness', 'vioInspection'] },
   { key: 'niid', label: 'NIID (insurance)', url: 'https://askniid.org', papers: ['insurance'] },
-  { key: 'other', label: 'Other (a call, the owner, the paper itself)', url: null, papers: ['proofOfOwnership', 'purchaseReceipt', 'ownerLetter', 'hackneyPermit', 'vehicleLicence', 'roadworthiness', 'vioInspection', 'insurance', 'lagosVehicle'] },
+  { key: 'other', label: 'Other (a call, the owner, the paper itself)', url: null, papers: ['vehicleRegistration', 'proofOfOwnership', 'purchaseReceipt', 'ownerLetter', 'hackneyPermit', 'vehicleLicence', 'roadworthiness', 'vioInspection', 'insurance', 'lagosVehicle'] },
 ] as const;

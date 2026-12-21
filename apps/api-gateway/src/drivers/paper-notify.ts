@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DRIVER_PAPERS } from '@wheleers/config';
 import { driverPaperClient } from '@wheleers/db';
 import type { NotificationEvent } from '@wheleers/kafka-schemas';
+import { textDriverUser } from '../sms/driver-sms';
 
 export type PaperNotifyDeps = {
   publisher?: { publishNotificationEvent(event: NotificationEvent): Promise<void> };
@@ -39,6 +40,16 @@ export async function notifyPaperDecision(
     decision.reason ? `${decision.reason} Open Your papers to send a new one.` : 'Open Your papers to send a new one.',
     'paper_rejected',
   );
+  await textDriverUser(driverUserId, sentBackText([{ type: decision.type, reason: decision.reason ?? '' }]), 'paper_rejected');
+}
+
+/** The SMS for papers sent back (Timi, 21 Dec 2026: any problem goes by text too). */
+export function sentBackText(sentBack: Array<{ type: string; reason: string }>): string {
+  if (sentBack.length === 1) {
+    const why = sentBack[0]!.reason.trim().replace(/[.!]+$/, '');
+    return `Your ${labelOf(sentBack[0]!.type).toLowerCase()} was not accepted${why ? `: ${why}` : ''}. Open the Wheelers app to send a new one.`;
+  }
+  return `${sentBack.length} of your papers were not accepted. Open the Wheelers app to see why and send new ones.`;
 }
 
 /**
@@ -67,6 +78,7 @@ export async function notifyPaperDecisions(
   const title = sentBack.length === 1 ? `${labelOf(sentBack[0]!.type)}: please send it again` : `Please send ${sentBack.length} papers again`;
   const good = approved.length === 0 ? '' : approved.length === 1 ? `\n${labelOf(approved[0]!)} is approved.` : `\n${approved.length} others are approved.`;
   await tell(deps, driverUserId, title, `${list}${good}\nOpen Your papers to send ${sentBack.length === 1 ? 'a new one' : 'new ones'}.`, 'paper_rejected');
+  await textDriverUser(driverUserId, sentBackText(sentBack), 'paper_rejected');
 }
 
 /** How many days ahead each reminder goes out; 0 is the day after it has run out. */
@@ -93,6 +105,15 @@ function reminderWords(label: string, expiresOn: Date, today: Date): { title: st
   return { title: `${label} expires ${when}`, body: 'Renew it, then send the new one in Your papers.' };
 }
 
+/** The SMS, only for the last two reminders (3 days before, and once it has run out): the others are a push. */
+export function expiryText(label: string, expiresOn: Date, today: Date): string {
+  const daysLeft = Math.round((expiresOn.getTime() - today.getTime()) / DAY_MS);
+  const what = label === "Driver's licence" ? "driver's licence" : label.toLowerCase();
+  if (daysLeft < 0) return `Your ${what} has expired. Open the Wheelers app to send the renewed one.`;
+  const when = daysLeft === 0 ? 'today' : daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`;
+  return `Your ${what} expires ${when}. Renew it, then send the new one in the Wheelers app.`;
+}
+
 /**
  * One pass over every paper and licence running out within 30 days: each gets
  * the reminder it is due, once. Returns how many were sent.
@@ -106,6 +127,7 @@ export async function sendPaperReminders(deps: PaperNotifyDeps, today: Date): Pr
     if (due === null) continue;
     const words = reminderWords(labelOf(doc.type), doc.expiresOn, today);
     await tell(deps, doc.driver.userId, words.title, words.body, 'paper_expiring');
+    if (due <= 3) await textDriverUser(doc.driver.userId, expiryText(labelOf(doc.type), doc.expiresOn, today), 'paper_expiring');
     await driverPaperClient.markReminded(doc.id, due);
     sent += 1;
   }
@@ -115,6 +137,7 @@ export async function sendPaperReminders(deps: PaperNotifyDeps, today: Date): Pr
     if (due === null) continue;
     const words = reminderWords("Driver's licence", driver.licenceExpiresOn, today);
     await tell(deps, driver.userId, words.title, words.body.replace('send the new one in Your papers', 'enter the new date in Your papers'), 'paper_expiring');
+    if (due <= 3) await textDriverUser(driver.userId, expiryText("Driver's licence", driver.licenceExpiresOn, today), 'licence_expiring');
     await driverPaperClient.markLicenceReminded(driver.id, due);
     sent += 1;
   }

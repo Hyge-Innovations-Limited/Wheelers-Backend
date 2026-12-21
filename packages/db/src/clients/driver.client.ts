@@ -14,6 +14,8 @@ type KycDocumentKeys = {
   /** How that selfie was taken (sent with it): passed, skipped, unavailable; null from older apps. */
   selfieCheck?:      string | null;
   vehicleImageKeys?: string[];
+  /** Where each of vehicleImageKeys was taken (front, back, side, boot); empty from older apps. */
+  vehicleImagePlaces?: string[];
 };
 
 type KycVehicleDetails = {

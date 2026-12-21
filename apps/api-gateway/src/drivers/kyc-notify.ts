@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { driverClient } from '@wheleers/db';
 import type { NotificationEvent } from '@wheleers/kafka-schemas';
-import { sendEmail } from '../email/resend';
-import { buildDriverApprovedEmail, buildDriverRejectedEmail } from '../email/templates';
+import { textDriver } from '../sms/driver-sms';
 import { KYC_FIELD_LABELS, type KycField } from './kyc-fields';
 
 export type KycNotifyDeps = {
@@ -16,7 +15,8 @@ type Decision =
 
 /**
  * Tells the driver what the admin decided: a push (tapping it opens the right
- * screen), the in-app notification, and an email. Every channel on its own:
+ * screen), the in-app notification, and a text message (Timi, 21 Dec 2026:
+ * drivers barely read email, so SMS only, no email). Every channel on its own:
  * one failing never stops the others, and never the decision itself.
  */
 export async function notifyKycDecision(deps: KycNotifyDeps, driverId: string, decision: Decision): Promise<void> {
@@ -62,19 +62,12 @@ export async function notifyKycDecision(deps: KycNotifyDeps, driverId: string, d
     }
   }
 
-  const email = driver.user?.email;
-  if (!deps.resendApiKey || !email) {
-    console.warn('[kyc] decision email not sent', { driverId, reason: deps.resendApiKey ? 'no email on file' : 'RESEND_API_KEY not set' });
-    return;
-  }
-  try {
-    const name = driver.user?.name ?? undefined;
-    const template = decision.outcome === 'APPROVED'
-      ? buildDriverApprovedEmail(name)
-      : buildDriverRejectedEmail(name, decision.fields.map((f) => ({ label: KYC_FIELD_LABELS[f], reason: decision.reasons[f] })));
-    await sendEmail({ to: email, ...template }, deps.resendApiKey);
-    console.info('[kyc] decision email sent', { driverId, outcome: decision.outcome });
-  } catch (error) {
-    console.error('[kyc] decision email failed', { driverId, error: error instanceof Error ? error.message : String(error) });
-  }
+  const sms = decision.outcome === 'APPROVED'
+    ? "You're approved. Open the Wheelers app and go online to start taking rides."
+    : decision.fields.length === 1
+      ? `Your sign-up needs a fix: ${KYC_FIELD_LABELS[decision.fields[0]!].toLowerCase()}. Open the Wheelers app to send it again.`
+      : decision.fields.length > 1
+        ? `Your sign-up needs ${decision.fields.length} fixes. Open the Wheelers app to see what to send again.`
+        : 'Your sign-up needs a fix. Open the Wheelers app to see what to send again.';
+  await textDriver(driverId, sms, decision.outcome === 'APPROVED' ? 'kyc_approved' : 'kyc_rejected');
 }

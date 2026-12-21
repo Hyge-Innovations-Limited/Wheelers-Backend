@@ -13,6 +13,7 @@
  * Never rename a `type` in use: it is stored on each uploaded paper.
  */
 export type DriverPaperType =
+  | 'vehicleRegistration'
   | 'hackneyPermit'
   | 'vehicleLicence'
   | 'roadworthiness'
@@ -32,6 +33,11 @@ export interface DriverPaper {
   expires: boolean;
   /** It carries a number worth keeping (a policy number, a permit number). */
   numbered: boolean;
+  /**
+   * The driver gives the date it was issued, and one issued longer ago than this many months is refused
+   * (Timi, 21 Dec 2026: roadworthiness older than six months is rejected).
+   */
+  maxAgeMonths?: number;
 }
 
 export interface DriverPaperNeed {
@@ -43,10 +49,11 @@ export interface DriverPaperNeed {
 }
 
 export const DRIVER_PAPERS: readonly DriverPaper[] = [
+  { type: 'vehicleRegistration', label: 'Vehicle registration', hint: 'The registration papers for the car', expires: false, numbered: false },
   { type: 'hackneyPermit', label: 'Hackney permit', hint: 'The permit to carry passengers for hire', expires: true, numbered: true },
   { type: 'vehicleLicence', label: 'Vehicle licence', hint: 'The yearly licence for the car', expires: true, numbered: false },
-  { type: 'roadworthiness', label: 'Roadworthiness certificate', hint: 'The certificate that the car is fit for the road', expires: true, numbered: false },
-  { type: 'vioInspection', label: 'VIO inspection report', hint: 'The report from the vehicle inspection', expires: true, numbered: false },
+  { type: 'roadworthiness', label: 'Roadworthiness certificate', hint: 'The certificate that the car is fit for the road', expires: true, numbered: false, maxAgeMonths: 6 },
+  { type: 'vioInspection', label: 'VIO inspection report', hint: 'The report from the vehicle inspection', expires: true, numbered: false, maxAgeMonths: 6 },
   { type: 'insurance', label: 'Insurance', hint: 'The insurance certificate for the car', expires: true, numbered: true },
   { type: 'proofOfOwnership', label: 'Proof of ownership', hint: 'The proof of ownership certificate, in your name', expires: false, numbered: false },
   { type: 'purchaseReceipt', label: 'Receipt of the car', hint: 'The receipt from when the car was bought', expires: false, numbered: false },
@@ -55,10 +62,12 @@ export const DRIVER_PAPERS: readonly DriverPaper[] = [
 ];
 
 export const DRIVER_PAPER_NEEDS: readonly DriverPaperNeed[] = [
-  // Only insurance and roadworthiness are needed (Timi, 14 Dec 2026); the rest are optional.
+  // Vehicle registration and insurance are needed; roadworthiness became optional (Timi, 21 Dec 2026; was
+  // insurance and roadworthiness from 14 Dec). The rest are optional.
+  { key: 'registration', label: 'Vehicle registration', required: true, anyOf: ['vehicleRegistration'] },
   { key: 'hackney', label: 'Hackney permit', required: false, anyOf: ['hackneyPermit'] },
   { key: 'vehicleLicence', label: 'Vehicle licence', required: false, anyOf: ['vehicleLicence'] },
-  { key: 'roadworthy', label: 'Roadworthiness or VIO inspection', required: true, anyOf: ['roadworthiness', 'vioInspection'] },
+  { key: 'roadworthy', label: 'Roadworthiness or VIO inspection', required: false, anyOf: ['roadworthiness', 'vioInspection'] },
   { key: 'insurance', label: 'Insurance', required: true, anyOf: ['insurance'] },
   { key: 'ownership', label: 'Whose car it is', required: false, anyOf: ['proofOfOwnership', 'purchaseReceipt', 'ownerLetter'] },
   { key: 'lagos', label: 'Lagos State vehicle paper', required: false, anyOf: ['lagosVehicle'] },

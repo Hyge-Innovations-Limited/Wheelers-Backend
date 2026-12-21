@@ -154,6 +154,7 @@ export async function handleAdminDriverChecksRoute(req: IncomingMessage, res: Se
           status: doc.status,
           uploadedAt: doc.uploadedAt.toISOString(),
           expiresOn: day(doc.expiresOn),
+          issuedOn: day(doc.issuedOn),
           daysLeft: doc.expiresOn ? Math.round((doc.expiresOn.getTime() - today.getTime()) / DAY_MS) : null,
           isPdf: doc.fileType === 'application/pdf',
           url: await sign(doc.fileKey, doc.fileType === 'application/pdf'),

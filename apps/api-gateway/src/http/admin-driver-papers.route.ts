@@ -78,6 +78,7 @@ export async function handleAdminDriverPapersRoute(req: IncomingMessage, res: Se
         expired: Boolean(doc.expiresOn && doc.expiresOn.getTime() < today.getTime()),
         uploadedAt: doc.uploadedAt.toISOString(),
         expiresOn: day(doc.expiresOn),
+        issuedOn: day(doc.issuedOn),
         daysLeft: doc.expiresOn ? Math.round((doc.expiresOn.getTime() - today.getTime()) / DAY_MS) : null,
         rejectionReason: doc.rejectionReason,
         checks: checks.get(doc.driverId) ?? [],

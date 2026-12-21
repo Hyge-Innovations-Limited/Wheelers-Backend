@@ -100,6 +100,46 @@ export function readDriverDetails(body: Record<string, unknown>, today: Date): {
   return { ok: true, details: { legalName, licenceNumber, licenceExpiresOn } };
 }
 
+/** `months` calendar months before `day` (31 Aug less 6 months is 28 or 29 Feb). */
+export function monthsBefore(day: Date, months: number): Date {
+  const y = day.getUTCFullYear();
+  const m = day.getUTCMonth() - months;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(day.getUTCDate(), last)));
+}
+
+export type PaperFields = { expiresOn: Date | null; issuedOn: Date | null; number: string | null };
+
+/**
+ * A paper's dates and number as sent, checked (the papers screen and a new car's papers alike): the expiry for
+ * papers that run out, the issue date for papers refused when too old, the number for numbered ones.
+ */
+export function readPaperFields(paper: DriverPaper, body: Record<string, unknown>, today: Date): { ok: true; fields: PaperFields } | { ok: false; error: string; code: string } {
+  const what = paper.label.toLowerCase();
+  let expiresOn: Date | null = null;
+  if (paper.expires) {
+    expiresOn = parseDay(body.expiresOn);
+    if (!expiresOn) return { ok: false, error: `Enter the date your ${what} expires.`, code: 'BAD_DATE' };
+    if (expiresOn.getTime() < today.getTime()) return { ok: false, error: `That ${what} has expired. Renew it, then send the new one.`, code: 'EXPIRED' };
+    if (expiresOn.getTime() > today.getTime() + 15 * 366 * DAY_MS) return { ok: false, error: 'Check the expiry date: that is too far away.', code: 'BAD_DATE' };
+  }
+  let issuedOn: Date | null = null;
+  if (paper.maxAgeMonths) {
+    issuedOn = parseDay(body.issuedOn);
+    if (!issuedOn) return { ok: false, error: `Enter the date your ${what} was issued.`, code: 'BAD_ISSUE_DATE' };
+    if (issuedOn.getTime() > today.getTime()) return { ok: false, error: 'Check the issue date: that day has not come yet.', code: 'BAD_ISSUE_DATE' };
+    if (expiresOn && issuedOn.getTime() >= expiresOn.getTime()) return { ok: false, error: 'Check the dates: it must be issued before it expires.', code: 'BAD_ISSUE_DATE' };
+    if (issuedOn.getTime() < monthsBefore(today, paper.maxAgeMonths).getTime()) {
+      return { ok: false, error: `That ${what} is over ${paper.maxAgeMonths} months old. Get a new one, then send it.`, code: 'TOO_OLD' };
+    }
+  }
+  // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
+  const number = paper.numbered
+    ? (Array.from(cleanFreeText((getString(body, 'number') ?? '').slice(0, PAPER_NUMBER_RAW)).replace(/\s+/g, ' ').trim()).slice(0, PAPER_NUMBER_MAX).join('').trim() || null)
+    : null;
+  return { ok: true, fields: { expiresOn, issuedOn, number } };
+}
+
 type Stored = Awaited<ReturnType<typeof driverPaperClient.listForDriver>>[number];
 
 function stateOf(paper: DriverPaper, doc: Stored | undefined, today: Date): PaperState {
@@ -126,10 +166,13 @@ export async function driverPapersView(driverId: string, now = new Date()) {
       const daysLeft = doc?.expiresOn ? Math.round((doc.expiresOn.getTime() - today.getTime()) / DAY_MS) : null;
       return {
         type: paper.type, label: paper.label, hint: paper.hint, expires: paper.expires, numbered: paper.numbered,
+        // Asked for the date it was issued, and refused older than this (null: no such rule).
+        maxAgeMonths: paper.maxAgeMonths ?? null,
         document: doc ? {
           state,
           number: doc.number,
           expiresOn: day(doc.expiresOn),
+          issuedOn: day(doc.issuedOn),
           uploadedAt: doc.uploadedAt.toISOString(),
           rejectionReason: state === 'rejected' ? doc.rejectionReason : null,
           // Still good, but for less than a month: time to renew.
@@ -183,7 +226,7 @@ async function driverOf(req: IncomingMessage, res: ServerResponse, deps: Pick<Dr
 /**
  * The driver's papers and typed details:
  *   GET /drivers/papers           what is needed, what has been sent and how each stands
- *   POST /drivers/papers          one paper: { type, file (base64 photo or PDF), expiresOn?, number? }
+ *   POST /drivers/papers          one paper: { type, file (base64 photo or PDF), expiresOn?, issuedOn?, number? }
  *   PUT /drivers/papers/details   { legalName, licenceNumber, licenceExpiresOn }
  * A paper sent again replaces the one before and waits for review again.
  * Returns false when the path is not one of these.
@@ -252,30 +295,16 @@ export async function handleDriverPapersRoute(req: IncomingMessage, res: ServerR
       sendJson(res, 400, { error: 'That file is too big. Send one under 10 MB.', code: 'FILE_TOO_BIG' });
       return true;
     }
-    let expiresOn: Date | null = null;
-    if (paper.expires) {
-      expiresOn = parseDay(body.expiresOn);
-      if (!expiresOn) {
-        sendJson(res, 400, { error: `Enter the date your ${paper.label.toLowerCase()} expires.`, code: 'BAD_DATE' });
-        return true;
-      }
-      if (expiresOn.getTime() < today.getTime()) {
-        sendJson(res, 400, { error: `That ${paper.label.toLowerCase()} has expired. Renew it, then send the new one.`, code: 'EXPIRED' });
-        return true;
-      }
-      if (expiresOn.getTime() > today.getTime() + 15 * 366 * DAY_MS) {
-        sendJson(res, 400, { error: 'Check the expiry date: that is too far away.', code: 'BAD_DATE' });
-        return true;
-      }
+    const read = readPaperFields(paper, body, today);
+    if (!read.ok) {
+      sendJson(res, 400, { error: read.error, code: read.code });
+      return true;
     }
-    // Cut before cleaning: the body can be huge, and collapsing whitespace over all of it freezes the server.
-    const number = paper.numbered
-      ? (Array.from(cleanFreeText((getString(body, 'number') ?? '').slice(0, PAPER_NUMBER_RAW)).replace(/\s+/g, ' ').trim()).slice(0, PAPER_NUMBER_MAX).join('').trim() || null)
-      : null;
+    const { expiresOn, issuedOn, number } = read.fields;
 
     try {
       const fileKey = await deps.kycStorage.upload({ driverId: driver.id, type: `paper-${paper.type}`, imageBuffer: bytes, mimeType: fileType });
-      await driverPaperClient.save({ driverId: driver.id, type: paper.type, fileKey, fileType, number, expiresOn });
+      await driverPaperClient.save({ driverId: driver.id, type: paper.type, fileKey, fileType, number, expiresOn, issuedOn });
     } catch (error) {
       console.error('[driver-papers] upload failed', { driverId: driver.id, type: paper.type, error: error instanceof Error ? error.message : String(error) });
       sendJson(res, 500, { error: 'Could not save that paper. Please try again.' });
