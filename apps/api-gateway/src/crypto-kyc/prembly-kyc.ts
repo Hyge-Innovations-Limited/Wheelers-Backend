@@ -108,6 +108,84 @@ export function readSessionStatus(response: Record<string, unknown>): { kind: 'v
   return { kind: 'pending', result };
 }
 
+const word = (v: unknown): string => String(v ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+const GOOD = new Set(['COMPLETED', 'COMPLETE', 'SUCCESS', 'SUCCESSFUL', 'PASSED', 'PASS', 'VERIFIED', 'APPROVED', 'MATCH', 'MATCHED']);
+const WORKFLOW_REVIEW = new Set([...REVIEW, 'AWAITING_APPROVAL', 'PENDING_MANUAL_REVIEW', 'ON_HOLD', 'ESCALATED'].map(word));
+const WORKFLOW_FAILED = new Set([...FAILED, 'ERROR'].map(word));
+const WORKFLOW_EXPIRED = new Set([...EXPIRED].map(word));
+
+/** The results of each check in a workflow run, by its key ("identity-liveness-verification", "aml-screening", ...). */
+function verificationResults(response: Record<string, unknown>): Array<[string, Record<string, unknown>]> {
+  const all = isObject(response.verification_results) ? response.verification_results : {};
+  return Object.entries(all).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]));
+}
+
+/** Anything in a screening result that says it found someone: a hit, a match, a flag, a count above 0, a risk score. */
+function screeningFound(value: unknown, depth = 0): boolean {
+  if (depth > 5 || value === null || value === undefined) return false;
+  if (Array.isArray(value)) return value.some((v) => screeningFound(v, depth + 1));
+  if (!isObject(value)) return false;
+  for (const [k, v] of Object.entries(value)) {
+    const key = k.toLowerCase();
+    const named = /hit|match|sanction|pep|adverse|watchlist|flag|risk/.test(key);
+    if (named && v === true) return true;
+    if (named && typeof v === 'number' && v > 0) return true;
+    if (named && Array.isArray(v) && v.length > 0) return true;
+    if (named && typeof v === 'string' && /^(true|yes|found|hit|match(ed)?|positive|high|medium)$/i.test(v.trim())) return true;
+    if (isObject(v) || Array.isArray(v)) { if (screeningFound(v, depth + 1)) return true; }
+  }
+  return false;
+}
+
+/**
+ * A workflow run as Prembly really answers it (seen 21 Dec 2026: data.status / process_status / effective_status
+ * "completed", completed_steps[], verification_results{ "identity-liveness-verification": { face_match, liveness } }),
+ * where the documented verification_status is missing. Strict: verified only when the run is completed, every step
+ * says completed or success, the face match says success and screening found nothing; a word we do not know, a
+ * missing face match or anything screening found goes to a person (review), never through.
+ */
+export function readWorkflowRun(response: Record<string, unknown>): { kind: 'verified' | 'failed' | 'review' | 'pending' | 'expired'; result: string } {
+  const overall = word(response.effective_status) || word(response.process_status) || word(response.status);
+  const overallResult = word(response.overall_result);
+  const step = word(response.effective_current_step) || word(response.current_step);
+  const result = overallResult || overall || 'UNKNOWN';
+  if (WORKFLOW_REVIEW.has(overall) || WORKFLOW_REVIEW.has(overallResult) || str(response.manual_review_reason) || /MANUAL|APPROVAL|REVIEW/.test(step)) return { kind: 'review', result };
+  if (WORKFLOW_FAILED.has(overall) || WORKFLOW_FAILED.has(overallResult)) return { kind: 'failed', result };
+  if (WORKFLOW_EXPIRED.has(overall)) return { kind: 'expired', result };
+  if (overall !== 'COMPLETED' && overall !== 'COMPLETE') return { kind: 'pending', result };
+
+  const steps = Array.isArray(response.completed_steps) ? response.completed_steps.filter(isObject) : [];
+  const stepWords = steps.flatMap((s) => [word(s.status), isObject(s.result) ? word(s.result.status) : ''].filter(Boolean));
+  if (stepWords.some((w) => WORKFLOW_FAILED.has(w))) return { kind: 'failed', result: 'STEP_FAILED' };
+  if (steps.length === 0 || !stepWords.every((w) => GOOD.has(w))) return { kind: 'review', result: 'UNCLEAR_STEPS' };
+  if (overallResult && !GOOD.has(overallResult)) return { kind: 'review', result };
+
+  const results = verificationResults(response);
+  const faces = results.map(([, r]) => (isObject(r.face_match) ? word(r.face_match.status) : '')).filter(Boolean);
+  if (faces.some((w) => WORKFLOW_FAILED.has(w) || w === 'FAILURE' || w === 'NO_MATCH' || w === 'MISMATCH')) return { kind: 'failed', result: 'FACE_NO_MATCH' };
+  if (faces.length === 0 || !faces.every((w) => GOOD.has(w))) return { kind: 'review', result: 'FACE_UNCLEAR' };
+  const screening = [
+    ...results.filter(([key]) => /aml|sanction|pep|screen/i.test(key)).map(([, r]) => r),
+    // The step list may carry the screening result too: any step that names itself AML or screening.
+    ...steps.filter((st) => /aml|sanction|screen/i.test(JSON.stringify(Object.fromEntries(Object.entries(st).filter(([k]) => k !== 'result'))))).map((st) => st.result),
+  ];
+  if (screening.some((r) => screeningFound(r)) || (typeof response.risk_score === 'number' && response.risk_score > 0)) return { kind: 'review', result: 'SCREENING_FOUND' };
+  return { kind: 'verified', result: 'COMPLETED' };
+}
+
+/** The lowest of the face match and liveness scores in a workflow run, 0 to 100 (null when it gives none). */
+export function workflowConfidence(response: Record<string, unknown>): number | null {
+  const scores = verificationResults(response).flatMap(([, r]) => [
+    isObject(r.face_match) ? confidencePercent(r.face_match.confidence) : null,
+    isObject(r.liveness) ? confidencePercent(r.liveness.confidence) : null,
+  ]).filter((n): n is number => n !== null);
+  return scores.length ? Math.min(...scores) : null;
+}
+
+/** A workflow run (completed_steps, process_status) rather than the documented session shape. */
+const isWorkflowRun = (response: Record<string, unknown>): boolean =>
+  !('verification_status' in response) && (Array.isArray(response.completed_steps) || 'process_status' in response || 'effective_status' in response);
+
 /** Look a session up with our secret key: the only answer we act on. */
 export async function lookupKycSession(config: CryptoKycConfig, sessionId: string, fetchImpl: typeof fetch = fetch): Promise<LookupAnswer> {
   if (!SESSION_ID.test(sessionId)) return { kind: 'not_found', detail: 'Not a session id.' };
@@ -123,6 +201,9 @@ export async function lookupKycSession(config: CryptoKycConfig, sessionId: strin
   // The answer must be about the session we asked for.
   const back = str(response.session_id);
   if (back && back !== sessionId) return { kind: 'error', detail: 'Prembly answered about another session.' };
+  if (isWorkflowRun(response)) {
+    return { ...readWorkflowRun(response), confidence: confidencePercent(response.confidence_score) ?? workflowConfidence(response) };
+  }
   const read = readSessionStatus(response);
   return { ...read, confidence: confidencePercent(response.confidence_score) };
 }

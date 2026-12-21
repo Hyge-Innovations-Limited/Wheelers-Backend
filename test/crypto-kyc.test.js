@@ -530,3 +530,66 @@ test('session lookup: the organisation ID header goes only when it is set', asyn
   assert.equal(seen[0]['x-api-key'], 'test_sk_secret');
   assert.equal(seen[1]['x-organisation-id'], 'org-1');
 });
+
+// Prembly's real answer for a workflow run (21 Dec 2026, Timi's check, personal fields taken out): no
+// verification_status at all, only "completed" words, the steps and the face match.
+const REAL_RUN = () => ({
+  consent: { face_step: 'email' },
+  manual_review_reason: '',
+  status: 'completed',
+  process_status: 'completed',
+  effective_status: 'completed',
+  effective_current_step: null,
+  current_step: '',
+  completed_steps: [
+    { status: 'completed', completed_at: '2026-12-21T01:33:12.553586+00:00', result: { verification_key: 'bvn' } },
+    { status: 'completed', completed_at: '2026-12-21T01:33:21.660951+00:00', result: { status: 'completed' } },
+  ],
+  overall_result: '',
+  verification_results: {
+    'identity-liveness-verification': {
+      liveness: { confidence: 100 },
+      face_match: { status: 'success', confidence: 0.9957732391357422 },
+      verification_type: 'kyc',
+    },
+  },
+  completed_at: '2026-12-21 01:41:24',
+});
+
+test('a real completed workflow run is verified, with the lower of face match and liveness as the score', async () => {
+  assert.deepEqual(pk.readWorkflowRun(REAL_RUN()), { kind: 'verified', result: 'COMPLETED' });
+  assert.equal(pk.workflowConfidence(REAL_RUN()), 99.6);
+  const fetchImpl = async () => new Response(JSON.stringify({ status: true, data: REAL_RUN() }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const answer = await pk.lookupKycSession(CONFIG, 'sess_abc123', fetchImpl);
+  assert.equal(answer.kind, 'verified');
+  assert.equal(answer.confidence, 99.6);
+});
+
+test('a workflow run is never verified on "completed" alone: a failed face, a failed step, a review, a screening hit or a missing face match', () => {
+  const run = (change) => { const r = REAL_RUN(); change(r); return pk.readWorkflowRun(r).kind; };
+  assert.equal(run((r) => { r.verification_results['identity-liveness-verification'].face_match.status = 'failed'; }), 'failed');
+  assert.equal(run((r) => { r.completed_steps[0].status = 'failed'; }), 'failed');
+  assert.equal(run((r) => { r.completed_steps[1].result.status = 'flagged'; }), 'review', 'a word we do not know goes to a person');
+  assert.equal(run((r) => { r.manual_review_reason = 'Name mismatch'; }), 'review');
+  assert.equal(run((r) => { r.overall_result = 'manual_review'; }), 'review');
+  assert.equal(run((r) => { r.overall_result = 'rejected'; }), 'failed');
+  assert.equal(run((r) => { delete r.verification_results['identity-liveness-verification'].face_match; }), 'review', 'no face match, no pass');
+  assert.equal(run((r) => { r.completed_steps = []; }), 'review');
+  assert.equal(run((r) => { r.verification_results['aml-screening'] = { status: 'completed', hits: [{ list: 'OFAC' }] }; }), 'review', 'a sanctions hit');
+  assert.equal(run((r) => { r.verification_results['aml-screening'] = { status: 'completed', result: { pep: true } }; }), 'review', 'a PEP');
+  assert.equal(run((r) => { r.verification_results['aml-screening'] = { status: 'completed', total_matches: 2 }; }), 'review');
+  assert.equal(run((r) => { r.verification_results['aml-screening'] = { status: 'completed', hits: [], total_matches: 0 }; }), 'verified', 'screening that found nothing');
+  assert.equal(run((r) => { r.risk_score = 40; }), 'review');
+  assert.equal(run((r) => { r.completed_steps[1].step_type = 'aml_screening'; r.completed_steps[1].result.matches = [{ list: 'UN' }]; }), 'review', 'a hit in the step list');
+  assert.equal(run((r) => { r.completed_steps[1].step_type = 'aml_screening'; r.completed_steps[1].result.matches = []; }), 'verified');
+});
+
+test('a workflow run still going waits; one held for approval is a review (it reaches our admin); an expired one expires', () => {
+  const run = (change) => { const r = REAL_RUN(); change(r); return pk.readWorkflowRun(r).kind; };
+  assert.equal(run((r) => { r.status = r.process_status = r.effective_status = 'in_progress'; r.completed_steps = r.completed_steps.slice(0, 1); }), 'pending');
+  assert.equal(run((r) => { r.status = r.process_status = r.effective_status = 'in_progress'; r.effective_current_step = 'manual-approval-review'; }), 'review');
+  assert.equal(run((r) => { r.effective_status = 'awaiting_approval'; }), 'review');
+  assert.equal(run((r) => { r.effective_status = 'expired'; }), 'expired');
+  // The documented shape is read as before.
+  assert.equal(pk.readSessionStatus({ status: 'completed' }).kind, 'pending');
+});
