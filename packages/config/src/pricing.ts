@@ -646,6 +646,14 @@ export type PricingSettings = {
   shortRaisePercent: number;
   shortRaiseKm: number;
   shortRaiseEndKm: number;
+  /**
+   * Long trips up by this share (Timi, 22 Dec 2026: 10.8 km trips were cheap, +25% from 10 km up): the full share
+   * from longRaiseKm on, fading in from longRaiseStartKm (equal to longRaiseKm: no fade, it starts at once).
+   * Taken with the short raise, after the minimum fare and before raisePercent; the outer cap still holds. 0: off.
+   */
+  longRaisePercent: number;
+  longRaiseKm: number;
+  longRaiseStartKm: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -729,6 +737,9 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   shortRaisePercent: 0,
   shortRaiseKm: 8,
   shortRaiseEndKm: 14,
+  longRaisePercent: 0,
+  longRaiseKm: 10,
+  longRaiseStartKm: 10,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -973,6 +984,7 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       : Math.round(finite(v.outerCapNgn, 17_000, 2_000, 200_000) / 50) * 50,
     raisePercent: Math.round(finite(v.raisePercent, d.raisePercent, 0, 50) * 10) / 10,
     ...shortRaiseFrom(v as Record<string, unknown>, d),
+    ...longRaiseFrom(v as Record<string, unknown>, d),
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1550,7 +1562,8 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   suggestedFareNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(suggestedFareNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT));
   // Short trips up (Timi, 21 Dec 2026: +30%), after the minimum so a minimum-fare trip rises too. The offer limits
   // are worked out on the price shown as on any other, so the lowest offer and the top bid sit around it.
-  const short = shortRaiseFactor(distanceKm, settings);
+  // Long trips up the same way (Timi, 22 Dec 2026: +25% from 10 km), taken together with the short raise.
+  const short = shortRaiseFactor(distanceKm, settings) * longRaiseFactor(distanceKm, settings);
   let beforeRaise = suggestedFareNgn;
   if (short !== 1) {
     beforeRaise = round2(suggestedFareNgn * short);
@@ -1670,6 +1683,28 @@ export function shortRaiseFactor(distanceKm: number, settings: Pick<PricingSetti
   if (distanceKm <= full) return 1 + share;
   if (distanceKm >= end) return 1;
   return 1 + share * ((end - distanceKm) / (end - full));
+}
+
+/** The long-trip raise from saved settings: a share of 0–100%, full from 1–60 km, fading in from 0 km up to that. */
+function longRaiseFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'longRaisePercent' | 'longRaiseKm' | 'longRaiseStartKm'> {
+  const longRaisePercent = Math.round(finite(v.longRaisePercent, d.longRaisePercent, 0, 100) * 10) / 10;
+  const longRaiseKm = Math.round(finite(v.longRaiseKm, d.longRaiseKm, 1, 60) * 10) / 10;
+  const longRaiseStartKm = Math.round(finite(v.longRaiseStartKm, longRaiseKm, 0, longRaiseKm) * 10) / 10;
+  return { longRaisePercent, longRaiseKm, longRaiseStartKm };
+}
+
+/**
+ * What a trip of this length is multiplied by for the long-trip raise: 1 under longRaiseStartKm, rising in a straight
+ * line to 1 + the share at longRaiseKm, the full share from there on (and 1 when it is off).
+ */
+export function longRaiseFactor(distanceKm: number, settings: Pick<PricingSettings, 'longRaisePercent' | 'longRaiseKm' | 'longRaiseStartKm'> = pricingSettings): number {
+  const share = (settings.longRaisePercent ?? 0) / 100;
+  if (!(share > 0) || !Number.isFinite(distanceKm) || distanceKm < 0) return 1;
+  const full = settings.longRaiseKm;
+  const start = Math.min(settings.longRaiseStartKm ?? full, full);
+  if (distanceKm >= full) return 1 + share;
+  if (distanceKm <= start) return 1;
+  return 1 + share * ((distanceKm - start) / (full - start));
 }
 
 /** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
