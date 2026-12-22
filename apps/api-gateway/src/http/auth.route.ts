@@ -287,6 +287,21 @@ export async function handleUsernamePasswordSignupRoute(
   }
 }
 
+/**
+ * Why a sign-in found no account with a password (Timi, 22 Dec 2026: drivers tried the same email again and again
+ * and only ever saw "Invalid email or password"). Sign-up already says when an email is taken, so this tells no one
+ * anything new: no account at all, or one that signs in with Google or Apple and has no password.
+ */
+async function noPasswordAccountSaid(identifier: string | undefined): Promise<string> {
+  const email = identifier?.includes('@') ? normalizeEmail(identifier) : null;
+  if (!email) return 'No account with that username. Check it, or sign up.';
+  const account = await userClient.findByEmail(email).catch(() => null);
+  if (!account) return 'No account with this email. Check it, or tap Sign up to make one.';
+  if (account.privyDid?.startsWith('google:')) return 'This email signs in with Google. Tap Continue with Google.';
+  if (account.privyDid?.startsWith('apple:')) return 'This email signs in with Apple. Tap Continue with Apple.';
+  return 'This email has no password. Sign in with Google or Apple instead.';
+}
+
 export async function handleUsernamePasswordSigninRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -317,7 +332,7 @@ export async function handleUsernamePasswordSigninRoute(
     }
 
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
-      sendJson(res, 401, { error: 'Invalid email or password.' });
+      sendJson(res, 401, { error: user ? 'Wrong password. Check it and try again.' : await noPasswordAccountSaid(identifier) });
       return;
     }
 

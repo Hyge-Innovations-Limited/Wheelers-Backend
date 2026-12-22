@@ -280,7 +280,7 @@ function parseSocialRole(value: string | undefined): UserRole {
  * parameter now and defaults to RIDER — the rider app is the bigger audience,
  * and a driver has to go through KYC anyway.
  */
-async function findOrCreateSocialUser(
+export async function findOrCreateSocialUser(
   provider: 'apple' | 'google',
   sub: string,
   email?: string,
@@ -311,6 +311,16 @@ async function findOrCreateSocialUser(
     userId = existing.id;
     // An account made without a name (e.g. by email) takes Google's / Apple's now, or one from the email.
     userRecord = await fillMissingName(existing, name);
+    // Signing in on the driver side with an account made as a rider (Timi, 22 Dec 2026: a rider who tapped Drive
+    // with Wheelers and continued with Google got "Driver record not found" on every sign-up step, so could never
+    // send a code or papers). The same as sign-up by email: the account becomes both, with a Driver record.
+    if (role === UserRole.DRIVER || role === UserRole.BOTH) {
+      if (userRecord.role === UserRole.RIDER) {
+        await userClient.updateRole(userId, UserRole.BOTH);
+        userRecord = { ...userRecord, role: UserRole.BOTH };
+      }
+      await driverClient.ensure(userId);
+    }
   } else {
     const created = await userClient.create({
       privyDid,
