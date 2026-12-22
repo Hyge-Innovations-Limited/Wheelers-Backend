@@ -65,20 +65,20 @@ test.before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
-test('a driver with nothing sent sees every need; only insurance and roadworthiness are required, three things to do', async () => {
+test('a driver with nothing sent sees every need; only insurance is required (roadworthiness optional from 22 Dec 2026), two things to do', async () => {
   const d = await driver();
   assert.equal((await call(null, 'GET', '/drivers/papers')).status, 401);
   const { status, body } = await call(d.token, 'GET', '/drivers/papers');
   assert.equal(status, 200);
   assert.deepEqual(body.needs.map((n) => [n.key, n.required, n.state]), [
-    ['hackney', false, 'missing'], ['vehicleLicence', false, 'missing'], ['roadworthy', true, 'missing'],
+    ['hackney', false, 'missing'], ['vehicleLicence', false, 'missing'], ['roadworthy', false, 'missing'],
     ['insurance', true, 'missing'], ['ownership', false, 'missing'], ['lagos', false, 'missing'],
   ]);
   assert.deepEqual(need(body, 'ownership').papers.map((p) => p.type), ['proofOfOwnership', 'purchaseReceipt', 'ownerLetter'], 'three ways to show whose car it is');
   assert.deepEqual(need(body, 'roadworthy').papers.map((p) => p.type), ['roadworthiness', 'vioInspection']);
   assert.equal(body.details.complete, false);
-  assert.equal(body.toDo, 3, 'insurance, roadworthiness and the details');
-  assert.deepEqual(need(body, 'roadworthy').papers.map((p) => p.maxAgeMonths), [6, 6], 'asked for the issue date, refused over 6 months old (21 Dec 2026)');
+  assert.equal(body.toDo, 2, 'insurance and the details');
+  assert.deepEqual(need(body, 'roadworthy').papers.map((p) => p.maxAgeMonths ?? null), [null, null], 'no issue date asked (22 Dec 2026): the expiry is the check');
   assert.equal(body.requiredFrom, null, 'no day is set from which papers are needed');
   assert.equal(body.blocked, false);
 });
@@ -99,7 +99,7 @@ test('the name is taken as it is on the licence, with the licence number and a d
   assert.equal(saved.status, 200);
   delete saved.body.requiredFrom; delete saved.body.blocked;
   assert.deepEqual(saved.body.details, { legalName: 'Adebayo Tunde Okafor', licenceNumber: 'ABC12345DE67', licenceExpiresOn: inDays(400), licenceExpired: false, complete: true });
-  assert.equal(saved.body.toDo, 2);
+  assert.equal(saved.body.toDo, 1, 'insurance left');
   const row = await prisma.driver.findUnique({ where: { id: d.id } });
   assert.equal(row.legalName, 'Adebayo Tunde Okafor');
   assert.equal(row.kycStatus, 'APPROVED', 'verification itself is untouched');
@@ -127,7 +127,7 @@ test('a paper is a photo or a PDF; one that runs out needs its date, and an expi
   const insurance = paper(sent.body, 'insurance');
   assert.deepEqual([insurance.document.state, insurance.document.number, insurance.document.expiresOn, insurance.document.expiringSoon], ['waiting', 'POL/2026/00123', inDays(200), false]);
   assert.equal(need(sent.body, 'insurance').state, 'waiting');
-  assert.equal(sent.body.toDo, 2, 'roadworthiness and the details left');
+  assert.equal(sent.body.toDo, 1, 'the details left');
 
   // A paper that does not run out needs no date; a number is kept only where the paper has one.
   const owned = await send({ type: 'proofOfOwnership', file: jpeg(), number: 'ignored' });
@@ -143,7 +143,7 @@ test('any one of the papers for a need meets it: a driver who does not own the c
   assert.equal(paper(view, 'proofOfOwnership').document, null, 'the other two are not asked for');
   const vio = (await call(d.token, 'POST', '/drivers/papers', { type: 'vioInspection', file: jpeg(), expiresOn: inDays(90) })).body;
   assert.equal(need(vio, 'roadworthy').state, 'waiting', 'the VIO report stands in for the roadworthiness certificate');
-  assert.equal(vio.toDo, 2, 'insurance and the details: the owner\'s letter is optional');
+  assert.equal(vio.toDo, 2, 'insurance and the details: the owner\'s letter and the VIO are optional');
 });
 
 test('how a paper stands: approved, sent back with the reason, running out soon, and expired; sending it again starts it over', async () => {
@@ -302,15 +302,14 @@ test('with no day set papers stop nobody; from the day they are required, a driv
 
     process.env.DRIVER_PAPERS_REQUIRED_FROM = inDays(-1);
     const stopped = await driver();
-    await assert.rejects(assertDriverApproved(stopped.userId), (error) => error.code === 'PAPERS_REQUIRED' && /3 of your papers are missing/.test(error.message));
+    await assert.rejects(assertDriverApproved(stopped.userId), (error) => error.code === 'PAPERS_REQUIRED' && /2 of your papers are missing/.test(error.message));
     assert.equal((await call(stopped.token, 'GET', '/drivers/papers')).body.blocked, true);
 
     // The needed ones sent (still waiting to be checked) are enough; the optional ones never stop anyone.
     await call(stopped.token, 'PUT', '/drivers/papers/details', { legalName: 'Kemi Ade Bello', licenceNumber: 'KJA7654321', licenceExpiresOn: inDays(300) });
     await call(stopped.token, 'POST', '/drivers/papers', { type: 'insurance', file: jpeg(), expiresOn: inDays(120) });
     await call(stopped.token, 'POST', '/drivers/papers', { type: 'lagosVehicle', file: jpeg() });
-    await assert.rejects(assertDriverApproved(stopped.userId), (error) => /One of your papers/.test(error.message));
-    await call(stopped.token, 'POST', '/drivers/papers', { type: 'roadworthiness', file: jpeg(), expiresOn: inDays(120) });
+    // Roadworthiness is optional (22 Dec 2026): insurance and the details are enough.
     await assertDriverApproved(stopped.userId);
     assert.equal((await call(stopped.token, 'GET', '/drivers/papers')).body.blocked, false);
   } finally {

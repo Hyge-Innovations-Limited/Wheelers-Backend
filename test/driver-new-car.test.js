@@ -96,29 +96,23 @@ test.after(async () => {
 
 // ── papers ──────────────────────────────────────────────────────────────────
 
-test('roadworthiness and VIO: one issued over six months ago is refused; an older app that sends no issue date is still taken', async () => {
-  assert.equal(papersRoute.monthsBefore(new Date('2026-08-31T00:00:00Z'), 6).toISOString().slice(0, 10), '2026-02-28', 'the last day of a shorter month');
-  assert.equal(papersRoute.monthsBefore(new Date('2026-12-21T00:00:00Z'), 6).toISOString().slice(0, 10), '2026-06-21');
+test('roadworthiness: no issue-date rule (22 Dec 2026): one still in date is taken however long ago it was issued; the expiry is the check', async () => {
   const d = await driver();
-  const send = (body) => call(d.token, 'POST', '/drivers/papers', { type: 'roadworthiness', file: jpeg(), expiresOn: inDays(200), ...body });
-  const old = await send({});
-  assert.equal(old.status, 200, 'no issue date (an app from before): taken');
-  assert.equal(old.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document.issuedOn, null);
-  assert.equal((await send({ issuedOn: 'yesterday' })).body.code, 'BAD_ISSUE_DATE', 'not a date');
-  assert.equal((await send({ issuedOn: inDays(2) })).body.code, 'BAD_ISSUE_DATE', 'a day not come yet');
-  assert.equal((await send({ issuedOn: inDays(-200) })).body.code, 'TOO_OLD');
-  assert.match((await send({ issuedOn: inDays(-200) })).body.error, /over 6 months old/);
-  assert.equal((await send({ issuedOn: inDays(-30), expiresOn: inDays(-31) })).body.code, 'EXPIRED');
-  const six = papersRoute.monthsBefore(papersRoute.lagosToday(), 6).toISOString().slice(0, 10);
-  const ok = await send({ issuedOn: six });
-  assert.equal(ok.status, 200, 'six months to the day is still taken');
-  const doc = ok.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document;
-  assert.equal(doc.issuedOn, six);
-  // A paper with no such rule is not asked for one.
-  assert.equal((await call(d.token, 'POST', '/drivers/papers', { type: 'proofOfOwnership', file: pdf() })).status, 200);
-  const staff = await admin();
-  const opened = await call(staff, 'GET', `/admin/drivers/${d.id}/papers`);
-  assert.equal(opened.body.needs.flatMap((n) => n.papers).find((p) => p.type === 'roadworthiness').document.issuedOn, six, 'the admin sees the issue date');
+  const send = (body) => call(d.token, 'POST', '/drivers/papers', { type: 'roadworthiness', file: jpeg(), expiresOn: inDays(90), ...body });
+  // The phone in the field: issued 25/03/2026, runs to 25/03/2027, refused as "over 6 months old" before.
+  const fieldCase = await send({ issuedOn: inDays(-272) });
+  assert.equal(fieldCase.status, 200, 'issued nine months ago, still in date: taken');
+  assert.equal((await send({})).status, 200, 'no issue date: taken');
+  assert.equal((await send({ expiresOn: inDays(-1) })).body.code, 'EXPIRED', 'past its expiry: refused');
+  const view = (await call(d.token, 'GET', '/drivers/papers')).body;
+  assert.deepEqual(view.needs.find((n) => n.key === 'roadworthy').papers.map((p) => p.maxAgeMonths), [null, null], 'the app asks no issue date');
+  // The rule itself is kept for a paper that sets maxAgeMonths.
+  const today = papersRoute.lagosToday();
+  const strict = { type: 'x', label: 'Test paper', hint: '', expires: false, numbered: false, maxAgeMonths: 6 };
+  assert.equal(papersRoute.readPaperFields(strict, { issuedOn: inDays(-200) }, today).code, 'TOO_OLD');
+  assert.equal(papersRoute.readPaperFields(strict, { issuedOn: inDays(-30) }, today).ok, true);
+  assert.equal(papersRoute.readPaperFields(strict, {}, today).ok, true, 'no date sent: taken');
+  assert.equal(papersRoute.monthsBefore(new Date('2026-08-31T00:00:00Z'), 6).toISOString().slice(0, 10), '2026-02-28');
 });
 
 // ── sign-up car photos ──────────────────────────────────────────────────────
@@ -218,7 +212,7 @@ test('the verification decision goes by SMS (no email); a paper sent back too; r
 
 // ── a new car ───────────────────────────────────────────────────────────────
 
-test('a new car: only a verified driver; camera photos with front, back and boot; roadworthiness and insurance; one at a time', async () => {
+test('a new car: only a verified driver; camera photos with front, back and boot; insurance needed, roadworthiness optional; one at a time', async () => {
   const pending = await driver({ kycStatus: 'PENDING' });
   assert.equal((await call(pending.token, 'POST', '/drivers/vehicle-change/photo', { place: 'front', image: jpeg() })).body.code, 'NOT_VERIFIED');
   assert.equal((await call(null, 'GET', '/drivers/vehicle-change')).status, 401);
@@ -227,7 +221,7 @@ test('a new car: only a verified driver; camera photos with front, back and boot
   const first = await call(d.token, 'GET', '/drivers/vehicle-change');
   assert.equal(first.body.change, null);
   assert.deepEqual(first.body.current, { vehicleMake: 'Toyota', vehicleModel: 'Corolla', vehiclePlate: 'KJA-123-AB', vehicleYear: 2012 });
-  assert.deepEqual(first.body.needs.filter((n) => n.required).map((n) => n.key), ['roadworthy', 'insurance']);
+  assert.deepEqual(first.body.needs.filter((n) => n.required).map((n) => n.key), ['insurance']);
 
   const photo = async (place, who = d) => (await call(who.token, 'POST', '/drivers/vehicle-change/photo', { place, image: jpeg() })).body.photo;
   const paper = async (type, file = jpeg(), who = d) => (await call(who.token, 'POST', '/drivers/vehicle-change/paper', { type, file })).body.paper;
@@ -245,8 +239,7 @@ test('a new car: only a verified driver; camera photos with front, back and boot
   assert.equal((await send({ vehicleYear: 1970 })).body.code, 'BAD_CAR');
   assert.equal((await send({ photos: photos.slice(0, 2) })).body.code, 'CAR_PHOTOS_NEEDED', 'no boot');
   assert.equal((await send({ photos: [...photos.slice(0, 2), { place: 'boot', photo: photos[0].photo }] })).body.code, 'BAD_PHOTO', 'a front photo sent again as the boot');
-  assert.deepEqual((await send({ papers: papers.slice(1) })).body.missing, ['roadworthy']);
-  assert.equal((await send({ papers: [{ ...papers[0], issuedOn: inDays(-300) }, papers[1]] })).body.code, 'TOO_OLD');
+  assert.deepEqual((await send({ papers: papers.slice(0, 1) })).body.missing, ['insurance']);
   assert.equal((await send({ papers: [papers[0], { type: 'insurance', paper: rw, expiresOn: inDays(300) }] })).body.code, 'BAD_PAPER', 'a paper id is for its own type only');
   // Another driver's uploads cannot be used.
   const other = await driver();
