@@ -629,6 +629,16 @@ export type PricingSettings = {
    */
   indriveGuideOn: boolean;
   indriveOffsetNgn: number;
+  /**
+   * inDrive's band (Timi, 23 Dec 2026: never 8% over inDrive, never 5% under it, on every trip at every hour), last of
+   * all: the shown price is held between inDrive's price for the trip less indriveBandBelowPercent and plus
+   * indriveBandAbovePercent. inDrive's price is its band figures (indriveBand, fitted from the prices read off inDrive)
+   * on the trip's minutes, times the hour, the area, our surge and rain. The floor's own figures (quiet, rush) are left
+   * as they are, so switching it off gives back exactly the prices from before. The outer cap still holds. Null: off.
+   */
+  indriveBandBelowPercent: number | null;
+  indriveBandAbovePercent: number | null;
+  indriveBand: MarketFormula;
   /** Never more than (100 − this)% of Linc's price for the trip (3: at most 97% of Linc). Null: off. */
   lincBelowPercent: number | null;
   /** The most a trip touching one of outerCapAreas (and none of outerCapExceptAreas) is suggested at. Null: off. */
@@ -731,6 +741,10 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   lincBonusCapNgn: 1000,
   indriveGuideOn: false,
   indriveOffsetNgn: 0,
+  indriveBandBelowPercent: null,
+  indriveBandAbovePercent: null,
+  // Fitted from 396 inDrive prices read off its app, 17–23 Dec 2026 (4–35 km from Ikeja City Mall, 10:00 and 15:00).
+  indriveBand: { baseNgn: 4200, perKmNgn: 425, perMinuteNgn: 4 },
   lincBelowPercent: null,
   outerCapNgn: null,
   raisePercent: 0,
@@ -975,6 +989,8 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
     lincNightLift: Math.round(finite(v.lincNightLift, d.lincNightLift, 1, 1.6) * 100) / 100,
     indriveGuideOn: v.indriveGuideOn === true,
     indriveOffsetNgn: Math.round(finite(v.indriveOffsetNgn, d.indriveOffsetNgn, -1_000, 1_000) / 50) * 50,
+    // On only with both sides saved as numbers (never switched on at a guess).
+    ...indriveBandFrom(v as Record<string, unknown>, d),
     // A saved value that is not a number leaves the rule off (never switched on at a guess).
     lincBelowPercent: typeof v.lincBelowPercent !== 'number' || !Number.isFinite(v.lincBelowPercent)
       ? null
@@ -1010,6 +1026,36 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       : Math.round(finite(v.ceilingAboveNgn, CEILING_ABOVE_NGN, 0, 10_000) / 50) * 50,
     areas: areasFrom(v.areas, d.areas),
   };
+}
+
+function indriveBandFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'indriveBandBelowPercent' | 'indriveBandAbovePercent' | 'indriveBand'> {
+  const f = (v.indriveBand ?? {}) as Partial<MarketFormula>;
+  const on = typeof v.indriveBandBelowPercent === 'number' && Number.isFinite(v.indriveBandBelowPercent)
+    && typeof v.indriveBandAbovePercent === 'number' && Number.isFinite(v.indriveBandAbovePercent);
+  return {
+    indriveBandBelowPercent: on ? Math.round(finite(v.indriveBandBelowPercent, 5, 0, 50) * 10) / 10 : null,
+    indriveBandAbovePercent: on ? Math.round(finite(v.indriveBandAbovePercent, 8, 0, 100) * 10) / 10 : null,
+    indriveBand: {
+      baseNgn: finite(f.baseNgn, d.indriveBand.baseNgn, 0, 20_000),
+      perKmNgn: finite(f.perKmNgn, d.indriveBand.perKmNgn, 0, 3_000),
+      perMinuteNgn: finite(f.perMinuteNgn, d.indriveBand.perMinuteNgn, 0, 2_000),
+    },
+  };
+}
+
+/**
+ * What inDrive charges for a trip for its band: the band figures on the trip's minutes (or the usual minutes a km when
+ * unknown), times the hour as the floor reads it (the hour curve, or the rush figures over the quiet ones with the curve
+ * off). Not yet the area, our surge or rain: calculateSuggestedFare multiplies those in.
+ */
+export function indriveBandTripNgn(distanceKm: number, durationSeconds: number | undefined, at: Date = new Date(), settings: PricingSettings = pricingSettings): number {
+  const minutes = durationSeconds !== undefined && Number.isFinite(durationSeconds) && durationSeconds > 0
+    ? durationSeconds / 60
+    : distanceKm * ASSUMED_MINUTES_PER_KM;
+  const quiet = quietMarketFareNgn(distanceKm, minutes, settings);
+  const hourLift = quiet > 0 ? marketFareNgn(distanceKm, minutes * 60, at) / quiet : 1;
+  const f = settings.indriveBand;
+  return round2((f.baseNgn + f.perKmNgn * distanceKm + f.perMinuteNgn * minutes) * hourLift);
 }
 
 /** The trained tree model can set prices: there is one in this build and an owner has switched the model on. */
@@ -1305,7 +1351,7 @@ export type SuggestedFare = {
   /** The suggested fare as the driver's rate per km. */
   ratePerKmNgn: number;
   /** What set the fare. "trial": a price near the model's, shown on a small share of trips so there is something to learn from. */
-  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap';
+  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band';
   /** The other app's fare for this trip, and the floor it gives (that + the premium). Null with the floor off. */
   marketFareNgn: number | null;
   floorFareNgn: number | null;
@@ -1333,6 +1379,8 @@ export type SuggestedFare = {
   ceilingNgn: number | null;
   /** The premium over the other app this trip's floor carries, and why. Null with the floor off. */
   premium: TripPremium | null;
+  /** inDrive's price for the trip that its band holds the price around (with the area, our surge and rain). Null when the band is off. */
+  indriveBandNgn?: number | null;
 };
 
 export type RidePriceBreakdown = {
@@ -1578,6 +1626,20 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // round2 first: 3000 × 1.1 is 3300.0000000000005 in floating point, which would round up to ₦3,350. One rounding
   // for both raises: rounding after each would make a longer trip up to ₦100 cheaper where the short raise fades.
   if (raise !== 1 || short !== 1) suggestedFareNgn = roundUpToIncrement(round2(beforeRaise * raise), FARE_ROUNDING_INCREMENT);
+  // inDrive's band, last of all (Timi, 23 Dec 2026): the price held between inDrive's for the trip less
+  // indriveBandBelowPercent and plus indriveBandAbovePercent. The outer cap still holds (as shown, after the cut and
+  // the raise): the band never lifts a trip past it.
+  let indriveBandNgn: number | null = null;
+  if (settings.indriveBandBelowPercent !== null && settings.indriveBandAbovePercent !== null && distanceKm > 0) {
+    indriveBandNgn = Math.round(indriveBandTripNgn(distanceKm, factors.durationSeconds, factors.at ?? new Date(), settings) * areaFactor * lift);
+    const lowNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(indriveBandNgn * (1 - settings.indriveBandBelowPercent / 100), FARE_ROUNDING_INCREMENT));
+    const highNgn = Math.max(lowNgn, roundDownToIncrement(indriveBandNgn * (1 + settings.indriveBandAbovePercent / 100), FARE_ROUNDING_INCREMENT));
+    const outerTopNgn = settings.outerCapNgn !== null && underOuterCap(settings, factors.origin, factors.destination)
+      ? roundUpToIncrement(round2(Math.max(MIN_FARE_NGN, roundUpToIncrement(settings.outerCapNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT)) * raise), FARE_ROUNDING_INCREMENT)
+      : Infinity;
+    const held = Math.min(Math.min(highNgn, Math.max(lowNgn, suggestedFareNgn)), Math.max(suggestedFareNgn, outerTopNgn));
+    if (held !== suggestedFareNgn) { suggestedFareNgn = held; setBy = 'indrive-band'; }
+  }
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1602,6 +1664,7 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
     lincZone,
     ceilingNgn,
     premium: marketFare === null ? null : premium,
+    indriveBandNgn,
   };
 }
 

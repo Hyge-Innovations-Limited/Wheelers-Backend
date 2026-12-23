@@ -66,6 +66,9 @@
 //   npm run pricing linc percent 8 12        aim 8% over Linc's price; the ceiling never under 12% over it
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
+//   npm run pricing indrive band 5 8 [save]  never more than 5% under inDrive nor 8% over it, last of all (shows the
+//                                            prices before and after; "save" uses it). indrive band off: back to before
+//   npm run pricing indrive band figures 4200 425 4   inDrive's figures for the band: base, per km, per minute
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
 //   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
 //                                            included); the lowest offer and the top bid move with it. 0: off
@@ -129,6 +132,7 @@ async function status() {
   console.log(`Margin that grows with the fare: ${settings.marginPercent > 0 ? `${settings.marginPercent}% of the other app's fare` : 'none'}  (npm run pricing margin N)`);
   console.log(`Never under inDrive's high end: ×${settings.marketHigh} our guess${settings.marketHighFittedAt ? `, learned ${lagosTime(new Date(settings.marketHighFittedAt))}` : ' (until 5 of its prices teach it)'}`);
   console.log(`inDrive as the guide: ${on(settings.indriveGuideOn)}${settings.indriveOffsetNgn ? `, ${settings.indriveOffsetNgn > 0 ? '+' : '−'}${naira(Math.abs(settings.indriveOffsetNgn))}` : ''}  (npm run pricing indrive guide on [N] | off)`);
+  console.log(`inDrive's band: ${bandSaid(settings)}  (npm run pricing indrive band 5 8 [save] | indrive band off)`);
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
   console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + settings.raisePercent / 100) * 100) / 100 / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
   console.log(`Short trips raised: ${settings.shortRaisePercent > 0 ? `${settings.shortRaisePercent}% under ${settings.shortRaiseKm} km, fading to nothing by ${settings.shortRaiseEndKm} km` : 'off'}  (npm run pricing short 30 8 14 [save] | short 0 save)`);
@@ -326,8 +330,61 @@ async function model(turnOn) {
   await save(() => ({ modelOn: turnOn }), (s) => `Model is now ${s.modelOn ? 'ON' : 'off'}.`);
 }
 
+const bandSaid = (s) => `${s.indriveBandBelowPercent === null ? 'off' : `never more than ${s.indriveBandBelowPercent}% under inDrive nor ${s.indriveBandAbovePercent}% over it, last of all`}; its inDrive figures base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute`;
+
+/**
+ * npm run pricing indrive band 5 8 [save] | band figures BASE KM MINUTE [save] | band off
+ * (Timi, 23 Dec 2026: never 8% over inDrive nor 5% under it, on every trip, and always a way back to normal.)
+ */
+async function indriveBand() {
+  const words = rest.slice(1).filter((w) => w !== 'save');
+  const saving = rest.includes('save');
+  const { settings } = await pricingClient.loadSettings();
+  if (words.length === 0) { console.log(`inDrive's band: ${bandSaid(settings)}.`); return; }
+  if (words[0] === 'off') {
+    return save(() => ({ indriveBandBelowPercent: null, indriveBandAbovePercent: null }), () => "inDrive's band is off: prices are worked out exactly as before it.");
+  }
+  let change;
+  if (words[0] === 'figures') {
+    const figures = { baseNgn: number(words[1], 'base'), perKmNgn: number(words[2], 'per km'), perMinuteNgn: number(words[3], 'per minute') };
+    change = { indriveBand: figures };
+  } else {
+    const below = number(words[0], 'how far under inDrive, in %');
+    const above = number(words[1], 'how far over inDrive, in %');
+    if (!(below <= 50 && above <= 100)) throw new Error('Say how far under (0 to 50%) and over (0 to 100%) inDrive: npm run pricing indrive band 5 8');
+    change = { indriveBandBelowPercent: below, indriveBandAbovePercent: above };
+  }
+  const before = config.normalizePricingSettings({ ...settings, indriveBandBelowPercent: null, indriveBandAbovePercent: null });
+  const after = config.normalizePricingSettings({ ...settings, ...change });
+  if (after.indriveBandBelowPercent === null) {
+    if (!saving) { console.log(`Nothing saved. To use these figures: npm run pricing indrive band figures ${words.slice(1, 4).join(' ')} save`); return; }
+    return save(() => change, (s) => `inDrive's band figures are now base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute (the band is off).`);
+  }
+  // Lagos, clear road: about 2.5 minutes a km plus 4 to get going; a weekday at 10:00 and 15:00 (the hours inDrive was read).
+  const minutesFor = (km) => Math.round(km * 2.5 + 4);
+  const day = new Date();
+  while ([0, 6].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1);
+  const lagos = (h) => new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), h - 1));
+  const quote = (s, km, h) => {
+    config.setPricingSettings(s);
+    return config.calculateSuggestedFare(km, { durationSeconds: minutesFor(km) * 60, trafficRatio: 1, at: lagos(h) });
+  };
+  const pct = (a, b) => `${a >= b ? '+' : ''}${Math.round((a / b - 1) * 100)}%`;
+  for (const h of [10, 15, 18]) {
+    console.log(`A weekday at ${String(h).padStart(2, '0')}:00, clear road: ${after.indriveBandBelowPercent}% under to ${after.indriveBandAbovePercent}% over inDrive`);
+    console.table([2, 3, 4.1, 6, 9, 13.7, 16.4, 20.6, 25, 34.5, 45].map((km) => {
+      const was = quote(before, km, h); const now = quote(after, km, h);
+      return { km, minutes: minutesFor(km), inDrive: naira(now.indriveBandNgn), was: naira(was.suggestedFareNgn), wasVsInDrive: pct(was.suggestedFareNgn, now.indriveBandNgn), now: naira(now.suggestedFareNgn), nowVsInDrive: pct(now.suggestedFareNgn, now.indriveBandNgn), lowestOfferNow: naira(now.minOfferNgn), topBidNow: naira(now.maxOfferNgn) };
+    }));
+  }
+  config.setPricingSettings(settings);
+  if (!saving) { console.log(`Nothing saved. To use it: npm run pricing indrive band ${words.join(' ')} save   (back to normal: npm run pricing indrive band off)`); return; }
+  return save(() => change, (s) => `inDrive's band is on: ${bandSaid(s)}. Back to normal any time: npm run pricing indrive band off.`);
+}
+
 async function indrive() {
   const [which, base, perKm, perMinute] = rest;
+  if (which === 'band') return indriveBand();
   if (which === 'guide') {
     // npm run pricing indrive guide on [OFFSET]   suggest inDrive's one-click price for the trip, ± OFFSET (₦)
     // npm run pricing indrive guide off
@@ -995,7 +1052,7 @@ const commands = {
 
 const run = commands[command];
 if (!run) {
-  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | short PERCENT [KM] [END_KM] [save] | long PERCENT [KM] [START_KM] [save] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
+  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | short PERCENT [KM] [END_KM] [save] | long PERCENT [KM] [START_KM] [save] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | indrive band BELOW ABOVE [save] | indrive band figures BASE KM MINUTE [save] | indrive band off | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
 } else {
   await run().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; });
 }
