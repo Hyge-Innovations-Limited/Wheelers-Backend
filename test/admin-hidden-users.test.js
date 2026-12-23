@@ -81,3 +81,26 @@ test('Overview people counts and the Live map skip hidden accounts', async () =>
   assert.ok(!map.includes(hidden.id));
   await prisma.driverKycSubmission.deleteMany({ where: { driver: { userId: hidden.id } } });
 });
+
+test("hidden accounts are not counted in a period's new users and drivers, its signups trend or drivers on shift", async () => {
+  const { adminAnalyticsClient, lagosToday } = require('@wheleers/db');
+  const today = lagosToday();
+  const f = { from: today, to: today };
+  const before = (await adminAnalyticsClient.summary(f)).current;
+  const trendBefore = (await adminAnalyticsClient.timeseries({ ...f }, 'day')).reduce((n, p) => n + p.newUsers, 0);
+  const real = await driver('Real New');
+  const fake = await driver('Fake New', { hiddenFromAdmin: true });
+  const shiftDrivers = await prisma.driver.findMany({ where: { userId: { in: [real.id, fake.id] } } });
+  const now = new Date();
+  await prisma.driverShift.createMany({ data: shiftDrivers.map((d) => ({ driverId: d.id, startedAt: new Date(now.getTime() - 30 * 60_000) })) });
+  try {
+    const after = (await adminAnalyticsClient.summary(f)).current;
+    assert.equal(after.newUsers - before.newUsers, 1);
+    assert.equal(after.newDrivers - before.newDrivers, 1);
+    assert.equal(after.driversOnShift - before.driversOnShift, 1);
+    const trendAfter = (await adminAnalyticsClient.timeseries({ ...f }, 'day')).reduce((n, p) => n + p.newUsers, 0);
+    assert.equal(trendAfter - trendBefore, 1);
+  } finally {
+    await prisma.driverShift.deleteMany({ where: { driverId: { in: shiftDrivers.map((d) => d.id) } } });
+  }
+});

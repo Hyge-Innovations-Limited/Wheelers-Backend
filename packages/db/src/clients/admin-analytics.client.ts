@@ -103,6 +103,7 @@ function shiftsInPeriod(q: Sql, f: AnalyticsFilters): string {
            LEAST(${SHIFT_END}, ${end}) AS to_at
     FROM "DriverShift" s
     JOIN "Driver" d ON d.id = s."driverId"
+    JOIN "User" su ON su.id = d."userId" AND su."hiddenFromAdmin" = false
     WHERE s."startedAt" < ${end} AND ${SHIFT_END} > ${start} ${only}`;
 }
 
@@ -281,7 +282,7 @@ async function kpis(f: AnalyticsFilters): Promise<Kpis> {
            count(*) FILTER (WHERE u.role IN ('RIDER', 'BOTH')) AS riders,
            count(*) FILTER (WHERE u.role IN ('DRIVER', 'BOTH')) AS drivers
     FROM "User" u
-    WHERE u.id <> ${uq.p(PLATFORM_USER_ID)} AND ${between(uq, lagosDay('u."createdAt"'), f)}`);
+    WHERE u.id <> ${uq.p(PLATFORM_USER_ID)} AND u."hiddenFromAdmin" = false AND ${between(uq, lagosDay('u."createdAt"'), f)}`);
 
   const sq = new Sql();
   const [shift] = await rows<Record<string, unknown>>(sq, `
@@ -439,7 +440,7 @@ async function timeseries(f: AnalyticsFilters, bucket: Bucket): Promise<SeriesPo
     ),
     signups AS (
       SELECT ${lagosDay('u."createdAt"')} AS d, count(*) AS n FROM "User" u
-      WHERE u.id <> ${q.p(PLATFORM_USER_ID)} AND ${between(q, lagosDay('u."createdAt"'), f)} GROUP BY 1
+      WHERE u.id <> ${q.p(PLATFORM_USER_ID)} AND u."hiddenFromAdmin" = false AND ${between(q, lagosDay('u."createdAt"'), f)} GROUP BY 1
     )
     SELECT to_char(date_trunc(${b}::text, days.day::timestamp), 'YYYY-MM-DD') AS bucket,
            sum(coalesce(req.n, 0)) AS requests, sum(coalesce(comp.n, 0)) AS completed, sum(coalesce(canc.n, 0)) AS cancelled,
