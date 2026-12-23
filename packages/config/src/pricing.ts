@@ -652,6 +652,14 @@ export type PricingSettings = {
    * "band should be higher than today"): the band only lifts, so no trip shows less than before it.
    */
   indriveBandCuts: boolean;
+  /**
+   * How high the band reads inDrive (Timi, 23 Dec 2026: "increase more, -4% the lowest"): each trip length's price is
+   * the one inDrive was at or under on this share of the prices seen (50: the middle; 70: higher than 7 in 10).
+   * Picks the table from INDRIVE_BAND_TABLES when no table of its own is saved.
+   */
+  indriveBandLevel: IndriveBandLevel;
+  /** The straight-line figures (indriveBand) in place of any table. */
+  indriveBandFigures: boolean;
   /** Never more than (100 − this)% of Linc's price for the trip (3: at most 97% of Linc). Null: off. */
   lincBelowPercent: number | null;
   /** The most a trip touching one of outerCapAreas (and none of outerCapExceptAreas) is suggested at. Null: off. */
@@ -758,12 +766,11 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   indriveBandAbovePercent: null,
   // Fitted from 396 inDrive prices read off its app, 17–23 Dec 2026 (4–35 km from Ikeja City Mall, 10:00 and 15:00).
   indriveBand: { baseNgn: 4200, perKmNgn: 425, perMinuteNgn: 4 },
-  // The middle inDrive price of each trip length, 396 prices 17–23 Dec 2026 (9 and 13.7 km together: 9,900 and 9,700).
   indriveBandCuts: false,
-  indriveBandTable: [
-    { km: 4.1, priceNgn: 5200 }, { km: 9, priceNgn: 9800 }, { km: 13.7, priceNgn: 9800 },
-    { km: 16.4, priceNgn: 11500 }, { km: 20.6, priceNgn: 13300 }, { km: 34.5, priceNgn: 18100 },
-  ],
+  indriveBandLevel: 70,
+  indriveBandFigures: false,
+  // A table of its own; empty: the level's table from INDRIVE_BAND_TABLES.
+  indriveBandTable: [],
   lincBelowPercent: null,
   outerCapNgn: null,
   raisePercent: 0,
@@ -1047,6 +1054,21 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
   };
 }
 
+export type IndriveBandLevel = 50 | 60 | 70 | 75 | 80;
+export const INDRIVE_BAND_LEVELS: readonly IndriveBandLevel[] = [50, 60, 70, 75, 80];
+const bandTable = (prices: number[]) => [4.1, 9, 13.7, 16.4, 20.6, 34.5].map((km, i) => ({ km, priceNgn: prices[i]! }));
+/**
+ * inDrive's price by trip length at each level: the price it was at or under on that share of 396 prices read off its
+ * app, 17–23 Dec 2026, Ikeja City Mall to 36 places, 10:00 and 15:00 (rounded to ₦50, never down as the km go up).
+ */
+export const INDRIVE_BAND_TABLES: Record<IndriveBandLevel, { km: number; priceNgn: number }[]> = {
+  50: bandTable([5200, 9900, 9900, 11500, 13300, 18100]),
+  60: bandTable([5600, 10200, 10200, 12100, 14400, 18600]),
+  70: bandTable([6100, 10800, 10800, 12500, 15100, 19700]),
+  75: bandTable([6200, 11500, 11500, 12800, 15700, 20600]),
+  80: bandTable([6600, 11700, 12100, 13400, 16100, 21200]),
+};
+
 /** A saved band table: points with a km and a price, by km, one per km, each never under the one before. Fewer than 2: none. */
 export function indriveBandTableFrom(value: unknown): { km: number; priceNgn: number }[] {
   if (!Array.isArray(value)) return [];
@@ -1058,12 +1080,13 @@ export function indriveBandTableFrom(value: unknown): { km: number; priceNgn: nu
   return points.length >= 2 ? points : [];
 }
 
-function indriveBandFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'indriveBandBelowPercent' | 'indriveBandAbovePercent' | 'indriveBand' | 'indriveBandTable' | 'indriveBandCuts'> {
+function indriveBandFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'indriveBandBelowPercent' | 'indriveBandAbovePercent' | 'indriveBand' | 'indriveBandTable' | 'indriveBandCuts' | 'indriveBandLevel' | 'indriveBandFigures'> {
   const f = (v.indriveBand ?? {}) as Partial<MarketFormula>;
+  const level = INDRIVE_BAND_LEVELS.includes(v.indriveBandLevel as IndriveBandLevel) ? v.indriveBandLevel as IndriveBandLevel : d.indriveBandLevel;
   const on = typeof v.indriveBandBelowPercent === 'number' && Number.isFinite(v.indriveBandBelowPercent)
     && typeof v.indriveBandAbovePercent === 'number' && Number.isFinite(v.indriveBandAbovePercent);
   return {
-    indriveBandBelowPercent: on ? Math.round(finite(v.indriveBandBelowPercent, 5, 0, 50) * 10) / 10 : null,
+    indriveBandBelowPercent: on ? Math.round(finite(v.indriveBandBelowPercent, 4, 0, 50) * 10) / 10 : null,
     indriveBandAbovePercent: on ? Math.round(finite(v.indriveBandAbovePercent, 8, 0, 100) * 10) / 10 : null,
     indriveBand: {
       baseNgn: finite(f.baseNgn, d.indriveBand.baseNgn, 0, 20_000),
@@ -1071,8 +1094,9 @@ function indriveBandFrom(v: Record<string, unknown>, d: PricingSettings): Pick<P
       perMinuteNgn: finite(f.perMinuteNgn, d.indriveBand.perMinuteNgn, 0, 2_000),
     },
     indriveBandCuts: v.indriveBandCuts === true,
-    // Never saved: the sheet's table; saved as [] (or too few points): the figures.
-    indriveBandTable: v.indriveBandTable === undefined ? d.indriveBandTable.map((p) => ({ ...p })) : indriveBandTableFrom(v.indriveBandTable),
+    indriveBandLevel: level,
+    indriveBandTable: indriveBandTableFrom(v.indriveBandTable),
+    indriveBandFigures: v.indriveBandFigures === true,
   };
 }
 
@@ -1087,7 +1111,7 @@ export function indriveBandTripNgn(distanceKm: number, durationSeconds: number |
     : distanceKm * ASSUMED_MINUTES_PER_KM;
   const quiet = quietMarketFareNgn(distanceKm, minutes, settings);
   const hourLift = quiet > 0 ? marketFareNgn(distanceKm, minutes * 60, at) / quiet : 1;
-  const t = settings.indriveBandTable;
+  const t = indriveBandTableOf(settings);
   if (t.length >= 2) {
     const i = Math.max(1, Math.min(t.length - 1, t.findIndex((p) => p.km >= distanceKm) === -1 ? t.length - 1 : t.findIndex((p) => p.km >= distanceKm)));
     const a = t[i - 1]!; const b = t[i]!;
@@ -1099,8 +1123,16 @@ export function indriveBandTripNgn(distanceKm: number, durationSeconds: number |
 }
 
 /** Under the shortest trip in the band's table: no inDrive prices that short, so the band only lifts a price there. */
-export const indriveBandOnlyLifts = (distanceKm: number, settings: PricingSettings = pricingSettings): boolean =>
-  settings.indriveBandTable.length >= 2 && distanceKm < settings.indriveBandTable[0]!.km;
+export const indriveBandOnlyLifts = (distanceKm: number, settings: PricingSettings = pricingSettings): boolean => {
+  const t = indriveBandTableOf(settings);
+  return t.length >= 2 && distanceKm < t[0]!.km;
+};
+
+/** The table the band reads inDrive from: its own when saved, else the level's; none with the figures chosen. */
+export function indriveBandTableOf(settings: PricingSettings = pricingSettings): { km: number; priceNgn: number }[] {
+  if (settings.indriveBandFigures) return [];
+  return settings.indriveBandTable.length >= 2 ? settings.indriveBandTable : INDRIVE_BAND_TABLES[settings.indriveBandLevel] ?? INDRIVE_BAND_TABLES[70];
+}
 
 /** The trained tree model can set prices: there is one in this build and an owner has switched the model on. */
 function mlPricingOn(): boolean {

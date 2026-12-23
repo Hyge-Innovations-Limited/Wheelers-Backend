@@ -66,9 +66,11 @@
 //   npm run pricing linc percent 8 12        aim 8% over Linc's price; the ceiling never under 12% over it
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
-//   npm run pricing indrive band 5 8 [save]  never more than 5% under inDrive, last of all; only lifts, no trip under
+//   npm run pricing indrive band 4 8 [save]  never more than 4% under inDrive, last of all; only lifts, no trip under
 //                                            today (shows the prices before and after; "save" uses it). indrive band off: back to before
-//   npm run pricing indrive band 5 8 cut [save]   the same, and over 8% above inDrive is brought down too
+//   npm run pricing indrive band 4 8 75 [save]   read inDrive higher: the price it was at or under on 75 trips in 100
+//                                            (50, 60, 70, 75 or 80; 70 at first). Higher: more trips lifted, by more
+//   npm run pricing indrive band 4 8 cut [save]   the same, and over 8% above inDrive is brought down too
 //   npm run pricing indrive band figures 4200 425 4   inDrive's figures for the band: base, per km, per minute
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
 //   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
@@ -133,7 +135,7 @@ async function status() {
   console.log(`Margin that grows with the fare: ${settings.marginPercent > 0 ? `${settings.marginPercent}% of the other app's fare` : 'none'}  (npm run pricing margin N)`);
   console.log(`Never under inDrive's high end: ×${settings.marketHigh} our guess${settings.marketHighFittedAt ? `, learned ${lagosTime(new Date(settings.marketHighFittedAt))}` : ' (until 5 of its prices teach it)'}`);
   console.log(`inDrive as the guide: ${on(settings.indriveGuideOn)}${settings.indriveOffsetNgn ? `, ${settings.indriveOffsetNgn > 0 ? '+' : '−'}${naira(Math.abs(settings.indriveOffsetNgn))}` : ''}  (npm run pricing indrive guide on [N] | off)`);
-  console.log(`inDrive's band: ${bandSaid(settings)}  (npm run pricing indrive band 5 8 [save] | indrive band off)`);
+  console.log(`inDrive's band: ${bandSaid(settings)}  (npm run pricing indrive band 4 8 [70] [save] | indrive band off)`);
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
   console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + settings.raisePercent / 100) * 100) / 100 / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
   console.log(`Short trips raised: ${settings.shortRaisePercent > 0 ? `${settings.shortRaisePercent}% under ${settings.shortRaiseKm} km, fading to nothing by ${settings.shortRaiseEndKm} km` : 'off'}  (npm run pricing short 30 8 14 [save] | short 0 save)`);
@@ -331,10 +333,10 @@ async function model(turnOn) {
   await save(() => ({ modelOn: turnOn }), (s) => `Model is now ${s.modelOn ? 'ON' : 'off'}.`);
 }
 
-const bandSaid = (s) => `${s.indriveBandBelowPercent === null ? 'off' : `never more than ${s.indriveBandBelowPercent}% under inDrive${s.indriveBandCuts ? ` nor ${s.indriveBandAbovePercent}% over it` : ' (only lifts: no trip under today)'}, last of all`}; inDrive's price ${s.indriveBandTable.length >= 2 ? `by km: ${s.indriveBandTable.map((p) => `${p.km} km ${naira(p.priceNgn)}`).join(', ')}` : `base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute`}`;
+const bandSaid = (s) => `${s.indriveBandBelowPercent === null ? 'off' : `never more than ${s.indriveBandBelowPercent}% under inDrive${s.indriveBandCuts ? ` nor ${s.indriveBandAbovePercent}% over it` : ' (only lifts: no trip under today)'}, last of all`}; inDrive's price ${config.indriveBandTableOf(s).length >= 2 ? `${s.indriveBandTable.length >= 2 ? 'its own table' : `level ${s.indriveBandLevel} (inDrive at or under it on ${s.indriveBandLevel} trips in 100)`} by km: ${config.indriveBandTableOf(s).map((p) => `${p.km} km ${naira(p.priceNgn)}`).join(', ')}` : `base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute`}`;
 
 /**
- * npm run pricing indrive band 5 8 [save] | band figures BASE KM MINUTE [save] | band off
+ * npm run pricing indrive band 4 8 [LEVEL] [cut] [save] | band figures BASE KM MINUTE [save] | band off
  * (Timi, 23 Dec 2026: never 8% over inDrive nor 5% under it, on every trip, and always a way back to normal.)
  */
 async function indriveBand() {
@@ -348,13 +350,17 @@ async function indriveBand() {
   let change;
   if (words[0] === 'figures') {
     const figures = { baseNgn: number(words[1], 'base'), perKmNgn: number(words[2], 'per km'), perMinuteNgn: number(words[3], 'per minute') };
-    change = { indriveBand: figures };
+    change = { indriveBand: figures, indriveBandFigures: true };
   } else {
     const below = number(words[0], 'how far under inDrive, in %');
     const above = number(words[1], 'how far over inDrive, in %');
-    if (!(below <= 50 && above <= 100)) throw new Error('Say how far under (0 to 50%) and over (0 to 100%) inDrive: npm run pricing indrive band 5 8');
+    if (!(below <= 50 && above <= 100)) throw new Error('Say how far under (0 to 50%) and over (0 to 100%) inDrive: npm run pricing indrive band 4 8');
     // "cut": over inDrive + ABOVE is brought down too; without it the band only lifts (no trip under today).
-    change = { indriveBandBelowPercent: below, indriveBandAbovePercent: above, indriveBandCuts: words[2] === 'cut' };
+    // A level (50, 60, 70, 75, 80): how high inDrive is read; unsaid, the one saved (70 at first).
+    const level = words.slice(2).map(Number).find((n) => config.INDRIVE_BAND_LEVELS.includes(n));
+    const odd = words.slice(2).find((w) => w !== 'cut' && !config.INDRIVE_BAND_LEVELS.includes(Number(w)));
+    if (odd) throw new Error(`Say a level from ${config.INDRIVE_BAND_LEVELS.join(', ')} and/or cut: npm run pricing indrive band 4 8 70`);
+    change = { indriveBandBelowPercent: below, indriveBandAbovePercent: above, indriveBandCuts: words.includes('cut'), ...(level ? { indriveBandLevel: level } : {}) };
   }
   const before = config.normalizePricingSettings({ ...settings, indriveBandBelowPercent: null, indriveBandAbovePercent: null });
   const after = config.normalizePricingSettings({ ...settings, ...change });

@@ -79,6 +79,7 @@ export {
   marketFareNgn, modelRatePerKmNgn, isRushHour, demandFactorForRatio,
   dayPeriodOf, premiumAt, premiumFor, DAY_PERIODS, PERIOD_PREMIUM_MAX_NGN,
   lagosClock, curveDay, curveValueAt, fitLincFigures, lincFareNgn, lincFullPriceNgn, underOuterCap, lincPeriodLifts, lincSlotOf, LINC_SLOTS, LINC_PERIOD_MIN_PRICES, LINC_SAMPLES_SEEN, lincZoneOf, lincZoneLifts, lincZoneListFrom, lincZoneUsed, lincSampleZone, LINC_ZONES, LINC_SHORT_KM, LINC_ZONE_MIN_PRICES, isNightHour, NIGHT_START, rainFactorOf, marketHighFrom, MARKET_HIGH_MAX, MARKET_HIGH_MIN_PRICES, RAIN_START, RAIN_LIFT_MAX, COMBINED_LIFT_MAX, quietMarketFareNgn, seedHourCurve, hourFactorAt, surgeFactorOf, HOUR_CURVE_MIN, HOUR_CURVE_MAX, WEEKEND_HOUR_CURVE_MAX, hourCurveMax, SURGE_MAX_LIMIT, SURGE_MIN_LIMIT,
+  indriveBandTripNgn, indriveBandOnlyLifts, indriveBandTableOf, indriveBandTableFrom, INDRIVE_BAND_LEVELS, INDRIVE_BAND_TABLES,
 } from './pricing';
 export { easterSunday, holidaysFor, holidayOn, upcomingHolidays } from './calendar';
 export type { Holiday } from './calendar';
@@ -86,7 +87,7 @@ export { fitHourCurve, MIN_PRICES_FOR_AN_HOUR, MIN_PRICES_FOR_A_WEEKEND_HOUR, MI
 export type { CurveEvidence, CurveEvidenceKind, HourCurveFit } from './hour-curve';
 export { getPricingMlModel, setPricingMlModel, scoreForest, rideChance, chooseFare, candidateFares, steadyDraw } from './pricing-ml';
 export type { PricingMlModel, MlTrip, FareChoice } from './pricing-ml';
-export type { SuggestedFare, PriceReason, RidePriceBreakdown, RideFeeBreakdown, PricingVersion, RateFactors, PricingSettings, PricingModel, MarketFormula, AreaFactors, DayPeriod, PremiumRange, TripPremium, HourCurve, DayKind, LincSample, Rain } from './pricing';
+export type { SuggestedFare, PriceReason, RidePriceBreakdown, RideFeeBreakdown, PricingVersion, RateFactors, PricingSettings, IndriveBandLevel, PricingModel, MarketFormula, AreaFactors, DayPeriod, PremiumRange, TripPremium, HourCurve, DayKind, LincSample, Rain } from './pricing';
 export {
   GoogleMapsRoutePlanner,
   planRouteWithTomTom,
