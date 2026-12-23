@@ -462,3 +462,38 @@ test('the gateway: a booked driver not coming, the rider hears their money is ba
     assert.match(push.body, /^Your driver can't make your .+ ride\. ₦[\d,]+ is back in your wallet\.$/);
   } finally { await redis.disconnect?.().catch?.(() => {}); }
 });
+
+test('Upcoming lists a booked ride with its driver and a ride still searching; one gone live or ended is left out', async () => {
+  const { handleListScheduledRidesRoute } = require('../apps/api-gateway/dist/http/ride.route.js');
+  const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.js');
+  const { riderId, s } = await bookedRide({ minutes: 180 });
+  const searching = await ride(riderId, { scheduledFor: new Date(Date.now() + 200 * MIN) });
+  const s2 = await forLater(riderId, searching.id, new Date(Date.now() + 200 * MIN));
+  const live = await ride(riderId, { scheduledFor: new Date(Date.now() + 10 * MIN), status: 'IN_PROGRESS' });
+  const s3 = await forLater(riderId, live.id, new Date(Date.now() + 10 * MIN));
+  const secret = 'test-secret-upcoming-scheduled-rides-0123456789';
+  const req = { headers: { authorization: `Bearer ${createLocalAccessToken(riderId, secret)}` } };
+  let body = '';
+  const res = { statusCode: 0, setHeader() {}, writeHead(code) { this.statusCode = code; return this; }, end(chunk) { body = String(chunk ?? ''); } };
+  await handleListScheduledRidesRoute(req, res, { jwtSecret: secret }, new URL('http://x/scheduled-rides?limit=20'));
+  const { items } = JSON.parse(body);
+  const ids = items.map((i) => i.id);
+  assert.ok(ids.includes(s.id) && ids.includes(s2.id) && !ids.includes(s3.id), JSON.stringify(ids));
+  const booked = items.find((i) => i.id === s.id);
+  assert.equal(booked.rideStatus, 'BOOKED');
+  assert.equal(booked.booking.driverName, 'Tunde');
+  assert.equal(booked.booking.agreedFareNgn, 5000);
+  assert.equal(items.find((i) => i.id === s2.id).rideStatus, 'MATCHING');
+});
+
+test('reminder pushes say whether the ride is live, so a tap opens the trip or where it waits', async () => {
+  const redis = await testRedis();
+  try {
+    const { r, d, riderId, at } = await bookedRide({ minutes: 10 });
+    const { deps, pushes } = gateway(redis);
+    await handleRideEvent({ eventType: 'SCHEDULED_RIDE_REMINDER', rideId: r.id, riderId, driverId: d.id, driverUserId: d.userId, scheduledFor: at.toISOString(), minutesLeft: 10, live: true, timestamp: new Date().toISOString() }, deps, new Map());
+    assert.equal(pushes.find((p) => p.userId === riderId).data.live, 'true');
+    assert.equal(pushes.find((p) => p.userId === d.userId).data.live, 'true');
+    assert.equal(pushes.find((p) => p.userId === d.userId).data.type, 'ride:scheduled_reminder');
+  } finally { await redis.disconnect?.().catch?.(() => {}); }
+});

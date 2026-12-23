@@ -933,7 +933,7 @@ async function pushDriver(
    * second event saying the same thing) is one banner, real news is another —
    * a new price, another driver booked, a later booking.
    */
-  message: { title: string; body: string; type: string; rideId: string; generation: string },
+  message: { title: string; body: string; type: string; rideId: string; generation: string; extra?: Record<string, string> },
 ): Promise<void> {
   const key = `push:driver:${message.rideId}:${driverUserId}:${message.type}:${message.generation}`;
   // Claimed before sending (atomic), so two events at once give one banner; given back if the send fails.
@@ -945,7 +945,7 @@ async function pushDriver(
     userId: driverUserId,
     title: message.title,
     body: message.body,
-    data: { type: message.type, rideId: message.rideId },
+    data: { ...message.extra, type: message.type, rideId: message.rideId },
     priority: 'high',
     timestamp: new Date().toISOString(),
   }).then(() => true, () => false);
@@ -1030,7 +1030,7 @@ async function firstOfferPush(deps: StartGatewayConsumerDeps, rideId: string): P
 async function tellAppRider(
   deps: StartGatewayConsumerDeps,
   riderId: string,
-  message: { title: string; body: string; type: string; rideId: string; inApp?: boolean },
+  message: { title: string; body: string; type: string; rideId: string; inApp?: boolean; extra?: Record<string, string> },
 ): Promise<void> {
   const timestamp = new Date().toISOString();
   await deps.publisher.publishNotificationEvent({
@@ -1039,7 +1039,7 @@ async function tellAppRider(
     userId: riderId,
     title: message.title,
     body: message.body,
-    data: { type: message.type, rideId: message.rideId },
+    data: { ...message.extra, type: message.type, rideId: message.rideId },
     priority: 'high',
     timestamp,
   }).catch(() => {});
@@ -1058,7 +1058,7 @@ async function tellAppRider(
 }
 
 /**
- * A ride for later sealed ahead (Timi, 23 Dec 2026): the rider chose this driver more than 30 min before pickup. The
+ * A ride for later sealed ahead (Timi, 23 Dec 2026): the rider chose this driver more than 15 min before pickup. The
  * search ends like a booking (every other driver told it is taken, the rider's offer count closed), but nothing goes
  * live: no trip code, no "on the way", and the driver keeps their other bids. Both are told, and the admins.
  */
@@ -1149,6 +1149,8 @@ async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extrac
     body: event.live ? `${driverFirst} is on the way.${car ? ` ${car}.` : ''}` : `${driverFirst} picks you up at ${clock}.${car ? ` ${car}.` : ''}`,
     type: 'ride:scheduled_reminder',
     rideId: event.rideId,
+    // Live (15 min out): the tap opens the trip; before that, where the ride waits.
+    extra: { live: event.live ? 'true' : 'false' },
   });
   void deps.registry.sendToUser(event.riderId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: m, scheduledFor: event.scheduledFor, live: event.live });
 
@@ -1163,6 +1165,7 @@ async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extrac
     type: 'ride:scheduled_reminder',
     rideId: event.rideId,
     generation: `reminder:${m}`,
+    extra: { live: event.live ? 'true' : 'false' },
   });
   void deps.registry.sendToUser(event.driverUserId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: m, scheduledFor: event.scheduledFor, live: event.live });
 

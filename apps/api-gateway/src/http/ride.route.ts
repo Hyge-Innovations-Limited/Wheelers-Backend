@@ -422,15 +422,18 @@ export async function handleListScheduledRidesRoute(
     const user = await authenticateHttpUser(req, deps.jwtSecret);
     const limit = parseLimit(url.searchParams.get("limit"));
     const cursor = url.searchParams.get("cursor") ?? undefined;
-    const rides = await scheduledRideClient.findByRider(user.id, limit, cursor);
-    // Its search started: where its ride stands, and who is booked when it is (Timi, 23 Dec 2026).
-    const items = await Promise.all(rides.map(async (ride) => {
+    const rides = await scheduledRideClient.findByRider(user.id, limit, cursor, { withStarted: true });
+    // Its search started: listed only while it is searching or BOOKED, with who is booked (Timi, 23 Dec 2026).
+    // One that went live, ended or was cancelled is on the ride's own screen and in history, as before.
+    const items = (await Promise.all(rides.map(async (ride) => {
       const item = mapScheduledRideItem(ride);
-      if (ride.status !== "DISPATCHED" || !ride.requestedRideId) return item;
+      if (ride.status !== "DISPATCHED") return item;
+      if (!ride.requestedRideId) return null;
       const live = await rideClient.findStanding(ride.requestedRideId).catch(() => null);
-      const booking = live?.status === "BOOKED" ? await bookedView(ride.requestedRideId).catch(() => null) : null;
-      return { ...item, rideStatus: live?.status ?? null, ...(booking ? { booking } : {}) };
-    }));
+      if (!live || !["BOOKED", "REQUESTED", "MATCHING"].includes(live.status)) return null;
+      const booking = live.status === "BOOKED" ? await bookedView(ride.requestedRideId).catch(() => null) : null;
+      return { ...item, rideStatus: live.status, ...(booking ? { booking } : {}) };
+    }))).filter((item): item is NonNullable<typeof item> => item !== null);
 
     sendJson(res, 200, {
       items,
@@ -530,6 +533,8 @@ function serializeRideDetail(ride: RideWithDriver) {
     riderId: ride.riderId,
     driverId: ride.driverId ?? null,
     paymentMethod: ride.paymentMethod,
+    // A ride for later (23 Dec 2026): the app hides Cash and says when.
+    ...(ride.scheduledFor ? { scheduledFor: ride.scheduledFor.toISOString() } : {}),
     pickup: { lat: ride.pickupLat, lng: ride.pickupLng, address: ride.pickupAddress },
     destination: { lat: ride.destLat, lng: ride.destLng, address: ride.destAddress },
     stops: ride.routeStops.map((stop) => ({

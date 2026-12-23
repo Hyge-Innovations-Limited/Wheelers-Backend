@@ -84,11 +84,19 @@ export const scheduledRideClient = {
       },
     }),
 
-  findByRider: (riderId: string, limit = 20, cursor?: string) =>
+  /** withStarted: also rides for later whose search began and whose pickup is still ahead (a BOOKED one waits there). */
+  findByRider: (riderId: string, limit = 20, cursor?: string, options?: { withStarted?: boolean }) =>
     prisma.scheduledRide.findMany({
       where: {
         riderId,
-        status: { in: [ScheduledRideStatus.SCHEDULED, ScheduledRideStatus.DISPATCHING] },
+        ...(options?.withStarted
+          ? {
+              OR: [
+                { status: { in: [ScheduledRideStatus.SCHEDULED, ScheduledRideStatus.DISPATCHING] } },
+                { status: ScheduledRideStatus.DISPATCHED, scheduledFor: { gt: new Date() } },
+              ],
+            }
+          : { status: { in: [ScheduledRideStatus.SCHEDULED, ScheduledRideStatus.DISPATCHING] } }),
       },
       orderBy: { scheduledFor: 'asc' },
       take: limit,
