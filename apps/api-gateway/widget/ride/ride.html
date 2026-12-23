@@ -104,6 +104,7 @@
         <span class="plan-label" aria-hidden="true">FROM</span>
         <input id="plan-from" data-plan-input="pickup" autocomplete="off" autocapitalize="words" enterkeyhint="search" placeholder="Search pickup" aria-label="From">
         <button class="plan-clear" type="button" data-plan-clear="pickup" aria-label="Clear pickup" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></svg></button>
+        <button class="plan-map" type="button" data-plan-map="pickup" aria-label="Pick pickup on the map" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5L3.5 6.8v12.7L9 17.2l6 2.3 5.5-2.3V4.5L15 6.8z"/><path d="M9 4.5v12.7M15 6.8v12.7"/></svg></button>
       </div>
       <div class="plan-line" data-plan-line="pickup"></div>
       <div id="plan-stops"></div>
@@ -112,6 +113,7 @@
         <span class="plan-label" aria-hidden="true">TO</span>
         <input id="plan-to" data-plan-input="destination" autocomplete="off" autocapitalize="words" enterkeyhint="search" placeholder="Where are you going?" aria-label="To">
         <button class="plan-clear" type="button" data-plan-clear="destination" aria-label="Clear destination" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 9l6 6M15 9l-6 6"/></svg></button>
+        <button class="plan-map" type="button" data-plan-map="destination" aria-label="Pick destination on the map" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5L3.5 6.8v12.7L9 17.2l6 2.3 5.5-2.3V4.5L15 6.8z"/><path d="M9 4.5v12.7M15 6.8v12.7"/></svg></button>
       </div>
       <div class="plan-line last" data-plan-line="destination"></div>
     </div>
@@ -120,6 +122,27 @@
     <div class="notice bad" id="plan-err" hidden></div>
     <div class="plan-foot">
       <button class="btn primary" type="button" id="plan-go">Continue</button>
+    </div>
+    <!-- Pick on the map, as the app's components/rider/map-pin-picker.tsx: the map moves under a fixed pin. -->
+    <div class="pin-pick" id="pin-pick" hidden>
+      <div id="pin-map" class="map" aria-label="Map"></div>
+      <div class="pin-centre" aria-hidden="true">
+        <svg class="pin-mark" viewBox="0 0 24 24"><path d="M12 22.5s-7.5-6.6-7.5-12.6a7.5 7.5 0 0 1 15 0c0 6-7.5 12.6-7.5 12.6z"/><circle cx="12" cy="9.9" r="2.8"/></svg>
+        <span class="pin-shadow"></span>
+      </div>
+      <div class="pin-top">
+        <button class="pin-round" type="button" id="pin-close" aria-label="Close the map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <div class="pin-card" aria-live="polite">
+          <span class="label-caps" id="pin-label">PICKUP</span>
+          <div class="pin-finding" id="pin-finding"><span class="spinner orange"></span><span>Finding the place…</span></div>
+          <div class="pin-name" id="pin-name" hidden>Move the map to the place</div>
+        </div>
+      </div>
+      <div class="pin-bottom">
+        <button class="pin-round pin-locate" type="button" id="pin-locate" aria-label="Go to where I am" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></button>
+        <p class="pin-outside" id="pin-outside" hidden>Wheelers is only in Lagos for now.</p>
+        <button class="btn primary" type="button" id="pin-go" disabled>Confirm pickup</button>
+      </div>
     </div>
   </section>
 

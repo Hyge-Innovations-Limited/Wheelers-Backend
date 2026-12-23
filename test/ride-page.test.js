@@ -761,6 +761,47 @@ test('Use my current location: the phone\'s position comes back as a place, and 
   }
 });
 
+test('pick on the map: the spot under the pin comes back with our name for it, and whether it is in Lagos', async () => {
+  const { deps } = world();
+  const rider = await makeRider(0);
+  const asked = [];
+  global.fetch = async (url) => {
+    asked.push(String(url));
+    if (String(url).includes('/near?')) return { ok: true, json: async () => ({ place: null, area: { name: 'Yaba' } }) };
+    if (String(url).includes('/nearest/v1/')) return { ok: true, json: async () => ({ code: 'Ok', waypoints: [{ name: 'Herbert Macaulay Way', distance: 4 }] }) };
+    throw new Error('not expected: ' + url);
+  };
+  try {
+    const spot = await call(deps, rider, 'GET', '/ride-page/spot?lat=6.5095&lng=3.3711');
+    assert.equal(spot.status, 200, JSON.stringify(spot.body));
+    assert.deepEqual(spot.body, { place: { lat: 6.5095, lng: 3.3711, address: 'Herbert Macaulay Way, Yaba', name: 'Herbert Macaulay Way', area: 'Yaba' }, inArea: true });
+    assert.equal(asked.some((u) => u.includes('googleapis')), false, 'ours names it: Google is not asked');
+    assert.equal((await call(deps, rider, 'GET', '/ride-page/spot?lat=7.1475&lng=3.3619')).body.inArea, false);
+    assert.equal((await call(deps, rider, 'GET', '/ride-page/spot?lat=51.5&lng=-0.12')).body.code, 'PLACE_INVALID');
+    // Nothing names it: no place, and the page shows the spot by its numbers.
+    global.fetch = async () => { throw new Error('down'); };
+    const nameless = await call(deps, rider, 'GET', '/ride-page/spot?lat=6.5095&lng=3.3711');
+    assert.equal(nameless.status, 200);
+    assert.equal(nameless.body.place, null);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+test('a pin moved along the same street (the same words, another point) is planned again', async () => {
+  const { deps, redis } = world();
+  const planned = [];
+  deps.routePlanner = { planRoute: async (input) => { planned.push(input); return { distanceKm: 8.2, durationSeconds: 1500, suggestedFareNgn: 4100, minOfferNgn: 3700, ratePerKmNgn: 350, geometry: { coordinates: [], bounds: { northEast: PLACE_A, southWest: PLACE_B } } }; } };
+  const rider = await makeRider(10_000);
+  await call(deps, rider, 'POST', '/ride-page/route', { pickup: PLACE_A, destination: PLACE_B });
+  await call(deps, rider, 'POST', '/ride-page/route', { pickup: PLACE_A, destination: PLACE_B });
+  assert.equal(planned.length, 1, 'the very same trip plans nothing');
+  const moved = { ...PLACE_B, lat: PLACE_B.lat + 0.002 };
+  await call(deps, rider, 'POST', '/ride-page/route', { pickup: PLACE_A, destination: moved });
+  assert.equal(planned.length, 2);
+  assert.equal((await bidState.getPendingRoute(redis, rider)).destLat, moved.lat);
+});
+
 test('backing out of adding money for a driver: that driver is no longer theirs to pay for', async () => {
   const { deps, redis } = world();
   const rider = await makeRider(0);

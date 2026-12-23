@@ -272,6 +272,7 @@
   var ICON_LOCATE = ['M12 2v3M12 19v3M2 12h3M19 12h3', 'M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z'];
   var ICON_CHEVRON = ['M9 6l6 6-6 6'];
   var ICON_TRASH = ['M5 7h14', 'M10 4h4', 'M7 7l1 12.5h8L17 7', 'M10.5 10.5v6M13.5 10.5v6'];
+  var ICON_MAP = ['M9 4.5L3.5 6.8v12.7L9 17.2l6 2.3 5.5-2.3V4.5L15 6.8z', 'M9 4.5v12.7M15 6.8v12.7'];
 
   /** "Timilehin Olowu" → "TO", as the app's avatar shows a name. */
   function initials(name) {
@@ -480,6 +481,7 @@
   function hideMaps() {
     ['home-map-wrap', 'find-map-wrap', 'map-card'].forEach(function (id) { W.show(W.$(id), false); });
     closeFind();
+    if (typeof leavePin === 'function') leavePin();
     var offers = document.querySelector('section[data-view="offers"]');
     if (offers) offers.classList.remove('with-map');
   }
@@ -820,6 +822,13 @@
       var open = openSheetId();
       if (open) { try { history.pushState({ sheet: open, depth: nav.length }, ''); } catch (e) { /* ignore */ } }
       return;
+    }
+    // Back with the map open (Plan your trip's pick on the map): the map goes, and a spot confirmed on it fills its field.
+    if (typeof pinOpen === 'function') {
+      var toPin = Boolean(event.state && event.state.pin);
+      if (pinOpen() && !toPin) { pinClosed(); onScreenEntry(event.state); return; }
+      // A forward swipe onto the map's old entry: nothing to show.
+      if (toPin && !pinOpen()) { try { history.replaceState(navEntry(), ''); } catch (e) { /* ignore */ } return; }
     }
     var toSheet = Boolean(event.state && event.state.sheet);
     // Back with a sheet open: the sheet goes, as its Back/Keep button would.
@@ -1296,6 +1305,15 @@
       remove.appendChild(icon(ICON_TRASH));
       remove.addEventListener('click', function () { removeStop(index); });
       row.appendChild(remove);
+      var onMap = el('button', 'plan-map');
+      onMap.type = 'button';
+      onMap.setAttribute('data-plan-map', field);
+      onMap.setAttribute('aria-label', 'Pick stop ' + (index + 1) + ' on the map');
+      onMap.appendChild(icon(ICON_MAP));
+      onMap.addEventListener('click', function () { openPin(field); });
+      W.show(onMap, mapsUsable());
+      row.classList.toggle('has-map', mapsUsable());
+      row.appendChild(onMap);
       holder.appendChild(row);
       var line = el('div', 'plan-line');
       line.setAttribute('data-plan-line', field);
@@ -1365,6 +1383,13 @@
       var input = inputFor(field);
       var clear = document.querySelector('[data-plan-clear="' + field + '"]');
       if (clear) W.show(clear, input.value.length > 0 && !input.disabled);
+      // Pick on the map: only with a map to show; never on the pickup of a trip under way.
+      var onMap = document.querySelector('[data-plan-map="' + field + '"]');
+      if (onMap) {
+        var mapShown = mapsUsable() && !input.disabled;
+        W.show(onMap, mapShown);
+        if (onMap.parentNode) onMap.parentNode.classList.toggle('has-map', mapShown);
+      }
       var line = document.querySelector('[data-plan-line="' + field + '"]');
       if (line) line.classList.toggle('active', plan.active === field);
     });
@@ -1557,6 +1582,160 @@
       inputFor(field).value = '';
       focusField(field);
     });
+  });
+
+  /* ── pick on the map (as the app's components/rider/map-pin-picker.tsx) ─────
+   * The map moves under a fixed pin; once it is still the spot is named (/ride-page/spot, the app's names), and
+   * Confirm makes it the field's place, its exact point. Over Plan your trip, with one history entry of its own
+   * ({ pin: true }), so the phone's Back closes it. */
+  var pin = { open: false, field: null, map: null, centre: null, moving: false, naming: false, place: null, inArea: null, error: null, seq: 0, timer: null, chosen: null };
+  var PIN_NAME_MS = 350;   // the map still this long: the name is asked
+  var PIN_ZOOM = 17;
+  function mapsUsable() { return Boolean(mapsKey) && !mapsOff(); }
+  function pinOpen() { return Boolean(pin && pin.open); }
+  function pinKind(field) { return field === 'pickup' ? 'pickup' : field === 'destination' ? 'destination' : 'stop'; }
+
+  function openPin(field) {
+    if (!mapsUsable() || pinOpen() || !local.plan) return;
+    // A search on its way was for the words in the field the map now fills.
+    clearTimeout(planTimer);
+    plan.seq++;
+    plan.searching = false;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    var start = fieldPlace(field) || (field !== 'pickup' && plan.pickup) || loc.pos || HOME_CENTER;
+    pin.field = field;
+    pin.centre = { lat: start.lat, lng: start.lng };
+    pin.moving = false;
+    pin.place = null;
+    pin.inArea = null;
+    pin.error = null;
+    pin.chosen = null;
+    var kind = pinKind(field);
+    W.$('pin-label').textContent = kind.toUpperCase();
+    W.$('pin-go').textContent = 'Confirm ' + kind;
+    W.$('pin-pick').classList.toggle('for-pickup', field === 'pickup');
+    W.show(W.$('pin-locate'), Boolean(loc.pos));
+    pin.open = true;
+    W.show(W.$('pin-pick'), true);
+    try { history.pushState({ view: 'plan', depth: nav.length, pin: true }, ''); } catch (e) { /* ignore */ }
+    track('map_pin_opened', { field: isStop(field) ? 'stop' : field });
+    pinNameSoon();
+    withMaps(function (g) {
+      if (!pinOpen()) return;
+      if (!pin.map) {
+        pin.map = makeMap(g, W.$('pin-map'), pin.centre, PIN_ZOOM);
+        pin.map.addListener('dragstart', pinMoving);
+        pin.map.addListener('zoom_changed', pinMoving);
+        pin.map.addListener('idle', function () {
+          if (!pinOpen()) return;
+          var at = pin.map.getCenter();
+          if (!at) return;
+          var next = { lat: at.lat(), lng: at.lng() };
+          var same = pin.centre && Math.abs(next.lat - pin.centre.lat) < 1e-7 && Math.abs(next.lng - pin.centre.lng) < 1e-7;
+          pin.moving = false;
+          pin.centre = next;
+          if (!same || (!pin.place && !pin.naming && !pin.error)) pinNameSoon();
+          else drawPin();
+        });
+      } else {
+        pin.map.setZoom(PIN_ZOOM);
+        pin.map.setCenter(pin.centre);
+      }
+    });
+  }
+
+  function pinMoving() {
+    if (!pinOpen() || pin.moving) return;
+    clearTimeout(pin.timer);
+    pin.seq++;   // a name on its way is for where the map was
+    pin.moving = true;
+    pin.naming = false;
+    pin.place = null;
+    pin.error = null;
+    drawPin();
+  }
+
+  function pinNameSoon() {
+    clearTimeout(pin.timer);
+    var seq = ++pin.seq;
+    var at = pin.centre;
+    pin.naming = true;
+    pin.place = null;
+    pin.error = null;
+    drawPin();
+    pin.timer = setTimeout(function () {
+      api('GET', '/ride-page/spot?lat=' + encodeURIComponent(at.lat) + '&lng=' + encodeURIComponent(at.lng)).then(function (answer) {
+        if (seq !== pin.seq) return;
+        var found = answer && answer.place && answer.place.address ? answer.place : null;
+        pin.inArea = answer && typeof answer.inArea === 'boolean' ? answer.inArea : null;
+        // Nothing names it: still the spot, by its numbers (as the app's), never "Current location".
+        pin.place = found
+          ? { lat: at.lat, lng: at.lng, address: found.address, name: found.name, area: found.area }
+          : { lat: at.lat, lng: at.lng, address: 'Pinned spot (' + at.lat.toFixed(4) + ', ' + at.lng.toFixed(4) + ')', name: 'Pinned spot' };
+      }).catch(function (error) {
+        if (linkDead(error)) return dead(error);
+        if (seq !== pin.seq) return;
+        pin.place = null;
+        pin.error = (error && error.message) || 'Could not find this place. Move the map a little.';
+      }).then(function () {
+        if (seq !== pin.seq) return;
+        pin.naming = false;
+        drawPin();
+      });
+    }, PIN_NAME_MS);
+  }
+
+  function drawPin() {
+    var finding = pin.moving || pin.naming;
+    W.$('pin-pick').classList.toggle('moving', pin.moving);
+    W.show(W.$('pin-finding'), finding);
+    var name = W.$('pin-name');
+    W.show(name, !finding);
+    name.textContent = pin.error || (pin.place ? pin.place.address : 'Move the map to the place');
+    name.classList.toggle('bad', Boolean(pin.error));
+    var outside = !finding && Boolean(pin.place) && pin.inArea === false;
+    W.show(W.$('pin-outside'), outside);
+    // Confirm: the map still, the spot named, inside Lagos.
+    W.$('pin-go').disabled = finding || !pin.place || pin.inArea === false;
+  }
+
+  /** Close the map: through its history entry when it is on top, so the phone's Back and the arrow agree. */
+  function leavePin() {
+    if (!pinOpen()) return;
+    if (history.state && history.state.pin) { try { history.back(); return; } catch (e) { /* below */ } }
+    pinClosed();
+  }
+  /** The map goes; a spot confirmed on it fills its field, as a place picked from the list would. */
+  function pinClosed() {
+    clearTimeout(pin.timer);
+    pin.seq++;
+    pin.moving = false;
+    pin.naming = false;
+    pin.open = false;
+    W.show(W.$('pin-pick'), false);
+    var chosen = pin.chosen;
+    pin.chosen = null;
+    if (!chosen || !local.plan || shownView !== 'plan') return;
+    // Its stop was taken off meanwhile: nothing to fill.
+    if (isStop(chosen.field) && !(Number(chosen.field) < plan.stops.length)) return;
+    plan.active = chosen.field;
+    pickPlace(chosen.place, true);
+  }
+
+  W.$('pin-close').addEventListener('click', leavePin);
+  W.$('pin-go').addEventListener('click', function () {
+    if (W.$('pin-go').disabled || !pin.place || pin.moving || pin.naming) return;
+    pin.chosen = { field: pin.field, place: pin.place };
+    track('map_pin_confirmed', { field: isStop(pin.field) ? 'stop' : pin.field, named: pin.place.name !== 'Pinned spot' });
+    leavePin();
+  });
+  W.$('pin-locate').addEventListener('click', function () {
+    if (!pin.map || !loc.pos) return;
+    pinMoving();
+    pin.map.panTo(loc.pos);
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-plan-map]'), function (button) {
+    button.addEventListener('click', function () { openPin(button.getAttribute('data-plan-map')); });
   });
 
   function searchPlaces(field, query) {
@@ -4900,6 +5079,7 @@
       W.showOnly(view);
       document.body.classList.toggle('on-home', view === 'idle');
       if (view !== 'offers') closeFind();
+      if (view !== 'plan' && pinOpen()) { pin.chosen = null; pinClosed(); }
     }
     if (view === 'idle') drawHome(state, changed);
     else if (view === 'plan') drawPlan();

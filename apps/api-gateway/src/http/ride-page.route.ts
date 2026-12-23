@@ -14,7 +14,7 @@ import { createWalletPageToken, PageLinkExpiredError, RIDE_PAGE_TOKEN_TTL_SECOND
 import type { Queue } from 'bullmq';
 import { buildScheduledRideJobId, parseScheduledFor } from './ride.route';
 import { placeLocation, suggestPlaces } from './ride-page-places';
-import { addressOf, areaLine, placeById, searchPlaces as findOurPlaces, searchProvider } from '../places/lookup';
+import { addressOf, areaLine, nameForSpot, placeById, searchPlaces as findOurPlaces, searchProvider } from '../places/lookup';
 import { WHEELERS_NUMBER } from '../whatsapp/referral';
 import { extractBearerToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
@@ -137,6 +137,7 @@ const EVENTS_BODY_MAX_BYTES = 128 * 1024;
  *   GET  /ride-page/open/:code                  the start template's button: a one-time code, on to the page with a fresh link
  *   POST /ride-page/notice/seen   { id }        Home's one line (state.notice) was seen
  *   GET  /ride-page/where?lat=&lng=             the rider's position as a place (Use my current location)
+ *   GET  /ride-page/spot?lat=&lng=              the spot under the map's pin as a place (pick on the map), as the app's /places/reverse
  *   POST /ride-page/route         { pickup, destination, stops? }   plan the trip (from Home) or change it before pricing it
  *   POST /ride-page/edit-trip                   go back from the search to the trip: the search stops,
  *                                               the trip comes back to Set your price to change
@@ -1200,6 +1201,34 @@ async function handleWhere(req: IncomingMessage, res: ServerResponse, deps: Ride
   sendJson(res, 200, { place: address ? { lat, lng, address, name: (name ?? address).trim(), area: rest.join(',').trim() } : null, inArea });
 }
 
+/* ── GET /ride-page/spot ──────────────────────────────────────────────── */
+
+/** A rider dragging the map: one name each time it stops, as the app's /places/reverse allows. */
+const SPOTS_A_MINUTE = 120;
+
+/**
+ * The spot under the map's pin as a place (Timi, 23 Dec 2026: pick on the map, as the app). Our name for it
+ * (places/lookup.ts nameForSpot, as the app's), else Google's with SEARCH_PROVIDER=google; place null when nothing names it.
+ */
+async function handleSpot(req: IncomingMessage, res: ServerResponse, deps: RidePageRouteDeps, url: URL): Promise<void> {
+  const userId = authenticate(req, deps);
+  if (!placesLookupOn(deps)) throw new PageError('Search for the place instead.', 503, 'EDIT_OFF');
+  const lat = Number(url.searchParams.get('lat'));
+  const lng = Number(url.searchParams.get('lng'));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 3 || lat > 14.5 || lng < 2 || lng > 15) {
+    throw new PageError('Search for the place instead.', 400, 'PLACE_INVALID');
+  }
+  if (await overLimit(deps.redisClient, `ride-page:spot:${userId}`, SPOTS_A_MINUTE, 60)) {
+    throw new PageError('Too many lookups at once. Wait a moment and try again.', 429, 'TOO_MANY');
+  }
+  const inArea = !firstOutsideServiceArea([{ lat, lng }]);
+  const address = searchProvider() === 'own'
+    ? ((await nameForSpot(lat, lng, userId).catch(() => null)) ?? '')
+    : ((await reverseGeocode(deps.googleMapsApiKey ?? '', lat, lng, userId).catch(() => null))?.formattedAddress ?? '');
+  const [name, ...rest] = address.split(',');
+  sendJson(res, 200, { place: address ? { lat, lng, address, name: (name ?? address).trim(), area: rest.join(',').trim() } : null, inArea });
+}
+
 /* ── GET /ride-page/suggest?q=&session=  ·  GET /ride-page/place?id=&session= ── */
 
 /** Google's session token, made by the page for one search (typing, then the pick). */
@@ -1305,8 +1334,12 @@ async function handleRoute(req: IncomingMessage, res: ServerResponse, deps: Ride
   checkTrip(pickup, destination, stops);
 
   const before = trip?.stops ?? [];
+  // The same words and the same point: a pin moved along the same street (pick on the map) is a new trip.
+  const samePoint = (a: { lat: number; lng: number }, b: { lat: number; lng: number }): boolean =>
+    Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lng - b.lng) < 1e-6;
   const unchanged = trip !== null && trip.pickupAddress === pickup.address && trip.destAddress === destination.address
-    && before.length === stops.length && stops.every((stop, index) => stop.address === before[index]!.address);
+    && samePoint(pickup, { lat: trip.pickupLat, lng: trip.pickupLng }) && samePoint(destination, { lat: trip.destLat, lng: trip.destLng })
+    && before.length === stops.length && stops.every((stop, index) => stop.address === before[index]!.address && samePoint(stop, before[index]!));
   if (!unchanged) {
     const planned = await deps.routePlanner.planRoute({ origin: pickup, destination, ...(stops.length ? { stops } : {}) }).catch(() => null);
     if (!planned) throw new PageError('We could not find a driving route through those places. Check them and try again.', 422, 'NO_ROUTE');
@@ -2112,6 +2145,7 @@ const ROUTES: Record<string, { method: 'GET' | 'POST'; run: Handler }> = {
   '/ride-page/scheduled': { method: 'GET', run: handleScheduledList },
   '/ride-page/route': { method: 'POST', run: handleRoute },
   '/ride-page/where': { method: 'GET', run: handleWhere },
+  '/ride-page/spot': { method: 'GET', run: handleSpot },
   '/ride-page/edit-trip': { method: 'POST', run: handleEditTrip },
   '/ride-page/events': { method: 'POST', run: handleEvents },
   '/ride-page/topup': { method: 'GET', run: handleTopup },
