@@ -91,7 +91,8 @@ export const adminMetricsClient = {
     const role = options.role ?? 'all';
     const q = options.q?.trim();
 
-    const filters: Prisma.Sql[] = [Prisma.sql`u.id <> ${PLATFORM_USER_ID}`];
+    // Test and staff accounts (User.hiddenFromAdmin, npm run users:hide) are left out of the list and every count.
+    const filters: Prisma.Sql[] = [Prisma.sql`u.id <> ${PLATFORM_USER_ID}`, Prisma.sql`u."hiddenFromAdmin" = false`];
     if (role === 'driver') filters.push(Prisma.sql`d.id IS NOT NULL`);
     else if (role === 'rider') filters.push(Prisma.sql`d.id IS NULL`);
     if (options.device === 'computer') {
