@@ -8,6 +8,7 @@ import { supportDeskAllows } from '../admin/support-desk';
 import { deviceLabel, effectiveAccess, isAdminSwitch, switchFor, type AdminAccess, type AdminSwitch } from '../admin/access';
 import { activeGrants, grantCovers, useGrant, userIdInPath } from '../admin/access-requests';
 import { authenticatorRequired, signTicket } from '../admin/authenticator';
+import { watermarkFor } from '../admin/watermark';
 import { notifyAdminsLater } from '../admin/push';
 
 /** Who is asking: their ID (null for the bootstrap key), name, role and switches (admin/access). */
@@ -106,6 +107,7 @@ export async function sendAdminLogin(
       name: admin.name,
       role: admin.role,
       markCode: adminMarkCode(admin.id, jwtSecret),
+      watermark: watermarkFor(admin.username),
       access: effectiveAccess(admin.role, admin.access),
       ...adminSecurity(admin),
     },

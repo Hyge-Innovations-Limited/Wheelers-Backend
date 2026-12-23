@@ -7,6 +7,7 @@ import { ACCESS_GRANT_MS, forgetGrants } from '../admin/access-requests';
 import { adminSecurity, forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 import { notifyAdminsLater } from '../admin/push';
+import { watermarkFor } from '../admin/watermark';
 
 interface TeamDeps {
   adminApiKey: string;
@@ -55,6 +56,8 @@ export async function handleAdminTeamRoute(req: IncomingMessage, res: ServerResp
       // Asking for access (admin/access-requests): what an owner allowed for now, and what is still waiting.
       ...(auth.adminId && auth.role !== 'OWNER' ? await myAccessRequests(auth.adminId) : { grants: [], pending: [] }),
       markCode: auth.adminId ? adminMarkCode(auth.adminId, deps.jwtSecret) : null,
+      // The visible watermark with their name (admin/watermark.ts, ADMIN_WATERMARK).
+      watermark: watermarkFor(admin?.username),
       // The authenticator app and a password to change (admin-authenticator.route).
       ...(admin ? adminSecurity(admin) : { authenticator: false, mustSetUpAuthenticator: false, mustChangePassword: false }),
     });
