@@ -460,7 +460,7 @@ export const adminMetricsClient = {
             COUNT(*) FILTER (WHERE role IN ('RIDER', 'BOTH'))::int                 AS riders,
             COUNT(*) FILTER (WHERE "riderKycStatus" = 'VERIFIED')::int             AS "kycVerified"
           FROM "User"
-          WHERE id <> ${PLATFORM_USER_ID}
+          WHERE id <> ${PLATFORM_USER_ID} AND "hiddenFromAdmin" = false
         `,
         prisma.$queryRaw<Array<Record<string, number>>>`
           SELECT
@@ -471,6 +471,7 @@ export const adminMetricsClient = {
             COUNT(*) FILTER (WHERE "createdAt" >= ${d30})::int           AS last30d
           FROM "Driver" d
           JOIN "User" u ON u.id = d."userId"
+          WHERE u."hiddenFromAdmin" = false
         `,
         prisma.$queryRaw<Array<Record<string, unknown>>>`
           SELECT
@@ -529,7 +530,8 @@ export const adminMetricsClient = {
           FROM "WithdrawalRequest"
           GROUP BY status
         `,
-        prisma.driverKycSubmission.count({ where: { status: 'SUBMITTED' } }),
+        // People counts skip test and staff accounts (User.hiddenFromAdmin); rides and money stay whole, to match the ledger.
+        prisma.driverKycSubmission.count({ where: { status: 'SUBMITTED', driver: { user: { hiddenFromAdmin: false } } } }),
         // Requests that died before any driver took them. `driverId IS NULL` is
         // the honest test: a cancelReason is free text and cannot be counted on.
         prisma.$queryRaw<Array<Record<string, number>>>`

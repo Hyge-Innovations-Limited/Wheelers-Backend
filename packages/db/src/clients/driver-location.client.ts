@@ -192,7 +192,8 @@ export const driverLocationClient = {
       await prisma.driver.findMany({
         where: {
           // Deleted accounts are anonymised in place; this prefix is their marker.
-          user: { NOT: { privyDid: { startsWith: 'deleted:' } } },
+          // Test and staff accounts (User.hiddenFromAdmin, npm run users:hide) are left off the map.
+          user: { NOT: { privyDid: { startsWith: 'deleted:' } }, hiddenFromAdmin: false },
           OR: [{ lat: { not: null } }, { standbyLat: { not: null } }],
         },
         select: driverForMap,

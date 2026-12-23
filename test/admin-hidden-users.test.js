@@ -61,3 +61,23 @@ test('users:hide matches by phone shape, email and name, and writes only with --
   assert.equal((await prisma.user.findUnique({ where: { id: a.id } })).hiddenFromAdmin, false);
   assert.match(hide('nobody-here@example.test'), /No account for nobody-here@example.test/);
 });
+
+test('Overview people counts and the Live map skip hidden accounts', async () => {
+  const { driverLocationClient } = require('@wheleers/db');
+  const before = await adminMetricsClient.overview();
+  const shown = await driver('Map Real', { phone: '+2348000000001' });
+  const hidden = await driver('Map Fake', { hiddenFromAdmin: true });
+  await prisma.driver.updateMany({ where: { userId: { in: [shown.id, hidden.id] } }, data: { lat: 6.5, lng: 3.38, lastSeenAt: new Date() } });
+  await prisma.driverKycSubmission.create({ data: { driver: { connect: { userId: hidden.id } }, status: 'SUBMITTED' } });
+
+  const after = await adminMetricsClient.overview();
+  assert.equal(after.users.total - before.users.total, 1);
+  assert.equal(after.drivers.total - before.drivers.total, 1);
+  assert.equal(after.drivers.approved - before.drivers.approved, 1);
+  assert.equal(after.drivers.pendingKyc, before.drivers.pendingKyc);
+
+  const map = (await driverLocationClient.listForMap()).map((row) => row.userId);
+  assert.ok(map.includes(shown.id));
+  assert.ok(!map.includes(hidden.id));
+  await prisma.driverKycSubmission.deleteMany({ where: { driver: { userId: hidden.id } } });
+});
