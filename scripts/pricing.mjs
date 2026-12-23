@@ -66,8 +66,9 @@
 //   npm run pricing linc percent 8 12        aim 8% over Linc's price; the ceiling never under 12% over it
 //   npm run pricing linc below 3 | off       never more than 97% of Linc's price for the trip (3% under it)
 //   npm run pricing indrive guide on [-200..200] | off   suggest inDrive's one-click price (its figures), ± that
-//   npm run pricing indrive band 5 8 [save]  never more than 5% under inDrive nor 8% over it, last of all (shows the
-//                                            prices before and after; "save" uses it). indrive band off: back to before
+//   npm run pricing indrive band 5 8 [save]  never more than 5% under inDrive, last of all; only lifts, no trip under
+//                                            today (shows the prices before and after; "save" uses it). indrive band off: back to before
+//   npm run pricing indrive band 5 8 cut [save]   the same, and over 8% above inDrive is brought down too
 //   npm run pricing indrive band figures 4200 425 4   inDrive's figures for the band: base, per km, per minute
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
 //   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
@@ -330,7 +331,7 @@ async function model(turnOn) {
   await save(() => ({ modelOn: turnOn }), (s) => `Model is now ${s.modelOn ? 'ON' : 'off'}.`);
 }
 
-const bandSaid = (s) => `${s.indriveBandBelowPercent === null ? 'off' : `never more than ${s.indriveBandBelowPercent}% under inDrive nor ${s.indriveBandAbovePercent}% over it, last of all`}; its inDrive figures base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute`;
+const bandSaid = (s) => `${s.indriveBandBelowPercent === null ? 'off' : `never more than ${s.indriveBandBelowPercent}% under inDrive${s.indriveBandCuts ? ` nor ${s.indriveBandAbovePercent}% over it` : ' (only lifts: no trip under today)'}, last of all`}; inDrive's price ${s.indriveBandTable.length >= 2 ? `by km: ${s.indriveBandTable.map((p) => `${p.km} km ${naira(p.priceNgn)}`).join(', ')}` : `base ${naira(s.indriveBand.baseNgn)}, ${naira(s.indriveBand.perKmNgn)} a km, ${naira(s.indriveBand.perMinuteNgn)} a minute`}`;
 
 /**
  * npm run pricing indrive band 5 8 [save] | band figures BASE KM MINUTE [save] | band off
@@ -352,7 +353,8 @@ async function indriveBand() {
     const below = number(words[0], 'how far under inDrive, in %');
     const above = number(words[1], 'how far over inDrive, in %');
     if (!(below <= 50 && above <= 100)) throw new Error('Say how far under (0 to 50%) and over (0 to 100%) inDrive: npm run pricing indrive band 5 8');
-    change = { indriveBandBelowPercent: below, indriveBandAbovePercent: above };
+    // "cut": over inDrive + ABOVE is brought down too; without it the band only lifts (no trip under today).
+    change = { indriveBandBelowPercent: below, indriveBandAbovePercent: above, indriveBandCuts: words[2] === 'cut' };
   }
   const before = config.normalizePricingSettings({ ...settings, indriveBandBelowPercent: null, indriveBandAbovePercent: null });
   const after = config.normalizePricingSettings({ ...settings, ...change });
@@ -371,7 +373,7 @@ async function indriveBand() {
   };
   const pct = (a, b) => `${a >= b ? '+' : ''}${Math.round((a / b - 1) * 100)}%`;
   for (const h of [10, 15, 18]) {
-    console.log(`A weekday at ${String(h).padStart(2, '0')}:00, clear road: ${after.indriveBandBelowPercent}% under to ${after.indriveBandAbovePercent}% over inDrive`);
+    console.log(`A weekday at ${String(h).padStart(2, '0')}:00, clear road: never more than ${after.indriveBandBelowPercent}% under inDrive${after.indriveBandCuts ? `, nor ${after.indriveBandAbovePercent}% over it` : ', never under today'}`);
     console.table([2, 3, 4.1, 6, 9, 13.7, 16.4, 20.6, 25, 34.5, 45].map((km) => {
       const was = quote(before, km, h); const now = quote(after, km, h);
       return { km, minutes: minutesFor(km), inDrive: naira(now.indriveBandNgn), was: naira(was.suggestedFareNgn), wasVsInDrive: pct(was.suggestedFareNgn, now.indriveBandNgn), now: naira(now.suggestedFareNgn), nowVsInDrive: pct(now.suggestedFareNgn, now.indriveBandNgn), lowestOfferNow: naira(now.minOfferNgn), topBidNow: naira(now.maxOfferNgn) };
