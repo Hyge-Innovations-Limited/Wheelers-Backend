@@ -1,5 +1,5 @@
 import { driverClient, groupRideClient, rideClient, scheduledRideClient, SEARCH_TIMED_OUT_REASON, studioCaptureClient, walletClient } from '@wheleers/db';
-import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow } from '@wheleers/config';
+import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow, scheduledBookAheadOn, SCHEDULED_GO_LIVE_MS, lagosWhen, bookAheadApplies } from '@wheleers/config';
 import type { RideEnv } from '@wheleers/config';
 import type { MessageContext } from '@wheleers/kafka-client';
 import {
@@ -14,6 +14,7 @@ import {
   type RideOfferAcceptedEvent,
   type RideRouteUpdateRequestedEvent,
   type RideRequestedEvent,
+  type RideBookedEvent,
   type GroupTripEndedEvent,
   type GroupTripFormedEvent,
 } from '@wheleers/kafka-schemas';
@@ -213,9 +214,10 @@ export function createRideRequestedConsumer(params: {
         // assigned in the meantime keeps the trip.
         await rideClient
           .cancelIfUnmatched(event.rideId)
-          .then((result) => {
+          .then(async (result) => {
             if (result.count > 0) {
               console.info('[ride-service] unmatched ride expired', { rideId: event.rideId });
+              await retryRideForLater(event.rideId);
             }
           })
           .catch((err) => {
@@ -228,6 +230,20 @@ export function createRideRequestedConsumer(params: {
       }
     },
   };
+
+  /**
+   * A ride for later whose early search (booked ahead) ended with nobody chosen is searched again 15 min before
+   * pickup, as a ride for now. Too close for that: it ends like any search.
+   */
+  async function retryRideForLater(rideId: string): Promise<void> {
+    if (!scheduledBookAheadOn()) return;
+    const row = await rideClient.findById(rideId).catch(() => null);
+    if (!row?.scheduledFor || row.channel === 'WHATSAPP') return;
+    const retryAt = new Date(row.scheduledFor.getTime() - SCHEDULED_GO_LIVE_MS);
+    if (retryAt.getTime() - Date.now() < 2 * 60_000) return;
+    const requeued = await scheduledRideClient.requeueForRetry(rideId, retryAt).catch(() => false);
+    if (requeued) console.info('[ride-service] ride for later searched again at go-live', { rideId, retryAt: retryAt.toISOString() });
+  }
 
   async function supersedeOlderSearches(event: RideRequestedEvent): Promise<void> {
     const older = await rideClient.findOpenSearches(BID_TIMEOUT_MS + 5 * 60_000, event.riderId, event.rideId).catch(() => []);
@@ -336,6 +352,8 @@ export function createRideRequestedConsumer(params: {
         pickupZone: zoneFor(event.pickup.lat, event.pickup.lng),
         destZone: zoneFor(event.destination.lat, event.destination.lng),
         ...tripDetailsColumns(event.tripDetails),
+        // A ride for later: its pickup time (the card, booking ahead, the reminders).
+        ...(event.scheduled === true && event.scheduledFor ? { scheduledFor: new Date(event.scheduledFor) } : {}),
         // A group ride's TRIP: the ride the driver drives; its stops with each seat's ride id.
         ...(event.groupTrip ? { groupTripId: event.rideId, groupRole: 'TRIP' as const, groupStops: JSON.parse(JSON.stringify(event.groupTrip.stops)) } : {}),
       });
@@ -384,6 +402,7 @@ export function createRideRequestedConsumer(params: {
       console.log(`[ride-service] no matching drivers for ride ${event.rideId}: ${result.reason}`);
       // Don't cancel — start the bid timeout instead
       startBidTimeout(event);
+      await alertOfflineDrivers(event);
       return;
     }
 
@@ -413,6 +432,39 @@ export function createRideRequestedConsumer(params: {
     console.log(`[ride-service] broadcasted ride ${event.rideId} to ${whoCanTake(result.drivers).length} drivers (${result.drivers.length - whoCanTake(result.drivers).length} more who owe and only look)`);
     // Analytics (not awaited): who it went to, round 1. Only drivers who could take it.
     void studioCaptureClient.notePings(event.rideId, whoCanTake(result.drivers).map((d) => d.driverId), 1);
+    await alertOfflineDrivers(event);
+  }
+
+  /**
+   * A ride for later (Timi, 23 Dec 2026: "anyone offline"): every approved driver who is offline gets a push on
+   * their phone, wherever they are, and the request is held for them like an operator's Nudge: the moment they go
+   * online their app gets the card (onDriverOnline). Never fails the search.
+   */
+  async function alertOfflineDrivers(event: RideRequestedEvent): Promise<void> {
+    if (event.scheduled !== true || event.groupTrip) return;
+    try {
+      const offline = await driverClient.findApprovedOffline();
+      if (offline.length === 0) return;
+      const pending = state.pendingMatchesByRideId.get(event.rideId);
+      if (pending) for (const driver of offline) (pending.directedDriverIds ??= new Set()).add(driver.id);
+      const when = event.scheduledFor ? lagosWhen(event.scheduledFor) : 'later';
+      await rideEventsProducer.pushUsers({
+        userIds: offline.map((driver) => driver.userId),
+        title: `Scheduled ride · ${when}`,
+        body: `${event.pickup.address} to ${event.destination.address}. Go online to bid.`,
+        data: {
+          type: 'ride:request',
+          rideId: event.rideId,
+          scheduled: 'true',
+          ...(event.scheduledFor ? { scheduledFor: event.scheduledFor } : {}),
+          pickupAddress: event.pickup.address,
+          destinationAddress: event.destination.address,
+        },
+      });
+      console.log(`[ride-service] ride for later ${event.rideId}: ${offline.length} offline drivers alerted`);
+    } catch (err) {
+      console.warn('[ride-service] offline drivers not alerted for a ride for later', { rideId: event.rideId, error: (err as any)?.message ?? err });
+    }
   }
 
   /**
@@ -683,6 +735,14 @@ export function createRideRequestedConsumer(params: {
         }
       }
     };
+    // A ride for later sealed more than 15 min before pickup (SCHEDULED_BOOK_AHEAD, Timi 23 Dec 2026): booked, not
+    // live. The money is held (the accept held it), the driver stays free, and it goes live 15 min before.
+    const bookAheadFor = ride?.scheduledFor && !pending?.group && bookAheadApplies(ride) ? ride.scheduledFor : null;
+    if (bookAheadFor) {
+      await bookAhead(event, bookAheadFor, pending, withRetries, failAssignment);
+      return;
+    }
+
     try {
       const assigned = await withRetries(() => rideClient.assignDriver(event.rideId, event.driverId, {
         agreedFareNgn: event.agreedFareNgn,
@@ -847,6 +907,76 @@ export function createRideRequestedConsumer(params: {
     state.pendingMatchesByRideId.delete(event.rideId);
   }
 
+  /**
+   * The rider chose this driver for a ride for later well ahead: written as BOOKED under the lock on the driver (two
+   * riders cannot book one driver for the same hour), then announced as RIDE_BOOKED. Nothing goes live: no trip
+   * code, no "driver on the way", the driver's other bids stay. A failed announcement puts it back to the search.
+   */
+  async function bookAhead(
+    event: RideOfferAcceptedEvent,
+    scheduledFor: Date,
+    pending: PendingRideMatch | undefined,
+    withRetries: <T>(work: () => Promise<T>) => Promise<T>,
+    failAssignment: (reason: 'driver_busy' | 'ride_closed') => Promise<void>,
+  ): Promise<void> {
+    try {
+      const booked = await withRetries(() => rideClient.bookDriver(event.rideId, event.driverId, {
+        agreedFareNgn: event.agreedFareNgn,
+        paymentMethod: event.paymentMethod,
+        riderId: event.riderId,
+        scheduledFor,
+      }));
+      if (booked.clash) {
+        console.warn('[ride-service] driver already booked near that time — back to choosing', { rideId: event.rideId, driverId: event.driverId });
+        await failAssignment('driver_busy');
+        return;
+      }
+      if (booked.count === 0) {
+        // The same booking again (a redelivery) is announced again; anything else is closed or taken.
+        const now = await rideClient.findById(event.rideId).catch(() => null);
+        if (!now || now.status !== 'BOOKED' || now.driverId !== event.driverId) {
+          await failAssignment('ride_closed');
+          return;
+        }
+      }
+    } catch (err) {
+      console.error('[ride-service] booking ahead could not be written — not announced', { rideId: event.rideId, driverId: event.driverId, error: (err as any)?.message ?? err });
+      await failAssignment('driver_busy');
+      return;
+    }
+
+    const counterOfferInfo = pending?.counterOfferDrivers.get(event.driverId);
+    const poolDriver = pending?.candidates.find((d) => d.driverId === event.driverId) ?? state.onlineDrivers.get(event.driverId);
+    const dbDriver = await driverClient.findById(event.driverId).catch(() => null);
+    const bookedEvent: RideBookedEvent = {
+      eventType: 'RIDE_BOOKED',
+      rideId: event.rideId,
+      riderId: event.riderId,
+      driverId: event.driverId,
+      driverUserId: event.driverUserId,
+      driverName: dbDriver?.user?.name ?? counterOfferInfo?.driverName ?? 'Driver',
+      driverRating: dbDriver?.rating != null ? Number(dbDriver.rating) : counterOfferInfo?.driverRating ?? 5.0,
+      vehiclePlate: dbDriver?.vehiclePlate ?? poolDriver?.vehiclePlate ?? counterOfferInfo?.vehiclePlate ?? '',
+      vehicleModel: dbDriver?.vehicleModel ?? poolDriver?.vehicleModel ?? counterOfferInfo?.vehicleModel ?? '',
+      agreedFareNgn: event.agreedFareNgn,
+      paymentMethod: event.paymentMethod,
+      scheduledFor: scheduledFor.toISOString(),
+      offeredDriverUserIds: [...new Set((pending?.candidates ?? []).map((driver) => driver.userId))].filter((userId) => userId !== event.driverUserId),
+      timestamp: new Date().toISOString(),
+    };
+    try {
+      await rideEventsProducer.rideBooked(bookedEvent);
+    } catch (err) {
+      console.error('[ride-service] RIDE_BOOKED could not be published — ride put back to matching', { rideId: event.rideId, error: (err as any)?.message ?? err });
+      await rideClient.reopenForMatching(event.rideId, event.driverId).catch(() => undefined);
+      await failAssignment('driver_busy');
+      throw err;
+    }
+    // Booked: this search is over (its clock and its place in memory).
+    clearPendingMatch(event.rideId);
+    console.info('[ride-service] ride for later booked ahead', { rideId: event.rideId, driverId: event.driverId, scheduledFor: scheduledFor.toISOString() });
+  }
+
   function handleDriverRejected(event: RideDriverRejectedEvent): void {
     const pending = state.pendingMatchesByRideId.get(event.rideId);
     if (!pending) return;
@@ -945,6 +1075,8 @@ export function createRideRequestedConsumer(params: {
       plannedDistanceKm: ride.distanceKm ?? undefined,
       plannedDurationSeconds: ride.durationSeconds ?? undefined,
       ...(tripDetailsFromRow(ride) ? { tripDetails: tripDetailsFromRow(ride) } : {}),
+      // A ride for later stays one when its search is rebuilt: the card still says so.
+      ...(ride.scheduledFor ? { scheduled: true, scheduledFor: ride.scheduledFor.toISOString() } : {}),
       // A group trip keeps its riders' stops when its search is rebuilt (a restart).
       ...(ride.groupRole === 'TRIP' && Array.isArray(ride.groupStops) ? { groupTrip: { stops: ride.groupStops as Array<{ rideId: string; kind: 'pickup' | 'dropoff'; lat: number; lng: number; address: string }> } } : {}),
       timestamp: new Date().toISOString(),

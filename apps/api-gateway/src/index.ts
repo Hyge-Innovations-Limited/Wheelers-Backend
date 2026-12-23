@@ -71,6 +71,7 @@ import {
   handleGetDriverEarningsRoute,
   handleGetDriverRideHistoryRoute,
   handleGetDriverActiveRideRoute,
+  handleGetDriverBookedRidesRoute,
   handlePostDriverLocationRoute,
   handleDriverStandbyRoute,
   handlePostDriverStandbyLocationRoute,
@@ -987,6 +988,7 @@ async function bootstrap(): Promise<void> {
     dispatcherQueue,
     leadTimeMs,
     redisClient: redisCommandClient,
+    publisher,
   };
 
   const groupRideDeps = {
@@ -1858,6 +1860,18 @@ async function bootstrap(): Promise<void> {
       }
 
       await handleGetDriverActiveRideRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+      });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/rides/booked") {
+      if (req.method !== "GET") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+
+      await handleGetDriverBookedRidesRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
       });
       return;

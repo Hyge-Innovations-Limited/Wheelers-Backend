@@ -1,7 +1,7 @@
 import { meterLocation } from '../health/location-meter';
-import { formatTripId } from '@wheleers/config';
+import { calculateRideFees, formatTripId } from '@wheleers/config';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverClient, driverLocationClient, rideClient, walletClient, driverBidClient } from '@wheleers/db';
+import { driverClient, driverLocationClient, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
 import { authenticateHttpUser, HttpAuthError, authenticateHttpToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
@@ -137,6 +137,43 @@ export async function handleGetDriverActiveRideRoute(
     sendJson(res, 200, { ride });
   } catch (error) {
     sendDriverRouteError(res, 'GET /drivers/me/rides/active', error, 'Could not load active ride.');
+  }
+}
+
+// GET /drivers/me/rides/booked — the driver's rides for later that are booked and not live yet (Timi, 23 Dec 2026),
+// soonest first: when, where, the rider's first name, and what they get. Cancel one with ride:cancel (free for the
+// rider; the ride ends and the rider is refunded).
+export async function handleGetDriverBookedRidesRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const user = await authenticateHttpUser(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(user.id);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+    const rides = await rideClient.findBookedByDriver(driver.id);
+    const items = await Promise.all(rides.map(async (ride) => {
+      const rider = await userClient.findById(ride.riderId).catch(() => null);
+      const fareNgn = Number(ride.agreedFareNgn ?? 0);
+      const fees = calculateRideFees(fareNgn, await rideClient.pricingVersionOf(ride.id));
+      return {
+        rideId: ride.id,
+        scheduledFor: ride.scheduledFor?.toISOString() ?? null,
+        pickupAddress: ride.pickupAddress,
+        destAddress: ride.destAddress,
+        pickup: { lat: ride.pickupLat, lng: ride.pickupLng },
+        riderName: rider?.name?.trim().split(/\s+/)[0] ?? null,
+        agreedFareNgn: fareNgn,
+        driverEarningsNgn: fees.driverPayoutNgn,
+      };
+    }));
+    sendJson(res, 200, { items });
+  } catch (error) {
+    sendDriverRouteError(res, 'GET /drivers/me/rides/booked', error, 'Could not load booked rides.');
   }
 }
 

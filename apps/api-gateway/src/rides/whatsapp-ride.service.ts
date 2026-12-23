@@ -397,7 +397,8 @@ async function confirmOnce(
   if (options.expectedFareNgn !== undefined && Math.abs(fareNgn - options.expectedFareNgn) >= 0.5) return { ok: false, code: 'OFFER_CHANGED', fareNgn };
   const payWithXlm = options.method === 'XLM';
   const payWithCash = options.method === 'CASH';
-  if (payWithCash && !(await cashAllowedFor(riderId))) return { ok: false, code: 'CASH_UNAVAILABLE' };
+  // Never cash on a ride for later (Timi, 23 Dec 2026): paid from the wallet.
+  if (payWithCash && !(await cashAllowedFor(riderId, rideId))) return { ok: false, code: 'CASH_UNAVAILABLE' };
 
   // XLM: the fare at the current rate (asked for again every 30 minutes) must
   // fit the rider's spendable XLM. No naira is touched. Checked first, like the

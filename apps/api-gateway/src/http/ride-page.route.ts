@@ -557,7 +557,8 @@ async function buildPhaseState(deps: RidePageRouteDeps, userId: string) {
         // Paying with XLM, when the rider has a Stellar account and there is a price.
         xlm: await xlmFor(deps, userId),
         // Paying the driver in cash (Timi, 18 Nov 2026): the pay sheet offers it while this is true.
-        cash: await cashAllowedFor(userId),
+        // Never on a ride for later (Timi, 23 Dec 2026): the pay sheet shows the wallet only.
+        cash: await cashAllowedFor(userId, rideId),
         // The Stellar wallet on mainnet (15 Dec 2026) pays only in the Wheelers app: true while this rider has one open, for a line on the pay sheet.
         stellarInApp: await stellarInAppFor(userId),
         // Referral ride credit: it pays part of a wallet ride at the end (never a cash or XLM ride).

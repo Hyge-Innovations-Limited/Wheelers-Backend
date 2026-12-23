@@ -429,6 +429,11 @@ model Ride {
   driverId                String?
   status                  RideStatus        @default(REQUESTED)
   paymentMethod           RidePaymentMethod @default(WALLET)
+  /// A ride for later (Timi, 23 Dec 2026): its pickup time. Booked more than 15 min ahead it waits as BOOKED
+  /// with its driver and held money, and goes live 15 min before. Null: a ride for now.
+  scheduledFor            DateTime?
+  /// The last reminder step sent to both (minutes before pickup: 60, 50 … 10, 5, 2). Null: none yet.
+  remindedAtMin           Int?
   /// An XLM ride: the naira per XLM it was accepted at, and its fare in XLM at that rate.
   xlmRateNgn              Decimal?          @db.Decimal(18, 2)
   fareXlm                 Decimal?          @db.Decimal(18, 7)
@@ -548,6 +553,7 @@ model Ride {
   @@index([riderId, createdAt])
   @@index([driverId, status])
   @@index([status])
+  @@index([status, scheduledFor])
   @@index([groupTripId])
   @@index([createdAt])
   @@index([completedAt])
@@ -673,6 +679,9 @@ model ScheduledRide {
   fareEstimateNgn        Decimal?                   @db.Decimal(18, 2)
   /// Where it was booked: "WHATSAPP" (the ride page); null for the app. Its search goes to the same place.
   channel                String?
+  /// When its search opens. Null: the dispatch lead before scheduledFor (SCHEDULED_RIDE_DISPATCH_LEAD_TIME_S).
+  /// Booked ahead (SCHEDULED_BOOK_AHEAD): at once; a search nobody took is tried again 15 min before pickup.
+  dispatchAt             DateTime?
   /// The rider's trip details ({ passengers, luggage, pet, note? }), sent with its search. Null: none given.
   tripDetails            Json?
   cancellationReason     String?
@@ -1178,6 +1187,9 @@ enum DriverStatus {
 enum RideStatus {
   REQUESTED
   MATCHING
+  /// A ride for later with its driver and held money, not live yet (Timi, 23 Dec 2026): the driver stays free
+  /// for other rides until 15 min before pickup, when it becomes DRIVER_ASSIGNED.
+  BOOKED
   DRIVER_ASSIGNED
   DRIVER_EN_ROUTE
   ARRIVED

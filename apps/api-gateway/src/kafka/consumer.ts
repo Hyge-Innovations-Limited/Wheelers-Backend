@@ -26,6 +26,8 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
+import { bookedDriverGone, lagosTime, lagosWhen, SCHEDULED_GO_LIVE_MS } from '@wheleers/config';
+import { notifyAdminsLater } from '../admin/push';
 import { lateBidsEnabled, BOOKING_FEE_NGN, currentPricingVersion, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildRideEstimatePricing } from '../pricing/ride-estimate';
@@ -1055,6 +1057,137 @@ async function tellAppRider(
   }
 }
 
+/**
+ * A ride for later sealed ahead (Timi, 23 Dec 2026): the rider chose this driver more than 30 min before pickup. The
+ * search ends like a booking (every other driver told it is taken, the rider's offer count closed), but nothing goes
+ * live: no trip code, no "on the way", and the driver keeps their other bids. Both are told, and the admins.
+ */
+async function onRideBooked(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'RIDE_BOOKED' }>): Promise<void> {
+  const { registry } = deps;
+  await endOfferCount(deps, event.rideId);
+  if (payingStatusEnabled()) await clearForBooking(deps, event.rideId, event.driverUserId).catch(() => undefined);
+  const losingBids = await driverBidClient.findByRide(event.rideId).catch(() => []);
+  await driverBidClient.markAccepted(event.rideId, event.driverId).catch(() => undefined);
+  for (const losing of losingBids) {
+    if (losing.driverId === event.driverId || !isOpenBid(losing.status)) continue;
+    void registry.sendToUser(losing.driverUserId, 'ride:bid_lost', { rideId: event.rideId, reason: 'booked_other' });
+    await pushDriver(deps, losing.driverUserId, { title: 'Not chosen', body: 'Another driver got this ride.', type: 'ride:bid_lost', rideId: event.rideId, generation: `won_by:${event.driverId}` });
+  }
+  const bidders = new Set(losingBids.map((bid) => bid.driverUserId));
+  for (const userId of event.offeredDriverUserIds ?? []) {
+    if (userId === event.driverUserId || bidders.has(userId)) continue;
+    void registry.sendToUser(userId, 'ride:bid_lost', { rideId: event.rideId, reason: 'booked_other' });
+  }
+
+  const ride = await rideClient.findById(event.rideId).catch(() => null);
+  const when = lagosWhen(event.scheduledFor);
+  const fees = calculateRideFees(event.agreedFareNgn, await rideClient.pricingVersionOf(event.rideId));
+  const car = [event.vehicleModel, event.vehiclePlate].filter(Boolean).join(', ');
+  const driverFirst = firstNameOf(event.driverName);
+
+  await registry.sendToUser(event.riderId, 'ride:booked', {
+    rideId: event.rideId,
+    scheduledFor: event.scheduledFor,
+    driverId: event.driverId,
+    driverUserId: event.driverUserId,
+    driverName: event.driverName,
+    driverRating: event.driverRating,
+    vehiclePlate: event.vehiclePlate,
+    vehicleModel: event.vehicleModel,
+    agreedFareNgn: fees.totalNgn,
+    paymentMethod: event.paymentMethod,
+    ...(await driverPhotoFields(deps.driverPhoto, event.driverId)),
+  });
+  await tellAppRider(deps, event.riderId, {
+    title: 'Ride booked',
+    body: `${driverFirst} picks you up ${when.includes(',') ? when : `at ${when}`}.${car ? ` ${car}.` : ''}`,
+    type: 'ride:booked',
+    rideId: event.rideId,
+    inApp: true,
+  });
+
+  const rider = await userClient.findById(event.riderId).catch(() => null);
+  await registry.sendToUser(event.driverUserId, 'ride:booked', {
+    rideId: event.rideId,
+    scheduledFor: event.scheduledFor,
+    riderName: rider?.name?.trim().split(/\s+/)[0] ?? null,
+    pickupAddress: ride?.pickupAddress ?? null,
+    destAddress: ride?.destAddress ?? null,
+    agreedFareNgn: event.agreedFareNgn,
+    driverEarningsNgn: fees.driverPayoutNgn,
+  });
+  await pushDriver(deps, event.driverUserId, {
+    title: 'Scheduled ride booked',
+    body: `${when} · Pick up at ${ride?.pickupAddress ?? 'the pickup'}`,
+    type: 'ride:booked',
+    rideId: event.rideId,
+    generation: `booked@${event.timestamp}`,
+  });
+  notifyAdminsLater('scheduled-ride', { title: 'Scheduled ride booked', body: `${when} · ${ride?.pickupAddress ?? ''}`.trim(), url: '/admin/dashboard/rides' });
+}
+
+/**
+ * One reminder step for a ride for later with its driver (from an hour out every 10 min, then 5 and 2). The rider
+ * by push (and the app's list); the driver by push. Booked and the driver offline: they are told to be online by
+ * go-live, or it is cancelled.
+ */
+async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'SCHEDULED_RIDE_REMINDER' }>): Promise<void> {
+  const [ride, driver, rider] = await Promise.all([
+    rideClient.findById(event.rideId).catch(() => null),
+    driverClient.findById(event.driverId).catch(() => null),
+    userClient.findById(event.riderId).catch(() => null),
+  ]);
+  if (!ride || !['BOOKED', 'DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE'].includes(ride.status)) return;
+  const m = event.minutesLeft;
+  const clock = lagosTime(event.scheduledFor);
+  const driverFirst = firstNameOf(driver?.user?.name ?? 'Your driver');
+  const riderFirst = rider?.name?.trim().split(/\s+/)[0] ?? 'your rider';
+  const car = [driver?.vehicleModel, driver?.vehiclePlate].filter(Boolean).join(', ');
+
+  await tellAppRider(deps, event.riderId, {
+    title: `Your ride is in ${m} min`,
+    body: event.live ? `${driverFirst} is on the way.${car ? ` ${car}.` : ''}` : `${driverFirst} picks you up at ${clock}.${car ? ` ${car}.` : ''}`,
+    type: 'ride:scheduled_reminder',
+    rideId: event.rideId,
+  });
+  void deps.registry.sendToUser(event.riderId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: m, scheduledFor: event.scheduledFor, live: event.live });
+
+  const goLive = lagosTime(new Date(Date.parse(event.scheduledFor) - SCHEDULED_GO_LIVE_MS));
+  await pushDriver(deps, event.driverUserId, {
+    title: `Scheduled ride in ${m} min`,
+    body: event.driverOffline
+      ? `Go online by ${goLive} or it will be cancelled.`
+      : event.live
+      ? `Pick up ${riderFirst} at ${ride.pickupAddress}.`
+      : `Pick up ${riderFirst} at ${clock}. ${ride.pickupAddress}.`,
+    type: 'ride:scheduled_reminder',
+    rideId: event.rideId,
+    generation: `reminder:${m}`,
+  });
+  void deps.registry.sendToUser(event.driverUserId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: m, scheduledFor: event.scheduledFor, live: event.live });
+
+  // Booked on the WhatsApp ride page: the chat hears it too, while it can be reached.
+  const phone = ride.channel === 'WHATSAPP' ? await whatsappRiderPhone(deps, event.riderId, event.rideId).catch(() => null) : null;
+  if (phone && deps.whatsappNotifier) {
+    await sendWaitingText(deps.whatsappNotifier, phone, `*Your ride is in ${m} min.* ${driverFirst}${car ? ` (${car})` : ''} ${event.live ? 'is on the way.' : `picks you up at ${clock}.`}`).catch(() => undefined);
+  }
+}
+
+/** The booked driver is not coming: the rider is told their money is back, by push and in the app; the admins too. */
+async function tellBookedDriverGone(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'RIDE_CANCELLED' }>): Promise<void> {
+  const ride = await prisma.ride.findUnique({ where: { id: event.rideId }, select: { scheduledFor: true, agreedFareNgn: true, pickupAddress: true } }).catch(() => null);
+  const clock = ride?.scheduledFor ? lagosTime(ride.scheduledFor) : null;
+  const fees = ride?.agreedFareNgn != null ? calculateRideFees(Number(ride.agreedFareNgn), await rideClient.pricingVersionOf(event.rideId)) : null;
+  await tellAppRider(deps, event.riderId, {
+    title: 'Ride cancelled',
+    body: `Your driver can't make your ${clock ?? 'scheduled'} ride.${fees ? ` ₦${Math.round(fees.totalNgn).toLocaleString('en-NG')} is back in your wallet.` : ' Your money is back in your wallet.'}`,
+    type: 'ride:cancelled',
+    rideId: event.rideId,
+    inApp: true,
+  });
+  notifyAdminsLater('scheduled-ride', { title: 'Scheduled ride dropped', body: `${event.reason ?? 'Driver not coming'}${clock ? ` · ${clock}` : ''}`, url: '/admin/dashboard/rides' });
+}
+
 export async function handleRideEvent(
   event: RideEvent,
   deps: StartGatewayConsumerDeps,
@@ -1142,6 +1275,8 @@ export async function handleRideEvent(
       // People, luggage, pet and the rider's note, as the event carries them.
       // With the box off, a stored note (chat search again, a ride for later, a row rebuild) goes to no bidder.
       ...(event.tripDetails ? { tripDetails: tripDetailsBoxOn() ? tripDetailsForOffer(event.tripDetails) : withoutNote(tripDetailsForOffer(event.tripDetails)) } : {}),
+      // A ride for later (Timi, 23 Dec 2026): the card says "Scheduled ride · 9:30 AM" in blinking red.
+      ...(event.scheduled ? { scheduled: true, ...(event.scheduledFor ? { scheduledFor: event.scheduledFor } : {}) } : {}),
     });
     // The rider's waiting screen: drivers who saw the price, and the search's clock. A driver who owes past the cash
     // limit (watchOnly) sees the request and cannot take it: the rider is told nothing of them. They are still among
@@ -1786,12 +1921,16 @@ export async function handleRideEvent(
       // Push too — the socket only reaches a foregrounded app, and "driver
       // on the way" is exactly the message a backgrounded rider must see.
       const etaMin = Math.max(1, Math.ceil(event.etaSeconds / 60));
+      // A ride for later going live (booked ahead): its driver sets off now for the pickup time.
+      const forLater = await prisma.ride.findUnique({ where: { id: event.rideId }, select: { scheduledFor: true } }).then((row) => row?.scheduledFor ?? null, () => null);
       await deps.publisher.publishNotificationEvent({
         eventType: 'PUSH_SEND',
         notificationId: randomUUID(),
         userId: event.riderId,
-        title: 'Driver found!',
-        body: `${event.driverName} is on the way — they'll be with you in ~${etaMin} min.`,
+        title: forLater ? 'Your driver is on the way' : 'Driver found!',
+        body: forLater
+          ? `${firstNameOf(event.driverName)} is heading to you for your ${lagosTime(forLater)} pickup.`
+          : `${event.driverName} is on the way — they'll be with you in ~${etaMin} min.`,
         data: { type: 'ride:matched', rideId: event.rideId },
         priority: 'high',
         timestamp: new Date().toISOString(),
@@ -1879,6 +2018,16 @@ export async function handleRideEvent(
     });
     }
 
+    return;
+  }
+
+  if (event.eventType === 'RIDE_BOOKED') {
+    await onRideBooked(deps, event);
+    return;
+  }
+
+  if (event.eventType === 'SCHEDULED_RIDE_REMINDER') {
+    await onScheduledReminder(deps, event);
     return;
   }
 
@@ -2166,6 +2315,9 @@ export async function handleRideEvent(
   }
 
   if (event.eventType === 'RIDE_CANCELLED') {
+    // A booked ride for later whose driver is not coming (offline or on another trip at go-live, or they cancelled):
+    // the rider hears it with their money back, and the admins are told. The rest of the cancel goes on below.
+    if (event.cancelledBy === 'system' && bookedDriverGone(event.reason)) await tellBookedDriverGone(deps, event).catch(() => undefined);
     // A driver bailing, delivered again (Kafka), must not touch the search that
     // has gone on since: the next driver's bids, their hold, the accept sent for
     // them, the rider's chat. Once per bail.

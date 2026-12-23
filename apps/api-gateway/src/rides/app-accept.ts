@@ -1,5 +1,6 @@
-import { cashAllowedFor } from './cash-no-show';
-import { driverBidClient, driverClient, groupRideClient, rideClient, walletClient } from '@wheleers/db';
+import { cashAllowedFor, isRideForLater } from './cash-no-show';
+import { bookAheadApplies } from '@wheleers/config';
+import { driverBidClient, driverClient, groupRideClient, prisma, rideClient, walletClient } from '@wheleers/db';
 import { RideOfferAcceptedEvent, WalletLockedEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
 import { driverPhotoFields, getDriverPhotoResolver } from '../drivers/driver-photo';
@@ -70,6 +71,9 @@ async function acceptOnce(
   const { publisher, redis } = deps;
   const { rideId, driverId, bidId, paymentMethod } = input;
   // Cash (Timi, 18 Nov 2026) only while it is switched on; never for a group (a seat is refused below anyway).
+  if (paymentMethod === 'CASH' && await isRideForLater(rideId)) {
+    return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'cash_unavailable', message: 'Scheduled rides are paid from your wallet.' } };
+  }
   if (paymentMethod === 'CASH' && !(await cashAllowedFor(riderId))) {
     return { type: 'ride:accept_offer:rejected', payload: { rideId, driverId, reason: 'cash_unavailable', message: "Cash isn't available right now. Pay from your wallet." } };
   }
@@ -135,10 +139,15 @@ async function acceptOnce(
   const driver = await driverClient.findById(driverId).catch(() => null);
   const seenRecently =
     driver?.lastSeenAt != null && Date.now() - driver.lastSeenAt.getTime() < 2 * 60_000;
-  const busyRide = driver
+  // A ride for later sealed ahead (SCHEDULED_BOOK_AHEAD): the driver is booked for later, not taken now, so a trip
+  // they are on is no reason to refuse (the ride service refuses one booked with them near that time).
+  const aheadRow = acceptingRide ? await prisma.ride.findUnique({ where: { id: rideId }, select: { scheduledFor: true, channel: true, groupRole: true } }).catch(() => null) : null;
+  const bookingAhead = Boolean(aheadRow && bookAheadApplies(aheadRow));
+  const busyRide = driver && !bookingAhead
     ? await rideClient.findActiveByDriver(driverId).catch(() => null)
     : null;
-  if (!driver || driver.status !== 'ONLINE' || !seenRecently || busyRide) {
+  const marketStatusOk = driver?.status === 'ONLINE' || (bookingAhead && driver?.status === 'ON_RIDE');
+  if (!driver || !marketStatusOk || !seenRecently || busyRide) {
     // Gone or on another trip: their bid is over. Only stepped away (app in
     // the background): it stays held — their open bids wait for them.
     const away = Boolean(driver) && !busyRide;

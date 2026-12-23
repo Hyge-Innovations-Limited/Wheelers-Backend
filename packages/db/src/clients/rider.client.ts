@@ -344,6 +344,8 @@ export const rideClient = {
     groupTripId?:     string | null;
     groupRole?:       'TRIP' | null;
     groupStops?:      Prisma.InputJsonValue;
+    /** A ride for later: its pickup time (Timi, 23 Dec 2026). */
+    scheduledFor?:    Date | null;
   }) =>
     prisma.$transaction(async (tx) => {
       const { stops, ...rideData } = data;
@@ -471,6 +473,8 @@ export const rideClient = {
           OR: [
             { status: { in: ['REQUESTED', 'MATCHING'] } },
             { status: 'CANCELLED', cancelStage: 'BEFORE_MATCH', cancelReason: SEARCH_TIMED_OUT_REASON },
+            // A ride for later going live (15 min before): only with the driver it was booked with.
+            { status: 'BOOKED', driverId },
           ],
         },
         data: {
@@ -499,6 +503,113 @@ export const rideClient = {
       data: { status: 'MATCHING', reopenedAt: new Date(), cancelStage: null, cancelReason: null, cancelledAt: null, cancelledBy: null },
     }),
 
+  /**
+   * A ride for later sealed ahead (Timi, 23 Dec 2026): the rider accepted this driver, the money is held, and the
+   * ride waits as BOOKED until 15 min before pickup. The driver stays free for other rides now, so a trip they are
+   * on is no reason to refuse; another ride booked with them within an hour of this one is (`clash`). Written under
+   * the same lock on the driver as assignDriver, so two riders cannot book the same driver for the same time.
+   */
+  bookDriver: (rideId: string, driverId: string, opts: {
+    agreedFareNgn: number;
+    paymentMethod?: RidePaymentMethod;
+    riderId: string;
+    scheduledFor: Date;
+  }) => (async () => {
+    let bargainRate: number | null = null;
+    if (opts.agreedFareNgn > 0) {
+      const row = await prisma.ride.findUnique({ where: { id: rideId }, select: { bookingSuggestedFareNgn: true, bargainRate: true } });
+      const suggested = row?.bookingSuggestedFareNgn != null ? Number(row.bookingSuggestedFareNgn) : 0;
+      if (row?.bargainRate != null && row.bargainRate > 0) bargainRate = row.bargainRate;
+      else if (suggested > 0) bargainRate = opts.agreedFareNgn / suggested;
+    }
+    return prisma.$transaction(async (tx): Promise<{ count: number; clash?: true }> => {
+      await tx.$queryRaw`SELECT id FROM "Driver" WHERE id = ${driverId} FOR UPDATE`;
+      const hour = 60 * 60_000;
+      const clash = await tx.ride.findFirst({
+        where: {
+          driverId,
+          id: { not: rideId },
+          status: { in: ['BOOKED', 'DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] },
+          scheduledFor: { gte: new Date(opts.scheduledFor.getTime() - hour), lte: new Date(opts.scheduledFor.getTime() + hour) },
+        },
+        select: { id: true },
+      });
+      if (clash) return { count: 0, clash: true };
+      return tx.ride.updateMany({
+        where: { id: rideId, riderId: opts.riderId, status: { in: ['REQUESTED', 'MATCHING'] }, groupRole: null },
+        data: {
+          driverId,
+          status: 'BOOKED',
+          scheduledFor: opts.scheduledFor,
+          agreedFareNgn: opts.agreedFareNgn,
+          ...(bargainRate !== null ? { bargainRate } : {}),
+          ...(opts.paymentMethod !== undefined ? { paymentMethod: opts.paymentMethod } : {}),
+        },
+      });
+    }, { maxWait: 10_000, timeout: 10_000 });
+  })(),
+
+  /** A go-live that could not be announced: back to BOOKED, only while it is still this driver's fresh match. */
+  backToBooked: (rideId: string, driverId: string) =>
+    prisma.ride.updateMany({
+      where: { id: rideId, driverId, status: 'DRIVER_ASSIGNED' },
+      data: { status: 'BOOKED', matchedAt: null },
+    }),
+
+  /** Booked rides whose time to go live has come (pickup at or before `before`), soonest first. */
+  findBookedDue: (before: Date, limit = 50) =>
+    prisma.ride.findMany({
+      where: { status: 'BOOKED', scheduledFor: { lte: before } },
+      orderBy: { scheduledFor: 'asc' },
+      take: limit,
+      select: { id: true, riderId: true, driverId: true, scheduledFor: true, agreedFareNgn: true, paymentMethod: true, pickupAddress: true },
+    }),
+
+  /** Rides for later that have their driver and are not yet at pickup, with pickup before `until`: the reminders' list. */
+  findForReminders: (until: Date, limit = 200) =>
+    prisma.ride.findMany({
+      where: {
+        status: { in: ['BOOKED', 'DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE'] },
+        scheduledFor: { not: null, lte: until, gt: new Date() },
+        driverId: { not: null },
+      },
+      orderBy: { scheduledFor: 'asc' },
+      take: limit,
+      select: { id: true, riderId: true, driverId: true, status: true, scheduledFor: true, remindedAtMin: true, driver: { select: { userId: true, status: true } } },
+    }),
+
+  /** One reminder step, once: true only for the writer that moved it (`step` below the last one sent). */
+  markReminded: async (rideId: string, step: number): Promise<boolean> => {
+    const result = await prisma.ride.updateMany({
+      where: { id: rideId, OR: [{ remindedAtMin: null }, { remindedAtMin: { gt: step } }] },
+      data: { remindedAtMin: step },
+    });
+    return result.count > 0;
+  },
+
+  /** A driver's rides for later that are booked and not live yet, soonest first. */
+  findBookedByDriver: (driverId: string) =>
+    prisma.ride.findMany({
+      where: { driverId, status: 'BOOKED' },
+      orderBy: { scheduledFor: 'asc' },
+      take: 20,
+      select: { id: true, riderId: true, scheduledFor: true, agreedFareNgn: true, pickupAddress: true, destAddress: true, pickupLat: true, pickupLng: true },
+    }),
+
+  /**
+   * A booked ride for later called off before it went live: only while still BOOKED, so a ride that has just gone
+   * live is never ended here. Returns the ride as it was, or null when it was not BOOKED.
+   */
+  cancelBooked: async (rideId: string, data: { cancelledBy: 'rider' | 'driver' | 'system'; cancelReason: string }) => {
+    const before = await prisma.ride.findUnique({ where: { id: rideId }, select: { id: true, riderId: true, driverId: true, status: true, scheduledFor: true, pickupAddress: true, driver: { select: { userId: true } } } });
+    if (!before || before.status !== 'BOOKED') return null;
+    const wrote = await prisma.ride.updateMany({
+      where: { id: rideId, status: 'BOOKED' },
+      data: { status: 'CANCELLED', cancelStage: 'AFTER_MATCH', cancelledBy: data.cancelledBy, cancelReason: data.cancelReason, cancelledAt: new Date() },
+    });
+    return wrote.count > 0 ? before : null;
+  },
+
   /** "I don't need a ride": closed by the rider, so no late bid opens it (assignDriver never revives it either). */
   closeTimedOut: (rideId: string, riderId: string, cancelReason = 'Rider no longer needs it') =>
     prisma.ride.updateMany({
@@ -517,7 +628,7 @@ export const rideClient = {
   // (A new driver after a re-match comes from another status, so gets a fresh clock.)
   markArrived: (rideId: string) =>
     prisma.ride.updateMany({
-      where: { id: rideId, status: { notIn: ['ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'DISPUTED'] } },
+      where: { id: rideId, status: { notIn: ['BOOKED', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'DISPUTED'] } },
       data:  { status: 'ARRIVED', arrivedAt: new Date(), waitingStoppedAt: null },
     }),
 

@@ -69,6 +69,9 @@ export const RideRequestedEvent = BaseRideEvent.extend({
   // Started by the scheduler for a ride booked for later, not by the rider
   // just now: the rider is not looking at the app and has to be told.
   scheduled:        z.boolean().optional(),
+  // A ride for later (Timi, 23 Dec 2026): its pickup time. Drivers see "Scheduled ride · 9:30 AM", and one booked
+  // well ahead waits as BOOKED until 15 min before. Absent: a ride for now.
+  scheduledFor:     z.string().datetime().optional(),
   tripDetails:      TripDetails.optional(),
   // A group ride's TRIP (Timi, 17 Nov 2026): the ride the driver bids on and drives, owned by the Wheelers group
   // account; its stops in order with each seat's ride id. Absent: any other ride.
@@ -170,6 +173,9 @@ export const RideOfferSentEvent = BaseRideEvent.extend({
   })).max(5).optional(),
   // People, luggage, pet and the rider's note: seen before the driver bids.
   tripDetails:           TripDetails.optional(),
+  // A ride for later (Timi, 23 Dec 2026): the card says "Scheduled ride · 9:30 AM" in red. Absent: a ride for now.
+  scheduled:             z.boolean().optional(),
+  scheduledFor:          z.string().datetime().optional(),
 });
 
 // Fired by api-gateway when driver sends a counter-offer via WebSocket.
@@ -407,6 +413,41 @@ export const ScheduledRideGaveUpEvent = BaseRideEvent.extend({
   reason:        z.enum(['window_closed', 'waited_too_long']),
 });
 
+// Fired by ride-service when the rider accepts a driver for a ride for later whose pickup is more than 15 min
+// away (Timi, 23 Dec 2026): the deal is sealed and the money held, but the trip is not live yet. The ride waits
+// as BOOKED, the driver stays free for other rides, and 15 min before pickup it becomes a normal match
+// (RIDE_DRIVER_ASSIGNED). Consumed by: api-gateway (both told, the other drivers told it is taken, admins).
+export const RideBookedEvent = BaseRideEvent.extend({
+  eventType:      z.literal('RIDE_BOOKED'),
+  riderId:        z.string().uuid(),
+  driverId:       z.string().uuid(),
+  driverUserId:   z.string().uuid(),
+  driverName:     z.string(),
+  driverRating:   z.number(),
+  vehiclePlate:   z.string(),
+  vehicleModel:   z.string(),
+  agreedFareNgn:  z.number(),
+  paymentMethod:  PaymentMethod,
+  scheduledFor:   z.string().datetime(),
+  offeredDriverUserIds: z.array(z.string().uuid()).optional(),
+});
+
+// Fired by ride-service's scheduler before a ride for later that has its driver (Timi, 23 Dec 2026): from an
+// hour out every 10 min, then 5 and 2 min before. One reminder a step; a step missed (booked late) is said once,
+// never inside the last 2 min. Consumed by: api-gateway (both parties: push, the app, the chat).
+export const ScheduledRideReminderEvent = BaseRideEvent.extend({
+  eventType:     z.literal('SCHEDULED_RIDE_REMINDER'),
+  riderId:       z.string().uuid(),
+  driverId:      z.string().uuid(),
+  driverUserId:  z.string().uuid(),
+  scheduledFor:  z.string().datetime(),
+  minutesLeft:   z.number().int().nonnegative(),
+  /** The trip is live for the driver (15 min before): heading to pickup. False: still booked. */
+  live:          z.boolean(),
+  /** Booked and the driver is offline: they must go online before it goes live, or it is cancelled. */
+  driverOffline: z.boolean().optional(),
+});
+
 // Fired by api-gateway when a rider or driver sends a chat message during a ride.
 // Consumed by: api-gateway (relay to both rider and driver via WebSocket as chat:message).
 export const ChatMessageSentEvent = BaseRideEvent.extend({
@@ -444,6 +485,8 @@ export const RideEvent = z.discriminatedUnion('eventType', [
   ChatMessageSentEvent,
   ScheduledRideHeldEvent,
   ScheduledRideGaveUpEvent,
+  RideBookedEvent,
+  ScheduledRideReminderEvent,
 ]);
 
 export type RideRequestedEvent       = z.infer<typeof RideRequestedEvent>;
@@ -469,5 +512,7 @@ export type RideAssignmentFailedEvent = z.infer<typeof RideAssignmentFailedEvent
 export type RideBidTimeoutEvent      = z.infer<typeof RideBidTimeoutEvent>;
 export type ScheduledRideHeldEvent   = z.infer<typeof ScheduledRideHeldEvent>;
 export type ScheduledRideGaveUpEvent = z.infer<typeof ScheduledRideGaveUpEvent>;
+export type RideBookedEvent          = z.infer<typeof RideBookedEvent>;
+export type ScheduledRideReminderEvent = z.infer<typeof ScheduledRideReminderEvent>;
 export type ChatMessageSentEvent     = z.infer<typeof ChatMessageSentEvent>;
 export type RideEvent                = z.infer<typeof RideEvent>;

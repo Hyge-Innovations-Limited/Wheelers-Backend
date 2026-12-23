@@ -1,4 +1,4 @@
-import { tripDetailsForOffer } from '@wheleers/config';
+import { lagosWhen, tripDetailsForOffer } from '@wheleers/config';
 import type { WheelersProducer } from '@wheleers/kafka-client';
 import {
   TOPICS,
@@ -18,6 +18,8 @@ import {
   type RideRequestedEvent,
   type ScheduledRideHeldEvent,
   type ScheduledRideGaveUpEvent,
+  type RideBookedEvent,
+  type ScheduledRideReminderEvent,
 } from '@wheleers/kafka-schemas';
 import { randomUUID } from 'node:crypto';
 
@@ -33,6 +35,13 @@ function pickupProximity(
     driver.distanceKm ?? haversineKm(driver.lat, driver.lng, pickup.lat, pickup.lng);
   const rounded = Math.round(distanceKm * 100) / 100;
   return { pickupDistanceKm: rounded, pickupEtaSeconds: estimateEtaSeconds(rounded) };
+}
+
+/** A ride for later: its offer says so (the driver card shows "Scheduled ride · 9:30 AM" in red). */
+function scheduledFields(rideRequested: RideRequestedEvent): { scheduled?: true; scheduledFor?: string } {
+  return rideRequested.scheduled === true
+    ? { scheduled: true, ...(rideRequested.scheduledFor ? { scheduledFor: rideRequested.scheduledFor } : {}) }
+    : {};
 }
 
 export type RideEventsProducer = {
@@ -66,6 +75,10 @@ export type RideEventsProducer = {
     group?: { riderCount: number; stopKinds?: Array<'pickup' | 'dropoff'>; members?: GroupRideMemberSeatInfo[] };
   }): Promise<void>;
   gpsStaleWarning(event: GpsStaleWarningEvent): Promise<void>;
+  rideBooked(event: RideBookedEvent): Promise<void>;
+  scheduledRideReminder(event: ScheduledRideReminderEvent): Promise<void>;
+  /** One push (and the app's notification list) to each of these users, in one batch. */
+  pushUsers(params: { userIds: string[]; title: string; body: string; data: Record<string, string> }): Promise<void>;
 };
 
 export function createRideEventsProducer(producer: WheelersProducer): RideEventsProducer {
@@ -120,7 +133,8 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
 
     async broadcastRideOffer({ drivers, rideRequested, expiresAt, group }) {
       const timestamp = new Date().toISOString();
-      const title = group ? `Group ride · ${group.riderCount} riders` : 'New ride request';
+      const scheduledAt = rideRequested.scheduled === true && rideRequested.scheduledFor ? lagosWhen(rideRequested.scheduledFor) : null;
+      const title = group ? `Group ride · ${group.riderCount} riders` : scheduledAt ? `Scheduled ride · ${scheduledAt}` : 'New ride request';
       const stopCount = rideRequested.stops.length;
       const body =
         stopCount > 0
@@ -162,6 +176,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
           route: rideRequested.route,
           // People, luggage, pet and the rider's note: every driver who gets the request sees them.
           ...(rideRequested.tripDetails ? { tripDetails: tripDetailsForOffer(rideRequested.tripDetails) } : {}),
+          ...scheduledFields(rideRequested),
           timestamp,
           ...(group
             ? {
@@ -194,6 +209,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
             riderOfferNgn: String(rideRequested.riderOfferNgn),
             suggestedFareNgn: String(rideRequested.suggestedFareNgn),
             paymentMethod: rideRequested.paymentMethod,
+            ...(scheduledAt && rideRequested.scheduledFor ? { scheduled: 'true', scheduledFor: rideRequested.scheduledFor } : {}),
             expiresAt: expiresAt.toISOString(),
           // Same instant as expiresAt — the card and the auction are one
           // clock now. Sent under its own name so clients state intent.
@@ -258,6 +274,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
         route: rideRequested.route,
         // People, luggage, pet and the rider's note: every driver who gets the request sees them.
         ...(rideRequested.tripDetails ? { tripDetails: tripDetailsForOffer(rideRequested.tripDetails) } : {}),
+        ...scheduledFields(rideRequested),
         timestamp,
         // A re-price replaces the offer card in the driver app. Omitting these
         // stripped the group badge and the pickup/dropoff labels off a shared
@@ -277,6 +294,31 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
 
     async gpsStaleWarning(event) {
       await producer.send(TOPICS.COMPLIANCE_EVENTS, event as any, { key: event.rideId });
+    },
+
+    async rideBooked(event) {
+      await producer.send(TOPICS.RIDE_EVENTS, event as any, { key: event.rideId });
+    },
+
+    async scheduledRideReminder(event) {
+      await producer.send(TOPICS.RIDE_EVENTS, event as any, { key: event.rideId });
+    },
+
+    async pushUsers({ userIds, title, body, data }) {
+      const timestamp = new Date().toISOString();
+      const batch = [...new Set(userIds)].flatMap((userId) => {
+        const push: PushSendEvent = { eventType: 'PUSH_SEND', notificationId: randomUUID(), userId, title, body, data, priority: 'high', timestamp };
+        const inApp: InAppSendEvent = {
+          eventType: 'IN_APP_SEND', notificationId: randomUUID(), userId, title, body,
+          category: 'ride', referenceId: data['rideId'] ?? '', referenceType: 'ride', read: false, timestamp,
+        };
+        return [
+          { topic: TOPICS.NOTIFICATION_EVENTS, value: push as any, options: { key: userId } },
+          { topic: TOPICS.NOTIFICATION_EVENTS, value: inApp as any, options: { key: userId } },
+        ];
+      });
+      // Batches of 200 messages: a list of every offline driver is one call, never one huge send.
+      for (let i = 0; i < batch.length; i += 200) await producer.sendBatch(batch.slice(i, i + 200));
     },
   };
 }

@@ -44,6 +44,7 @@ import { declineOneOffer } from '../../rides/whatsapp-ride.service';
 import { acceptOfferInApp } from '../../rides/app-accept';
 import { assertNotOwingPastLimit } from '../../rides/cash-owed';
 import { assertFaceCheckPassed, failedFaceCheckOn, faceCheckBidRefusal } from '../../face/face-check';
+import { cancelBookedRide } from '../../rides/scheduled-booked';
 import { autoAcceptOnAtStart, switchAutoAccept } from '../../rides/auto-accept';
 import { RouteChangeRefused, forgetTripRouteQuote, quoteTripRoute, stampIsStale, stopFixedPriceEnabled, unpricedRouteChange } from '../../rides/trip-route-quote';
 import { cancelPendingRoute, claimPublish, clearPendingRoute, fundRouteHold, releasePublish, readPendingRoute, restoreRouteHold, routeBaseOf, sameBase, savePendingRoute, takePendingRoute } from '../../rides/trip-route-pending';
@@ -949,6 +950,12 @@ export async function handleRideMessage(
       if (ride.groupRole === 'SEAT' && cancelledBy === 'driver') throw new Error('Use Continue without them at their pickup.');
       // From Start the only way out is End, for either side (rides/trip-started.ts).
       if (await tripHasStarted(redis, ride)) throw new Error(TRIP_STARTED_MESSAGE);
+      // A ride for later booked ahead, not live yet (Timi, 23 Dec 2026): free for the rider, and a driver's cancel
+      // ends it with the rider refunded (never a new search). rides/scheduled-booked.ts.
+      if (ride.status === 'BOOKED') {
+        await cancelBookedRide({ publisher }, rideId, cancelledBy);
+        return { type: 'ride:cancel:accepted', payload: { rideId } };
+      }
     }
 
     // A rider ending their search: over in the gateway's eyes now, before the ride service writes the row.

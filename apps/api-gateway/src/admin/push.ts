@@ -74,6 +74,8 @@ export const ADMIN_PUSH_KINDS = {
   'crypto-kyc': { label: 'Crypto check to review', sees: (_r, a) => a['crypto-kyc'] },
   // A naira deposit that came up short (XLM fell past the buffer): someone sends the rider the rest.
   'linq': { label: 'Naira deposit to cover', sees: (_r, a) => a['crypto-kyc'] },
+  // Rides for later (23 Dec 2026): one booked ahead, and one whose booked driver is not coming.
+  'scheduled-ride': { label: 'Scheduled ride booked or dropped', sees: (r) => notSupport(r) },
 } satisfies Record<string, KindDef>;
 export type AdminPushKind = keyof typeof ADMIN_PUSH_KINDS;
 export const ADMIN_PUSH_KIND_KEYS = Object.keys(ADMIN_PUSH_KINDS) as AdminPushKind[];

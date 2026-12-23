@@ -20,8 +20,18 @@ export async function noteCashNoShow(
   return true;
 }
 
-/** May this rider pay cash? (A failed read never takes it away.) */
-export async function cashAllowedFor(riderId: string): Promise<boolean> {
+/**
+ * May this rider pay cash? (A failed read never takes it away.) With `rideId`: never on a ride for later (Timi,
+ * 23 Dec 2026: "they pay in wallet when schedule ride, we don't give them cash option").
+ */
+export async function cashAllowedFor(riderId: string, rideId?: string): Promise<boolean> {
   if (!cashRidesEnabled()) return false;
+  if (rideId && (await isRideForLater(rideId))) return false;
   return (await riderNoShowClient.count(riderId).catch(() => 0)) < CASH_NO_SHOW_LIMIT;
+}
+
+/** A ride for later (its row has a pickup time). A failed read: not one (the accept's own checks still run). */
+export async function isRideForLater(rideId: string): Promise<boolean> {
+  const row = await prisma.ride.findUnique({ where: { id: rideId }, select: { scheduledFor: true } }).catch(() => null);
+  return Boolean(row?.scheduledFor);
 }

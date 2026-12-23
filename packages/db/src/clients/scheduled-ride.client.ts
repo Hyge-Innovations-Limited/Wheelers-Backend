@@ -59,6 +59,8 @@ export const scheduledRideClient = {
     channel?: 'WHATSAPP';
     /** People, luggage, pet and a note, for its search. Absent: none given. */
     tripDetails?: TripDetails;
+    /** When its search opens (booked ahead: now). Absent: the dispatch lead before scheduledFor. */
+    dispatchAt?: Date;
   }) =>
     prisma.scheduledRide.create({
       data: {
@@ -78,6 +80,7 @@ export const scheduledRideClient = {
         fareEstimateNgn: data.fareEstimateNgn,
         ...(data.channel ? { channel: data.channel } : {}),
         ...(data.tripDetails ? { tripDetails: data.tripDetails as unknown as Prisma.InputJsonValue } : {}),
+        ...(data.dispatchAt ? { dispatchAt: data.dispatchAt } : {}),
       },
     }),
 
@@ -210,11 +213,15 @@ export const scheduledRideClient = {
    *
    * `dispatchBefore` should be `now + leadTimeMs`.
    */
-  findDueForDispatch: (dispatchBefore: Date, limit = 10) =>
+  // Due: its own search time has come (dispatchAt), or, with none set, its pickup is inside the dispatch lead.
+  findDueForDispatch: (dispatchBefore: Date, limit = 10, now = new Date()) =>
     prisma.scheduledRide.findMany({
       where: {
         status: ScheduledRideStatus.SCHEDULED,
-        scheduledFor: { lte: dispatchBefore },
+        OR: [
+          { dispatchAt: { lte: now } },
+          { dispatchAt: null, scheduledFor: { lte: dispatchBefore } },
+        ],
       },
       orderBy: { scheduledFor: 'asc' },
       take: limit,
@@ -252,6 +259,36 @@ export const scheduledRideClient = {
       data: { status: ScheduledRideStatus.SCHEDULED, requestedRideId: null, dispatchedAt: null },
     });
     return result.count > 0;
+  },
+
+  /**
+   * Its early search ended with nobody booked (Timi, 23 Dec 2026): back to waiting, searched again at `dispatchAt`
+   * (15 min before pickup). Only one still DISPATCHED for this ride; true when it was put back.
+   */
+  requeueForRetry: async (rideId: string, dispatchAt: Date) => {
+    const result = await prisma.scheduledRide.updateMany({
+      where: { requestedRideId: rideId, status: ScheduledRideStatus.DISPATCHED },
+      data: { status: ScheduledRideStatus.SCHEDULED, requestedRideId: null, dispatchedAt: null, dispatchAt },
+    });
+    return result.count > 0;
+  },
+
+  /** The ride for later whose live ride ended (cancelled while booked, or at go-live): closed with it. */
+  closeForRide: (rideId: string, reason: string) =>
+    prisma.scheduledRide.updateMany({
+      where: { requestedRideId: rideId, status: { in: [ScheduledRideStatus.DISPATCHED, ScheduledRideStatus.DISPATCHING] } },
+      data: { status: ScheduledRideStatus.CANCELLED, cancellationReason: reason, cancelledAt: new Date() },
+    }),
+
+  /** Cancelled by its rider after its search started: closed, and its live ride (to end too) returned. */
+  cancelDispatched: async (id: string, riderId: string, reason?: string): Promise<{ count: number; rideId: string | null }> => {
+    const row = await prisma.scheduledRide.findFirst({ where: { id, riderId, status: ScheduledRideStatus.DISPATCHED }, select: { requestedRideId: true } });
+    if (!row) return { count: 0, rideId: null };
+    const result = await prisma.scheduledRide.updateMany({
+      where: { id, riderId, status: ScheduledRideStatus.DISPATCHED },
+      data: { status: ScheduledRideStatus.CANCELLED, cancellationReason: reason, cancelledAt: new Date() },
+    });
+    return { count: result.count, rideId: result.count > 0 ? row.requestedRideId : null };
   },
 
   parseStops,

@@ -6,7 +6,8 @@ import {
   tripCodeClient,
   prisma,
 } from "@wheleers/db";
-import { GoogleMapsRoutePlanner, RIDE, formatTripId, zoneFor, tripDetailsBoxOn, tripDetailsFromRequest, tripDetailsFromRow } from "@wheleers/config";
+import { GoogleMapsRoutePlanner, RIDE, formatTripId, zoneFor, tripDetailsBoxOn, tripDetailsFromRequest, tripDetailsFromRow, scheduledBookAheadOn } from "@wheleers/config";
+import { bookedView, cancelBookedRide } from "../rides/scheduled-booked";
 import { Queue } from "bullmq";
 import { authenticateHttpUser, HttpAuthError } from "./authenticate";
 import { runIdempotentJsonRequest } from "./idempotency";
@@ -18,6 +19,7 @@ import type { RedisClient } from "../redis/client";
 import { answerCounter, counterAskFor, formedSeatView, groupNoteFor, GroupTripError, riderGroupView } from "../rides/group-trip";
 import type { GatewayPublisher } from "../websocket/publisher";
 import { driverPhotoFields, type DriverPhotoResolver } from "../drivers/driver-photo";
+import { handleRideMessage } from "../websocket/handlers/ride.handler";
 import { driverChecksField } from "../drivers/driver-checks";
 import { safetyView } from "../rides/safety";
 import { assertInServiceArea, refusalCode } from "../utils/service-area";
@@ -48,6 +50,8 @@ interface ScheduledRideRouteDeps {
   dispatcherQueue: Queue;
   leadTimeMs: number;
   redisClient: RedisClient;
+  /** Cancelling one whose search has started (or is booked): its live ride ends too. */
+  publisher?: GatewayPublisher;
 }
 
 type LatLngAddress = {
@@ -355,9 +359,11 @@ export async function handleCreateScheduledRideRoute(
             plannedDurationSeconds: plannedRoute.durationSeconds,
             fareEstimateNgn,
             tripDetails: tripDetailsFromRequest(rawBody["tripDetails"]),
+            // Booked ahead (Timi, 23 Dec 2026): its search opens now, like a ride for now.
+            ...(scheduledBookAheadOn() ? { dispatchAt: new Date() } : {}),
           });
 
-        const delayMs = Math.max(
+        const delayMs = scheduledBookAheadOn() ? 0 : Math.max(
           0,
           scheduledRide.scheduledFor.getTime() - deps.leadTimeMs - Date.now(),
         );
@@ -417,9 +423,17 @@ export async function handleListScheduledRidesRoute(
     const limit = parseLimit(url.searchParams.get("limit"));
     const cursor = url.searchParams.get("cursor") ?? undefined;
     const rides = await scheduledRideClient.findByRider(user.id, limit, cursor);
+    // Its search started: where its ride stands, and who is booked when it is (Timi, 23 Dec 2026).
+    const items = await Promise.all(rides.map(async (ride) => {
+      const item = mapScheduledRideItem(ride);
+      if (ride.status !== "DISPATCHED" || !ride.requestedRideId) return item;
+      const live = await rideClient.findStanding(ride.requestedRideId).catch(() => null);
+      const booking = live?.status === "BOOKED" ? await bookedView(ride.requestedRideId).catch(() => null) : null;
+      return { ...item, rideStatus: live?.status ?? null, ...(booking ? { booking } : {}) };
+    }));
 
     sendJson(res, 200, {
-      items: rides.map((ride) => mapScheduledRideItem(ride)),
+      items,
       nextCursor:
         rides.length === limit ? (rides[rides.length - 1]?.id ?? null) : null,
     });
@@ -446,11 +460,26 @@ export async function handleCancelScheduledRideRoute(
       isRecord(rawBody) && typeof rawBody["reason"] === "string"
         ? rawBody["reason"]
         : undefined;
-    const result = await scheduledRideClient.cancel(
+    let result = await scheduledRideClient.cancel(
       scheduledRideId,
       user.id,
       reason,
     );
+
+    // Its search has started, or it is booked (Timi, 23 Dec 2026): cancelled with its live ride, free.
+    if (result.count === 0 && deps.publisher) {
+      const ended = await scheduledRideClient.cancelDispatched(scheduledRideId, user.id, reason);
+      if (ended.count > 0 && ended.rideId) {
+        const live = await rideClient.findStanding(ended.rideId).catch(() => null);
+        if (live?.status === "BOOKED") {
+          await cancelBookedRide({ publisher: deps.publisher }, ended.rideId, "rider");
+        } else if (live && (live.status === "REQUESTED" || live.status === "MATCHING")) {
+          await handleRideMessage("ride:cancel", { rideId: ended.rideId, reason: reason ?? "Rider cancelled the ride for later" }, { userId: user.id, privyDid: "", role: "RIDER" }, deps.publisher, deps.routePlanner as never, deps.redisClient)
+            .catch((error) => console.warn("[api-gateway] search of a cancelled ride for later not ended", { rideId: ended.rideId, error: error instanceof Error ? error.message : String(error) }));
+        }
+      }
+      result = { count: ended.count };
+    }
 
     if (result.count === 0) {
       sendJson(res, 404, {

@@ -1,8 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import IORedis from 'ioredis';
-import { ScheduledRideStatus, rideClient, scheduledRideClient } from '@wheleers/db';
+import { ScheduledRideStatus, driverClient, rideClient, scheduledRideClient } from '@wheleers/db';
 import { TOPICS } from '@wheleers/kafka-schemas';
-import { calculateSuggestedFare, readTripDetails, type RideEnv } from '@wheleers/config';
+import {
+  calculateSuggestedFare,
+  dueReminderStep,
+  lagosTime,
+  readTripDetails,
+  SCHEDULED_BUSY_GIVE_UP_MS,
+  SCHEDULED_CANCEL_REASONS,
+  SCHEDULED_GO_LIVE_MS,
+  type RideEnv,
+} from '@wheleers/config';
 import type { RideRequestedEvent } from '@wheleers/kafka-schemas';
 import type { RideEventsProducer } from '../producers/ride-events.producer';
 import {
@@ -160,6 +169,15 @@ export function startScheduledRideDispatcher(params: {
   }, fallbackIntervalMs);
   fallbackTimer.unref();
 
+  // Booked rides for later (Timi, 23 Dec 2026): going live 15 min before, and the reminders to both. Every 30 s:
+  // a reminder lands within half a minute of its step.
+  const bookedTimer = setInterval(() => {
+    void runBookedTick(ctx.rideEventsProducer).catch((err) =>
+      console.warn('[ride-service:dispatcher] booked rides tick error:', err),
+    );
+  }, 30_000);
+  bookedTimer.unref();
+
   console.log(
     `[ride-service:dispatcher] started — queue=${SCHEDULED_RIDE_QUEUE}, ` +
       `leadTimeMs=${leadTimeMs}, fallbackEvery=${fallbackIntervalMs}ms`,
@@ -168,6 +186,7 @@ export function startScheduledRideDispatcher(params: {
   return {
     async shutdown() {
       clearInterval(fallbackTimer);
+      clearInterval(bookedTimer);
       await worker.close();
       await queue.close();
       await workerConn.quit();
@@ -198,7 +217,8 @@ async function runRecoveryScanner(
   // Step 3 — dispatch due-but-missed rides (BullMQ job was lost), and the ones
   // waiting for their rider to be free (they stay SCHEDULED, so they are here too).
   const dispatchBefore = new Date(Date.now() + leadTimeMs);
-  const dueRides = await scheduledRideClient.findDueForDispatch(dispatchBefore, 50);
+  // (Booked ahead, a ride's own dispatchAt says when: at once, or 15 min before after an early search nobody took.)
+  const dueRides = await scheduledRideClient.findDueForDispatch(dispatchBefore, 50, new Date());
 
   for (const ride of dueRides) {
     await dispatchSingleRide(ride.id, ctx);
@@ -289,6 +309,7 @@ async function doDispatch(
     // WhatsApp search (offers on the page and in the chat); everything else is the app's.
     channel: claimed.channel === 'WHATSAPP' ? 'WHATSAPP' : 'APP',
     scheduled: true,
+    scheduledFor: claimed.scheduledFor.toISOString(),
     ...(readTripDetails(claimed.tripDetails) ? { tripDetails: readTripDetails(claimed.tripDetails) } : {}),
     timestamp: new Date().toISOString(),
   };
@@ -324,4 +345,134 @@ async function doDispatch(
     // Re-throw so BullMQ retries via its backoff config.
     throw error;
   }
+}
+// ─── Booked rides for later ───────────────────────────────────────────────────
+
+/**
+ * One pass over rides for later that have their driver (Timi, 23 Dec 2026).
+ *   1. Go live: a BOOKED ride 15 min or less before pickup becomes a normal match (RIDE_DRIVER_ASSIGNED: the
+ *      driver's app opens the trip, the rider gets their code). Its driver offline then: cancelled, money back.
+ *      Still on another trip: it waits for them, until 10 min before, then the same.
+ *   2. Reminders to both: from an hour out every 10 min, then 5 and 2 (SCHEDULED_REMINDER_STEPS), once a step.
+ * Every write is conditional (BOOKED, the step not yet sent), so two passes at once never say anything twice.
+ */
+export async function runBookedTick(rideEventsProducer: RideEventsProducer, now: Date = new Date()): Promise<void> {
+  const due = await rideClient.findBookedDue(new Date(now.getTime() + SCHEDULED_GO_LIVE_MS));
+  for (const ride of due) {
+    await goLive(ride, rideEventsProducer, now).catch((error) =>
+      console.warn('[ride-service:dispatcher] booked ride did not go live this pass', { rideId: ride.id, error: error instanceof Error ? error.message : String(error) }),
+    );
+  }
+  const soon = await rideClient.findForReminders(new Date(now.getTime() + 61 * 60_000));
+  for (const ride of soon) {
+    if (!ride.scheduledFor || !ride.driverId || !ride.driver) continue;
+    const minutesLeft = (ride.scheduledFor.getTime() - now.getTime()) / 60_000;
+    const step = dueReminderStep(minutesLeft, ride.remindedAtMin);
+    if (step === null) continue;
+    if (!(await rideClient.markReminded(ride.id, step).catch(() => false))) continue;
+    await rideEventsProducer.scheduledRideReminder({
+      eventType: 'SCHEDULED_RIDE_REMINDER',
+      rideId: ride.id,
+      riderId: ride.riderId,
+      driverId: ride.driverId,
+      driverUserId: ride.driver.userId,
+      scheduledFor: ride.scheduledFor.toISOString(),
+      minutesLeft: Math.max(1, Math.round(minutesLeft)),
+      live: ride.status !== 'BOOKED',
+      ...(ride.status === 'BOOKED' && ride.driver.status === 'OFFLINE' ? { driverOffline: true } : {}),
+      timestamp: now.toISOString(),
+    }).catch((error) => console.warn('[ride-service:dispatcher] reminder not published', { rideId: ride.id, step, error: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+async function goLive(
+  ride: Awaited<ReturnType<typeof rideClient.findBookedDue>>[number],
+  rideEventsProducer: RideEventsProducer,
+  now: Date,
+): Promise<void> {
+  if (!ride.driverId || !ride.scheduledFor) return;
+  const driver = await driverClient.findById(ride.driverId).catch(() => null);
+  if (!driver || driver.status === 'OFFLINE') {
+    await cancelBookedRide(ride, rideEventsProducer, SCHEDULED_CANCEL_REASONS.driverOffline, driver?.userId ?? null);
+    return;
+  }
+  const agreedFareNgn = Number(ride.agreedFareNgn ?? 0);
+  const assigned = await rideClient.assignDriver(ride.id, ride.driverId, {
+    agreedFareNgn,
+    paymentMethod: ride.paymentMethod,
+    riderId: ride.riderId,
+  });
+  if (assigned.busy) {
+    // Finishing another trip: theirs a little longer, never into the last 10 minutes.
+    if (ride.scheduledFor.getTime() - now.getTime() <= SCHEDULED_BUSY_GIVE_UP_MS) {
+      await cancelBookedRide(ride, rideEventsProducer, SCHEDULED_CANCEL_REASONS.driverBusy, driver.userId);
+    }
+    return;
+  }
+  if (assigned.count === 0) return; // no longer BOOKED (cancelled, or another pass took it live)
+  try {
+    await rideEventsProducer.rideDriverAssigned({
+      eventType: 'RIDE_DRIVER_ASSIGNED',
+      rideId: ride.id,
+      riderId: ride.riderId,
+      driverId: ride.driverId,
+      driverUserId: driver.userId,
+      driverName: driver.user?.name ?? 'Driver',
+      driverRating: driver.rating != null ? Number(driver.rating) : 5,
+      vehiclePlate: driver.vehiclePlate ?? '',
+      vehicleModel: driver.vehicleModel ?? '',
+      etaSeconds: 0,
+      agreedFareNgn,
+      lockedFareNgn: agreedFareNgn,
+      paymentMethod: ride.paymentMethod === 'CASH' ? 'CASH' : ride.paymentMethod === 'XLM' ? 'XLM' : 'WALLET',
+      offeredDriverUserIds: [],
+      timestamp: now.toISOString(),
+    });
+    console.info('[ride-service:dispatcher] ride for later is live', { rideId: ride.id, driverId: ride.driverId, scheduledFor: ride.scheduledFor.toISOString() });
+  } catch (error) {
+    // Not announced: back to BOOKED, the next pass tries again.
+    await restoreBooked(ride.id, ride.driverId);
+    throw error;
+  }
+}
+
+/** The go-live announcement did not go out: the ride is put back as booked (only while it is still this driver's). */
+async function restoreBooked(rideId: string, driverId: string): Promise<void> {
+  await rideClient.backToBooked(rideId, driverId).catch(() => undefined);
+}
+
+/**
+ * A booked ride for later whose driver is not coming: cancelled (only while BOOKED), its ride for later closed,
+ * RIDE_CANCELLED with no driver named (so nobody puts them back online or re-matches it; the wallet gives the
+ * rider their money back), and the driver told why by push.
+ */
+async function cancelBookedRide(
+  ride: { id: string; riderId: string; scheduledFor: Date | null },
+  rideEventsProducer: RideEventsProducer,
+  reason: string,
+  driverUserId: string | null,
+): Promise<void> {
+  const before = await rideClient.cancelBooked(ride.id, { cancelledBy: 'system', cancelReason: reason });
+  if (!before) return;
+  await scheduledRideClient.closeForRide(ride.id, reason).catch(() => undefined);
+  await rideEventsProducer.rideCancelled({
+    eventType: 'RIDE_CANCELLED',
+    rideId: ride.id,
+    riderId: ride.riderId,
+    reason,
+    cancelledBy: 'system',
+    timestamp: new Date().toISOString(),
+  });
+  if (driverUserId && ride.scheduledFor) {
+    const offline = reason === SCHEDULED_CANCEL_REASONS.driverOffline;
+    await rideEventsProducer.pushUsers({
+      userIds: [driverUserId],
+      title: 'Scheduled ride cancelled',
+      body: offline
+        ? `You were offline when your ${lagosTime(ride.scheduledFor)} ride started.`
+        : `You were still on another trip for your ${lagosTime(ride.scheduledFor)} ride.`,
+      data: { type: 'ride:cancelled', rideId: ride.id },
+    }).catch(() => undefined);
+  }
+  console.info('[ride-service:dispatcher] booked ride for later cancelled', { rideId: ride.id, reason });
 }

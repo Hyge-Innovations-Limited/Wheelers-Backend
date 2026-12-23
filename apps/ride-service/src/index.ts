@@ -256,7 +256,8 @@ async function bootstrap(): Promise<void> {
           driver.lng,
         );
         // In range, or sent to this driver by an operator (however far).
-        if (dist <= radiusKm || pending.directedDriverIds?.has(event.driverId)) {
+        // A ride for later goes to anyone coming online (Timi, 23 Dec 2026), like the offline drivers it alerted.
+        if (dist <= radiusKm || pending.directedDriverIds?.has(event.driverId) || pending.rideRequested.scheduled === true) {
           // In as they are now: one who owed the last time and has topped up is a driver who can take it.
           pending.candidates = [...pending.candidates.filter((c) => c.driverId !== event.driverId), driver];
           // The search's own clock: a driver coming back online sees the time

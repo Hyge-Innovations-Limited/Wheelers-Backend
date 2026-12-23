@@ -177,6 +177,17 @@ async function stateBefore(driverId: string): Promise<{ status: string | null; s
 }
 
 export const driverClient = {
+  /**
+   * Every approved driver who is offline now, anywhere (Timi, 23 Dec 2026: a ride for later alerts anyone offline).
+   * Deleted accounts are left out. Their user ids, for one push each.
+   */
+  findApprovedOffline: async (limit = 5_000): Promise<Array<{ id: string; userId: string }>> =>
+    prisma.driver.findMany({
+      where: { status: 'OFFLINE', kycStatus: 'APPROVED', user: { NOT: { privyDid: { startsWith: 'deleted:' } } } },
+      select: { id: true, userId: true },
+      take: limit,
+    }),
+
 
   // ── Reads ──────────────────────────────────────────────────────────────────
 
