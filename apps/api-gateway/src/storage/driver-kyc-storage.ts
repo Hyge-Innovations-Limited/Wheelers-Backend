@@ -15,6 +15,20 @@ export function sniffKycFileType(bytes: Buffer): KycFileType {
   return 'image/jpeg';
 }
 
+/**
+ * When a stored file arrived: every key is `<prefix>/<driverId>/<type>-<epoch ms>-<uuid>.<ext>` (upload below),
+ * so the time is in the name, old files too. Null for a key in any other shape or a time out of range.
+ */
+export function kycFileSentAt(key: string | null | undefined): Date | null {
+  if (!key) return null;
+  const match = /-(\d{13})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]+$/i.exec(key);
+  if (!match) return null;
+  const ms = Number(match[1]);
+  // From 2024 to a day ahead: anything else is not an upload time.
+  if (ms < Date.UTC(2024, 0, 1) || ms > Date.now() + 86_400_000) return null;
+  return new Date(ms);
+}
+
 export class DriverKycStorage {
   private readonly s3: S3Client;
   private readonly bucket: string;

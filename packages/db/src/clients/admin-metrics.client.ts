@@ -49,6 +49,8 @@ export type AdminUserListRow = {
   driverId: string | null;
   driverStatus: string | null;
   driverKycStatus: string | null;
+  /** When the driver last sent their documents for review (Timi, 23 Dec 2026); null if never. */
+  driverPapersSentAt: Date | null;
   driverRating: number | null;
   driverTotalRides: number | null;
   driverEarningsNgn: string | null;
@@ -157,6 +159,7 @@ export const adminMetricsClient = {
         d.id                                 AS "driverId",
         d.status::text                       AS "driverStatus",
         d."kycStatus"::text                  AS "driverKycStatus",
+        ks."submittedAt"                     AS "driverPapersSentAt",
         d.rating                             AS "driverRating",
         d."totalRides"                       AS "driverTotalRides",
         d."totalEarningsNgn"::text           AS "driverEarningsNgn",
@@ -171,6 +174,7 @@ export const adminMetricsClient = {
       FROM "User" u
       LEFT JOIN "Driver" d ON d."userId" = u.id
       LEFT JOIN "Wallet" w ON w."userId" = u.id
+      LEFT JOIN "DriverKycSubmission" ks ON ks."driverId" = d.id
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*)                                                   AS total,
@@ -206,6 +210,7 @@ export const adminMetricsClient = {
       driverId: (row.driverId as string) ?? null,
       driverStatus: (row.driverStatus as string) ?? null,
       driverKycStatus: (row.driverKycStatus as string) ?? null,
+      driverPapersSentAt: (row.driverPapersSentAt as Date) ?? null,
       driverRating: row.driverRating === null ? null : Number(row.driverRating),
       driverTotalRides: row.driverTotalRides === null ? null : Number(row.driverTotalRides),
       driverEarningsNgn: (row.driverEarningsNgn as string) ?? null,

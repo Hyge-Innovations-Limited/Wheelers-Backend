@@ -4,7 +4,7 @@ import { vehicleTankLitres } from '@wheleers/config';
 import { isRecord, getString } from '../utils/object';
 import { readJsonBody, sendJson } from './utils';
 import { verifyAdminAuth } from './admin-auth.route';
-import type { DriverKycStorage } from '../storage/driver-kyc-storage';
+import { kycFileSentAt, type DriverKycStorage } from '../storage/driver-kyc-storage';
 import { logActivity } from '../analytics/log-activity';
 import { KYC_FIELDS, fieldReasonsFrom, isKycField, readableRejection, rejectedFieldsFrom } from '../drivers/kyc-fields';
 import { notifyKycDecision, type KycNotifyDeps } from '../drivers/kyc-notify';
@@ -104,10 +104,37 @@ export async function handleAdminGetDriverRoute(
     vehicleImageUrls.push(...urls);
   }
 
+  // When each step happened (Timi, 23 Dec 2026): joined, started sending documents, each one sent, sent for review,
+  // decided. A photo's time is in its stored name; each round sent for review and its decision is a DriverKycReview.
+  const history = await driverClient.findKycHistory(driverId).catch(() => []);
+  const sentAt = (key: string | null | undefined) => kycFileSentAt(key)?.toISOString() ?? null;
+  const fileTimes = [submission.ninImageKey, submission.licenceImageKey, submission.selfieKey, ...(submission.vehicleImageKeys ?? [])]
+    .map((key) => kycFileSentAt(key)?.getTime())
+    .filter((ms): ms is number => typeof ms === 'number');
+  const firstFile = fileTimes.length ? Math.min(...fileTimes) : null;
+  const rounds = history.map((round) => round.submittedAt.getTime());
+  if (submission.submittedAt) rounds.push(submission.submittedAt.getTime());
+
   sendJson(res, 200, {
     driverId: driver.id,
     userId: driver.userId,
     name: driver.user.name,
+    dates: {
+      joinedAt: driver.user.createdAt,
+      // The first document stored, else when the application record was made.
+      startedAt: new Date(Math.min(firstFile ?? submission.createdAt.getTime(), submission.createdAt.getTime())),
+      firstSubmittedAt: rounds.length ? new Date(Math.min(...rounds)) : null,
+      submittedAt: submission.submittedAt,
+      reviewedAt: submission.reviewedAt,
+      approvedAt: submission.status === 'APPROVED' ? submission.reviewedAt : null,
+    },
+    // Every round sent for review and what was decided, newest first.
+    reviews: history.map((round) => ({
+      submittedAt: round.submittedAt,
+      reviewedAt: round.reviewedAt,
+      outcome: round.outcome,
+      reviewedBy: round.reviewedBy,
+    })),
     email: driver.user.email,
     phone: driver.user.phone,
     kycStatus: driver.kycStatus,
@@ -121,7 +148,12 @@ export async function handleAdminGetDriverRoute(
       vehiclePlate: submission.vehiclePlate,
       vehicleYear: submission.vehicleYear,
       ninImageUrl: ninUrl,
+      ninSentAt: sentAt(submission.ninImageKey),
       licenceImageUrl: licenceUrl,
+      licenceSentAt: sentAt(submission.licenceImageKey),
+      selfieSentAt: sentAt(submission.selfieKey),
+      // Same order as vehicleImageUrls.
+      vehicleImageSentAt: (submission.vehicleImageKeys ?? []).map(sentAt),
       licenceFileType,
       selfieUrl,
       // How the selfie was taken: "passed", "skipped", "unavailable", or null (an older app).
