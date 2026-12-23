@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { creditBalanceOf, driverBidClient, driverClient, escrowClient, prisma, cleanFreeText, rideClient, ridePageEventClient, safetyAlertClient, scheduledRideClient, stellarMainnetClient, tripCodeClient, userClient, virtualAccountClient, walletClient } from '@wheleers/db';
 import { checkRiderNinLive } from '../verification/rider-nin';
 import { ninPromptFor, noteNinPrompt } from '../verification/nin-prompt';
-import { depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
+import { bookAheadApplies, depositNeededFor, firstOutsideServiceArea, OUTSIDE_SERVICE_AREA_LINE, validateRiderOffer, formatTripId, tripDetailsBoxOn, tripDetailsFromRequest } from '@wheleers/config';
 import type { PaymentsClient } from '@wheleers/payments';
 import { driverPhotoFields, type DriverPhotoResolver } from '../drivers/driver-photo';
 import { driverChecksField } from '../drivers/driver-checks';
@@ -21,6 +21,7 @@ import { readJsonBody, sendJson } from './utils';
 import { isRecord } from '../utils/object';
 import type { RedisClient } from '../redis/client';
 import type { GatewayPublisher } from '../websocket/publisher';
+import { bookedView, cancelBookedRide } from '../rides/scheduled-booked';
 import { provisionDepositAccount } from '../onboarding/user-onboarding';
 import { logActivity } from '../analytics/log-activity';
 import { estimateEtaSeconds, haversineKm } from '../utils/geo';
@@ -1381,7 +1382,15 @@ function scheduledItem(ride: { id: string; status: string; scheduledFor: Date; p
 }
 
 async function scheduledList(userId: string) {
-  return (await scheduledRideClient.findByRider(userId, 20)).map(scheduledItem);
+  // Booked ahead (Timi, 23 Dec 2026): a ride for later with its driver booked stays on the list, with who, until it goes live.
+  const rides = await scheduledRideClient.findByRider(userId, 20, undefined, { withStarted: true });
+  const items = await Promise.all(rides.map(async (ride) => {
+    if (ride.status !== 'DISPATCHED') return scheduledItem(ride);
+    if (!ride.requestedRideId) return null;
+    const booking = await bookedView(ride.requestedRideId).catch(() => null);
+    return booking ? { ...scheduledItem(ride), status: 'BOOKED', fareNgn: Math.round(booking.agreedFareNgn), booking } : null;
+  }));
+  return items.filter((item): item is NonNullable<typeof item> => item !== null);
 }
 
 function schedulingOn(deps: RidePageRouteDeps): { scheduling: NonNullable<RidePageRouteDeps['scheduling']>; routePlanner: NonNullable<RidePageRouteDeps['routePlanner']> } {
@@ -1475,9 +1484,12 @@ async function handleSchedule(req: IncomingMessage, res: ServerResponse, deps: R
       return sendJson(res, 200, { item: null, scheduled: await scheduledList(userId) });
     }
 
+    // Booked ahead (SCHEDULED_BOOK_AHEAD, pickup more than 15 min away): its search starts now, as the app's.
+    const searchNow = bookAheadApplies({ scheduledFor, channel: 'WHATSAPP' });
     const ride = await scheduledRideClient.create({
       riderId: userId,
       scheduledFor,
+      ...(searchNow ? { dispatchAt: new Date() } : {}),
       paymentMethod: 'WALLET_BALANCE',
       pickupLat: pickup.lat, pickupLng: pickup.lng, pickupAddress: pickup.address,
       destLat: destination.lat, destLng: destination.lng, destAddress: destination.address,
@@ -1493,7 +1505,7 @@ async function handleSchedule(req: IncomingMessage, res: ServerResponse, deps: R
     });
 
     // The scheduler's job, as the app's; a lost one is caught by its recovery scan.
-    const delay = Math.max(0, ride.scheduledFor.getTime() - scheduling.leadTimeMs - Date.now());
+    const delay = searchNow ? 0 : Math.max(0, ride.scheduledFor.getTime() - scheduling.leadTimeMs - Date.now());
     await Promise.resolve()
       .then(() => scheduling.dispatcherQueue.add('dispatch', { scheduledRideId: ride.id, scheduledFor: ride.scheduledFor.toISOString() }, { delay, jobId: buildScheduledRideJobId(ride.id) }))
       .catch((error) => console.warn(`${TAG} scheduler job not queued (the recovery scan will catch it)`, { scheduledRideId: ride.id, error: error instanceof Error ? error.message : String(error) }));
@@ -1528,7 +1540,21 @@ async function handleScheduledCancel(req: IncomingMessage, res: ServerResponse, 
   const userId = authenticate(req, deps);
   const id = SCHEDULED_CANCEL.exec(url.pathname)?.[1] ?? '';
   const result = await scheduledRideClient.cancel(id, userId, 'rider_cancelled_schedule');
-  if (result.count === 0) throw new PageError('This ride has already started or ended.', 404, 'SCHEDULED_GONE', { scheduled: await scheduledList(userId) });
+  if (result.count === 0) {
+    // Booked ahead with its driver (not live yet): free to cancel, the money back now, the driver told.
+    const own = await scheduledRideClient.findById(id).catch(() => null);
+    const rideId = own && own.riderId === userId && own.status === 'DISPATCHED' ? own.requestedRideId : null;
+    const standing = rideId ? await rideClient.findStanding(rideId).catch(() => null) : null;
+    if (!rideId || standing?.status !== 'BOOKED' || !deps.publisher) {
+      throw new PageError('This ride has already started or ended.', 404, 'SCHEDULED_GONE', { scheduled: await scheduledList(userId) });
+    }
+    // Cancelled here, so the chat says nothing: the page shows it.
+    await markCancelledOnPage(deps.redisClient, rideId).catch(() => undefined);
+    const ended = await cancelBookedRide({ publisher: deps.publisher }, rideId, 'rider');
+    if (!ended) throw new PageError('This ride has already started or ended.', 404, 'SCHEDULED_GONE', { scheduled: await scheduledList(userId) });
+    logActivity({ userId, eventType: 'scheduled_ride_cancelled', source: 'ride_page', rideId, metadata: { scheduledRideId: id, booked: true } });
+    return sendJson(res, 200, { cancelled: true, scheduled: await scheduledList(userId) });
+  }
   await Promise.resolve()
     .then(() => deps.scheduling?.dispatcherQueue.remove(buildScheduledRideJobId(id)))
     .catch((error) => console.warn(`${TAG} scheduler job not removed`, { scheduledRideId: id, error: error instanceof Error ? error.message : String(error) }));

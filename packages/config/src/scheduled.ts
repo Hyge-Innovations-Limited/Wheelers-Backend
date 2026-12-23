@@ -75,12 +75,22 @@ export function bookedDriverGone(reason: string | null | undefined): boolean {
 }
 
 /**
- * Is this ride sealed ahead (BOOKED, not live) when its rider accepts now? The switch on, a ride for later booked
- * in the app (the WhatsApp ride page keeps its search 5 min before, so its chat and page never show a trip that
- * is not live), and its pickup more than 15 min away. The ride service and the gateway's accept both ask this.
+ * Is this ride sealed ahead (BOOKED, not live) when its rider accepts now? The switch on, a ride for later (the app
+ * or the WhatsApp ride page: Timi, 23 Dec 2026, "make it work the new way in WhatsApp"), not a group, and its pickup
+ * more than 15 min away. The ride service and every accept (app, chat, page, form) ask this.
  */
 export function bookAheadApplies(ride: { scheduledFor: Date | null; channel?: string | null; groupRole?: string | null }, now: number = Date.now()): boolean {
   if (!scheduledBookAheadOn() || !ride.scheduledFor || ride.groupRole) return false;
-  if (ride.channel === 'WHATSAPP') return false;
   return ride.scheduledFor.getTime() - now > SCHEDULED_GO_LIVE_MS;
+}
+
+/**
+ * An early search of a ride for later that ended with nobody chosen: when it is searched again (15 min before
+ * pickup), or null when that is under 2 min away (it ends like any search). The ride service requeues it at this
+ * time and the chat says it.
+ */
+export function scheduledRetryAt(scheduledFor: Date | null | undefined, now: number = Date.now()): Date | null {
+  if (!scheduledBookAheadOn() || !scheduledFor) return null;
+  const at = new Date(scheduledFor.getTime() - SCHEDULED_GO_LIVE_MS);
+  return at.getTime() - now < 2 * 60_000 ? null : at;
 }

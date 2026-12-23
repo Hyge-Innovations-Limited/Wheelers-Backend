@@ -131,12 +131,12 @@ test('reminders: every 10 min from an hour out, then 5 and 2; a missed step said
   assert.equal(dueReminderStep(1.9, 2), null);
 });
 
-test('book-ahead rule: on, app ride, more than 15 min away; never the WhatsApp page or a group', () => {
+test('book-ahead rule: on, more than 15 min away, the app or the WhatsApp page; never a group', () => {
   const now = Date.now();
   process.env.SCHEDULED_BOOK_AHEAD = 'on';
   assert.equal(bookAheadApplies({ scheduledFor: new Date(now + 16 * MIN), channel: 'APP' }, now), true);
   assert.equal(bookAheadApplies({ scheduledFor: new Date(now + 14 * MIN), channel: 'APP' }, now), false, 'inside 15 min: live at once');
-  assert.equal(bookAheadApplies({ scheduledFor: new Date(now + 3 * 60 * MIN), channel: 'WHATSAPP' }, now), false);
+  assert.equal(bookAheadApplies({ scheduledFor: new Date(now + 3 * 60 * MIN), channel: 'WHATSAPP' }, now), true, 'WhatsApp too (23 Dec 2026)');
   assert.equal(bookAheadApplies({ scheduledFor: new Date(now + 3 * 60 * MIN), channel: 'APP', groupRole: 'TRIP' }, now), false);
   assert.equal(bookAheadApplies({ scheduledFor: null, channel: 'APP' }, now), false, 'a ride for now');
   delete process.env.SCHEDULED_BOOK_AHEAD;

@@ -1,5 +1,5 @@
 import { driverClient, groupRideClient, rideClient, scheduledRideClient, SEARCH_TIMED_OUT_REASON, studioCaptureClient, walletClient } from '@wheleers/db';
-import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow, scheduledBookAheadOn, SCHEDULED_GO_LIVE_MS, lagosWhen, bookAheadApplies } from '@wheleers/config';
+import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow, scheduledBookAheadOn, lagosWhen, bookAheadApplies, scheduledRetryAt } from '@wheleers/config';
 import type { RideEnv } from '@wheleers/config';
 import type { MessageContext } from '@wheleers/kafka-client';
 import {
@@ -238,9 +238,9 @@ export function createRideRequestedConsumer(params: {
   async function retryRideForLater(rideId: string): Promise<void> {
     if (!scheduledBookAheadOn()) return;
     const row = await rideClient.findById(rideId).catch(() => null);
-    if (!row?.scheduledFor || row.channel === 'WHATSAPP') return;
-    const retryAt = new Date(row.scheduledFor.getTime() - SCHEDULED_GO_LIVE_MS);
-    if (retryAt.getTime() - Date.now() < 2 * 60_000) return;
+    // The app and the WhatsApp page alike (the chat says "we look again at 9:15 AM").
+    const retryAt = scheduledRetryAt(row?.scheduledFor ?? null);
+    if (!retryAt) return;
     const requeued = await scheduledRideClient.requeueForRetry(rideId, retryAt).catch(() => false);
     if (requeued) console.info('[ride-service] ride for later searched again at go-live', { rideId, retryAt: retryAt.toISOString() });
   }

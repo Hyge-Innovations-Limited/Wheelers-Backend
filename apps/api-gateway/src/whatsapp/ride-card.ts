@@ -1,4 +1,4 @@
-import { cashRidesEnabled, formatTripId } from '@wheleers/config';
+import { cashRidesEnabled, formatTripId, lagosWhen } from '@wheleers/config';
 import { chatClient, driverClient, rideClient, tripCodeClient, userClient, virtualAccountClient } from '@wheleers/db';
 import { createWalletPageToken, DEPOSIT_PAGE_TOKEN_TTL_SECONDS } from '../auth/local';
 import type { RidePageChatEvent } from '../http/ride-page.route';
@@ -31,6 +31,28 @@ export interface ConfirmedRideForChat {
   paidWithXlm?: { amountXlm: string; ngnPerXlm: number; unit?: string };
   /** Paid to the driver in cash in the car (nothing held). */
   paidInCash?: true;
+  /** Booked ahead: its pickup time. The chat says "Ride booked"; the live card comes when it goes live. */
+  bookedAheadFor?: string;
+}
+
+/** "9:30 AM", "Tomorrow, 9:30 AM" or "Sat 27 Dec, 9:30 AM" (Lagos). */
+function bookedWhen(iso: string): string {
+  return lagosWhen(new Date(iso));
+}
+
+/**
+ * A ride for later booked ahead (Timi, 23 Dec 2026): who, when, the money held, reminders, and the page to cancel.
+ * No trip card yet: it comes when the ride goes live, 15 min before pickup.
+ */
+export function rideBookedAheadText(ride: ConfirmedRideForChat): string {
+  const when = bookedWhen(ride.bookedAheadFor!);
+  const car = [ride.vehicleModel, ride.vehiclePlate].filter(Boolean).join(', ');
+  const first = ride.driverName.trim().split(/\s+/)[0] || 'Your driver';
+  return [
+    `*Ride booked.* ${first}${car ? ` (${car})` : ''} picks you up ${when.includes(',') ? when : `at ${when}`}.`,
+    `₦${Math.round(ride.fareNgn).toLocaleString('en-NG')} is held in your wallet.`,
+    'We remind you from 1 hour before. Cancelling is free.',
+  ].join('\n');
 }
 
 /** An old offer tapped, or a payment for a search that is over: one message for all of them. */
@@ -123,6 +145,13 @@ export async function sendRideConfirmation(
   phone: string,
   ride: ConfirmedRideForChat,
 ): Promise<string> {
+  if (ride.bookedAheadFor) {
+    const text = rideBookedAheadText(ride);
+    const url = ridePageUrl(deps, userId);
+    const sent = url ? await sendMetaLinkButton(deps, phone, text, 'Manage ride', url).catch(() => false) : false;
+    if (!sent) await sendMetaReply(deps, phone, text);
+    return text;
+  }
   const selfieUrl = await driverPhotoUrl(deps, ride.driverId, 'selfie');
   // The ride was assigned a moment ago, so it is the rider's active ride: its trip ID goes on the card.
   const active = await rideClient.findActiveByRider(userId).catch(() => null);

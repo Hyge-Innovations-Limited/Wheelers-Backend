@@ -2,7 +2,7 @@ import { cashAllowedFor } from './cash-no-show';
 import { randomUUID } from 'crypto';
 import { openPaying, payingStatusEnabled, withinPayingRate } from './paying-status';
 import { driverBidClient, driverClient, prisma, rideClient, walletClient } from '@wheleers/db';
-import { depositNeededFor, validateRiderOffer } from '@wheleers/config';
+import { bookAheadApplies, depositNeededFor, validateRiderOffer } from '@wheleers/config';
 import type { TripDetails } from '@wheleers/config';
 import { RideCancelledEvent, RideOfferAcceptedEvent, RideRequestedEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
@@ -271,6 +271,8 @@ async function pingAwayDriver(deps: RideServiceDeps, rideId: string, driverUserI
 
 export interface ConfirmedRide {
   rideId: string;
+  /** Booked ahead (a ride for later, pickup more than 15 min away): its pickup time. The chat says "Ride booked", not the live card. */
+  bookedAheadFor?: string;
   fareNgn: number;
   driverId: string;
   driverName: string;
@@ -434,14 +436,17 @@ async function confirmOnce(
   }
 
   // Riding in a group: the group books its one driver, never one of the rider's own (rides/group-trip.ts).
-  const seat = await prisma.ride.findUnique({ where: { id: rideId }, select: { groupRole: true } }).catch(() => null);
+  const seat = await prisma.ride.findUnique({ where: { id: rideId }, select: { groupRole: true, scheduledFor: true, channel: true } }).catch(() => null);
   if (seat?.groupRole === 'SEAT') return { ok: false, code: 'ALREADY_BOOKED' };
+  // A ride for later booked ahead (Timi, 23 Dec 2026): the driver is held for the pickup time, not taken now, so a
+  // driver on a trip may be booked (the ride service still refuses one with another booking near that time).
+  const ahead = seat?.scheduledFor ? bookAheadApplies({ scheduledFor: seat.scheduledFor, channel: seat.channel, groupRole: seat.groupRole }) : false;
 
   const driver = await driverClient.findById(bid.driverId).catch(() => null);
   const fresh = driver?.lastSeenAt != null && Date.now() - driver.lastSeenAt.getTime() < 2 * 60_000;
-  const busy = driver ? await rideClient.findActiveByDriver(bid.driverId).catch(() => null) : null;
+  const busy = driver && !ahead ? await rideClient.findActiveByDriver(bid.driverId).catch(() => null) : null;
   if (!driver || busy) return { ok: false, code: 'DRIVER_UNAVAILABLE' };
-  if (driver.status !== 'ONLINE' || !fresh) {
+  if (!(driver.status === 'ONLINE' || (ahead && driver.status === 'ON_RIDE')) || !fresh) {
     // Stepped away (another app, phone in a pocket) with their bid still held:
     // nothing is lost — they are pinged, and the rider can try again in a
     // moment or pick someone else. A bid that was withdrawn is really gone.
@@ -557,6 +562,7 @@ async function confirmOnce(
 
   const ride: ConfirmedRide = {
     rideId,
+    ...(ahead && seat?.scheduledFor ? { bookedAheadFor: seat.scheduledFor.toISOString() } : {}),
     fareNgn,
     driverId: bid.driverId,
     driverName: bid.driverName,

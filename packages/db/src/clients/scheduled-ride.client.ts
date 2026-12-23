@@ -264,7 +264,8 @@ export const scheduledRideClient = {
   requeueDispatched: async (rideId: string) => {
     const result = await prisma.scheduledRide.updateMany({
       where: { requestedRideId: rideId, status: ScheduledRideStatus.DISPATCHED },
-      data: { status: ScheduledRideStatus.SCHEDULED, requestedRideId: null, dispatchedAt: null },
+      // Back to the usual start (a few minutes before pickup): a search at booking put back would start again at once.
+      data: { status: ScheduledRideStatus.SCHEDULED, requestedRideId: null, dispatchedAt: null, dispatchAt: null },
     });
     return result.count > 0;
   },

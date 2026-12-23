@@ -26,7 +26,7 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
-import { bookedDriverGone, lagosTime, lagosWhen, SCHEDULED_GO_LIVE_MS } from '@wheleers/config';
+import { bookedDriverGone, lagosTime, lagosWhen, SCHEDULED_GO_LIVE_MS, scheduledRetryAt } from '@wheleers/config';
 import { notifyAdminsLater } from '../admin/push';
 import { lateBidsEnabled, BOOKING_FEE_NGN, currentPricingVersion, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
@@ -674,9 +674,12 @@ export async function deliverPageCatchup(deps: StartGatewayConsumerDeps, userId:
   if (item.kind === 'ride_confirmed') {
     // The card, once per ride: never when one was sent already; while the booking stands or the
     // trip is on (it carries the car, the plate, the code, chat, calls and SOS), never once it is over.
-    const booked = state === 'confirmed' || state === 'in_progress';
+    const booked = state === 'confirmed' || state === 'in_progress' || ride.status === 'BOOKED';
     if ((!booked && !inTrip) || ride.status === 'CANCELLED' || ride.status === 'COMPLETED') return false;
     if (await hasRideCard(deps.redisClient, item.rideId)) return false;
+    // "Ride booked", kept while they were on the page: only while it still waits (live now: its card is on its way).
+    const keptRide = (item.event as { ride?: { bookedAheadFor?: string } }).ride;
+    if (keptRide?.bookedAheadFor && ride.status !== 'BOOKED') return false;
     if (!deps.ridePageChat) return false;
     await deps.ridePageChat(item.event as unknown as RidePageChatEvent);
     return true;
@@ -801,7 +804,14 @@ async function endTimedOutSearch(
         // With the form's button already in the chat, the end of the search is not a message:
         // the rider opens the form when they like and finds the two ways forward inside it.
         const formHoldsIt = offersFormIsOn(deps.whatsappNotifier) && await hasOffersMessage(deps.redisClient, rideId);
-        if (!formHoldsIt && !pageShowsIt) await sendBidTimeoutNotification(deps.whatsappNotifier, phone, timedOutMeta?.offerNgn, endedView).catch(() => {});
+        // A ride for later searched early (booked ahead) is searched again 15 min before pickup: said so, not "search again".
+        const forLater = await prisma.ride.findUnique({ where: { id: rideId }, select: { scheduledFor: true } }).then((row) => row?.scheduledFor ?? null, () => null);
+        const retryAt = scheduledRetryAt(forLater);
+        if (retryAt && forLater) {
+          const text = `No driver took your ${lagosTime(forLater)} ride yet. We'll look again at ${lagosTime(retryAt)}. Nothing was charged.`;
+          if (pageShowsIt) await deferUntilPageLeft(deps.redisClient, riderId, { kind: 'booking_failed', rideId, text, ended: true }).catch(() => undefined);
+          else await sendMetaWhatsappMessage(deps.whatsappNotifier, phone, text).catch(() => {});
+        } else if (!formHoldsIt && !pageShowsIt) await sendBidTimeoutNotification(deps.whatsappNotifier, phone, timedOutMeta?.offerNgn, endedView).catch(() => {});
       }
     }
     await clearActiveRideIfMatches(deps.redisClient, riderId, rideId);
@@ -1062,6 +1072,10 @@ async function tellAppRider(
  * search ends like a booking (every other driver told it is taken, the rider's offer count closed), but nothing goes
  * live: no trip code, no "on the way", and the driver keeps their other bids. Both are told, and the admins.
  */
+/** A ride booked ahead, until it goes live: its trip card is sent to the chat then, once. */
+const bookedAheadKey = (rideId: string) => `ride:${rideId}:booked-ahead`;
+const BOOKED_AHEAD_TTL_SECONDS = 8 * 24 * 60 * 60;
+
 async function onRideBooked(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'RIDE_BOOKED' }>): Promise<void> {
   const { registry } = deps;
   await endOfferCount(deps, event.rideId);
@@ -1080,6 +1094,11 @@ async function onRideBooked(deps: StartGatewayConsumerDeps, event: Extract<RideE
   }
 
   const ride = await rideClient.findById(event.rideId).catch(() => null);
+  // Marked booked ahead: when it goes live (15 min before), the chat gets its trip card then.
+  await deps.redisClient.set(bookedAheadKey(event.rideId), '1', BOOKED_AHEAD_TTL_SECONDS).catch(() => undefined);
+  // Booked on WhatsApp: the chat said "Ride booked" at the accept. The search is over, so the rider is free to
+  // book a ride now; the booked one is on the ride page's list until it goes live.
+  if (ride?.channel === 'WHATSAPP') await clearActiveRideIfMatches(deps.redisClient, event.riderId, event.rideId).catch(() => undefined);
   const when = lagosWhen(event.scheduledFor);
   const fees = calculateRideFees(event.agreedFareNgn, await rideClient.pricingVersionOf(event.rideId));
   const car = [event.vehicleModel, event.vehiclePlate].filter(Boolean).join(', ');
@@ -1177,6 +1196,51 @@ async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extrac
 }
 
 /** The booked driver is not coming: the rider is told their money is back, by push and in the app; the admins too. */
+/** A ride booked ahead has gone live: its WhatsApp rider gets the trip card (on the page: when they leave). */
+async function sendLiveCardForBooked(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'RIDE_DRIVER_ASSIGNED' }>): Promise<void> {
+  if (!deps.ridePageChat) return;
+  const phone = await whatsappRiderPhone(deps, event.riderId, event.rideId);
+  if (!phone) return;
+  const [ride, driver] = await Promise.all([
+    rideClient.findById(event.rideId).catch(() => null),
+    driverClient.findById(event.driverId).catch(() => null),
+  ]);
+  // Its stops on the way (not the final drop-off), in order.
+  const stops = await prisma.rideStop.findMany({ where: { rideId: event.rideId, type: 'INTERMEDIATE' }, orderBy: { stopOrder: 'asc' }, select: { address: true } }).catch(() => [] as Array<{ address: string }>);
+  const chatEvent: RidePageChatEvent = {
+    kind: 'ride_confirmed',
+    userId: event.riderId,
+    phone,
+    ride: {
+      rideId: event.rideId,
+      fareNgn: event.agreedFareNgn,
+      driverId: event.driverId,
+      driverName: event.driverName,
+      driverPhone: driver?.user?.phone ?? '',
+      driverRating: event.driverRating ?? 0,
+      totalRides: driver?.totalRides ?? 0,
+      vehicleModel: event.vehicleModel,
+      vehiclePlate: event.vehiclePlate ?? '',
+      etaSeconds: event.etaSeconds,
+      pickupAddress: ride?.pickupAddress ?? '',
+      destAddress: ride?.destAddress ?? '',
+      stopAddresses: stops.map((stop) => stop.address),
+    },
+  };
+  if (await isRidePageOpen(deps.redisClient, event.riderId).catch(() => false)) {
+    await deferUntilPageLeft(deps.redisClient, event.riderId, { kind: 'ride_confirmed', rideId: event.rideId, event: chatEvent as unknown as Record<string, unknown> });
+    return;
+  }
+  await deps.ridePageChat(chatEvent);
+}
+
+/** "Your driver can't make your 9:30 AM ride." */
+async function bookedGoneLine(rideId: string, sayRefund: boolean): Promise<string> {
+  const row = await prisma.ride.findUnique({ where: { id: rideId }, select: { scheduledFor: true } }).catch(() => null);
+  // The money went back before this message (the go-live check or the driver's cancel released it): said here.
+  return `Your driver can't make your ${row?.scheduledFor ? lagosTime(row.scheduledFor) : 'scheduled'} ride.${sayRefund ? ' Your money is back in your wallet.' : ''}`;
+}
+
 async function tellBookedDriverGone(deps: StartGatewayConsumerDeps, event: Extract<RideEvent, { eventType: 'RIDE_CANCELLED' }>): Promise<void> {
   const ride = await prisma.ride.findUnique({ where: { id: event.rideId }, select: { scheduledFor: true, agreedFareNgn: true, pickupAddress: true } }).catch(() => null);
   const clock = ride?.scheduledFor ? lagosTime(ride.scheduledFor) : null;
@@ -1918,6 +1982,12 @@ export async function handleRideEvent(
       // The chat already has the ride card (photo, car, plate, Track live trip, SOS) from
       // the accept itself — the chat tap, the offers form, the page and the deposit finisher
       // all send it. A second "Ride confirmed!" text here was the same news twice.
+      // ...except a ride booked ahead (Timi, 23 Dec 2026): the accept said "Ride booked", and the card (car, plate,
+      // code, Track live trip, SOS) comes now it is live. Once, however often this is delivered.
+      if (await deps.redisClient.get(bookedAheadKey(event.rideId)).catch(() => null)) {
+        await deps.redisClient.del(bookedAheadKey(event.rideId)).catch(() => undefined);
+        await sendLiveCardForBooked(deps, event).catch((error) => console.warn('[gateway] booked ride: live card not sent', { rideId: event.rideId, error: error instanceof Error ? error.message : String(error) }));
+      }
     } else {
       await sendMatchedToApp();
 
@@ -2409,7 +2479,7 @@ export async function handleRideEvent(
           cancelledBy: event.cancelledBy,
           refundedNgn: holdRelease?.holdAmountNgn,
           balanceNgn: holdRelease ? Number(holdRelease.wallet.balanceNgn) : undefined,
-          riderReason: toldInChat?.reason,
+          riderReason: toldInChat?.reason ?? (event.cancelledBy === 'system' && bookedDriverGone(event.reason) ? await bookedGoneLine(event.rideId, !holdRelease) : undefined),
           searchingAgain: driverBailed,
         };
         // A driver bailed and the search goes on: this one message says so AND

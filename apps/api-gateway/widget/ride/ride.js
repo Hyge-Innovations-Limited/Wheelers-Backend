@@ -2254,7 +2254,8 @@
     var now = Date.now();
     var next = null;
     scheduledRides.forEach(function (ride) {
-      if (ride.status !== 'SCHEDULED' && ride.status !== 'DISPATCHING') return;
+      // BOOKED: a driver booked ahead for it (23 Dec 2026), still to go live.
+      if (ride.status !== 'SCHEDULED' && ride.status !== 'DISPATCHING' && ride.status !== 'BOOKED') return;
       var at = Date.parse(ride.scheduledFor);
       if (!isFinite(at) || at < now) return;
       if (!next || at < Date.parse(next.scheduledFor)) next = ride;
@@ -2272,7 +2273,7 @@
     var card = W.$('home-scheduled');
     W.show(card, Boolean(ride));
     if (!ride) return;
-    W.$('home-scheduled-when').textContent = 'Scheduled ride: ' + homeWhen(new Date(ride.scheduledFor), new Date());
+    W.$('home-scheduled-when').textContent = (ride.booking ? 'Driver booked: ' : 'Scheduled ride: ') + homeWhen(new Date(ride.scheduledFor), new Date());
     W.$('home-scheduled-route').textContent = shortPlace(ride.pickupAddress) + ' to ' + shortPlace(ride.destAddress);
   }
   var shownScheduled = null;
@@ -2281,7 +2282,8 @@
     if (!ride) return;
     shownScheduled = ride;
     W.$('ss-when').textContent = pickupWords(new Date(ride.scheduledFor), new Date());
-    W.$('ss-route').textContent = shortPlace(ride.pickupAddress) + ' to ' + shortPlace(ride.destAddress);
+    var booked = ride.booking ? [ride.booking.driverName, ride.booking.vehicleModel, ride.booking.vehiclePlate].filter(Boolean).join(' · ') : '';
+    W.$('ss-route').textContent = shortPlace(ride.pickupAddress) + ' to ' + shortPlace(ride.destAddress) + (booked ? ' · ' + booked : '');
     W.$('ss-price').textContent = ride.fareNgn ? W.naira(ride.fareNgn) : '';
     W.show(W.$('ss-err'), false);
     openSheet('sheet-scheduled');
