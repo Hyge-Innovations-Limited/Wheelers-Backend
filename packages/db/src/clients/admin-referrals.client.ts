@@ -53,6 +53,14 @@ function rewardOf(r: Row) {
     : { kind: String(r.reward_kind), amountNgn: Number(r.reward_ngn ?? 0), status: String(r.reward_status), month: String(r.reward_month) };
 }
 
+/**
+ * A driver's label (Timi, 24 Dec 2026): verified once an admin approved their papers (Driver.kycStatus APPROVED);
+ * null for someone with no driver account (a rider).
+ */
+function driverOf(kyc: unknown): { verified: boolean } | null {
+  return kyc == null ? null : { verified: String(kyc) === 'APPROVED' };
+}
+
 export const adminReferralsClient = {
   async overview(f: ReferralFilters) {
     const { start, end } = bounds(f);
@@ -102,7 +110,7 @@ export const adminReferralsClient = {
         LEFT JOIN rode q ON q.day = g::date
         ORDER BY 1`,
       prisma.$queryRaw<Row[]>`
-        SELECT r."referrerId" AS user_id, u."name", u."phone", k."code",
+        SELECT r."referrerId" AS user_id, u."name", u."phone", k."code", d."kycStatus"::text AS kyc,
           count(*) AS referred,
           count(*) FILTER (WHERE r."status" = 'QUALIFIED_RIDE') AS rode,
           count(*) FILTER (WHERE r."status" = 'PENDING') AS waiting,
@@ -111,9 +119,10 @@ export const adminReferralsClient = {
         FROM "Referral" r
         JOIN "User" u ON u."id" = r."referrerId"
         LEFT JOIN "ReferralCode" k ON k."userId" = r."referrerId"
+        LEFT JOIN "Driver" d ON d."userId" = r."referrerId"
         LEFT JOIN "ReferralCashback" c ON c."sourceReferralId" = r."id"
         WHERE ${inPeriod}
-        GROUP BY r."referrerId", u."name", u."phone", k."code"
+        GROUP BY r."referrerId", u."name", u."phone", k."code", d."kycStatus"
         ORDER BY referred DESC, rode DESC, last_referred_at DESC
         LIMIT 20`,
       // Referral rewards given in the period (by when they were given), by kind.
@@ -134,20 +143,24 @@ export const adminReferralsClient = {
         GROUP BY 1`,
       // Drivers at the monthly limit this (Lagos) month.
       prisma.$queryRaw<Row[]>`
-        SELECT rw."referrerId" AS user_id, u."name", count(*) FILTER (WHERE rw."status" = 'PAID' AND rw."kind" IN ('DRIVER_CASH', 'FEE_CREDIT')) AS paid,
+        SELECT rw."referrerId" AS user_id, u."name", d."kycStatus"::text AS kyc, count(*) FILTER (WHERE rw."status" = 'PAID' AND rw."kind" IN ('DRIVER_CASH', 'FEE_CREDIT')) AS paid,
           count(*) FILTER (WHERE rw."kind" = 'OVER_LIMIT') AS over
         FROM "ReferralReward" rw JOIN "User" u ON u."id" = rw."referrerId"
+        LEFT JOIN "Driver" d ON d."userId" = rw."referrerId"
         WHERE rw."monthKey" = to_char((now() AT TIME ZONE 'Africa/Lagos'), 'YYYY-MM')
-        GROUP BY 1, 2
+        GROUP BY 1, 2, 3
         HAVING count(*) FILTER (WHERE rw."status" = 'PAID' AND rw."kind" IN ('DRIVER_CASH', 'FEE_CREDIT')) >= 25
         ORDER BY paid DESC LIMIT 50`,
       // To look at: rewards paid where the inviter and the invited person withdrew to the same bank account.
       prisma.$queryRaw<Row[]>`
         SELECT rw."referralId" AS referral_id, rw."kind"::text AS kind, rw."amountNgn" AS ngn, rw."createdAt" AS at,
-          a."id" AS referrer_id, a."name" AS referrer_name, b."id" AS referred_id, b."name" AS referred_name
+          a."id" AS referrer_id, a."name" AS referrer_name, ad."kycStatus"::text AS referrer_kyc,
+          b."id" AS referred_id, b."name" AS referred_name, bd."kycStatus"::text AS referred_kyc
         FROM "ReferralReward" rw
         JOIN "User" a ON a."id" = rw."referrerId"
         JOIN "User" b ON b."id" = rw."referredUserId"
+        LEFT JOIN "Driver" ad ON ad."userId" = rw."referrerId"
+        LEFT JOIN "Driver" bd ON bd."userId" = rw."referredUserId"
         WHERE rw."status" = 'PAID' AND rw."amountNgn" > 0
           AND EXISTS (
             SELECT 1 FROM "WithdrawalRequest" x JOIN "WithdrawalRequest" y ON y."bankAccountNumber" = x."bankAccountNumber"
@@ -193,11 +206,11 @@ export const adminReferralsClient = {
           feeCredit: Number(plain(spend).find((x) => x.type === 'REFERRAL_FEE_CREDIT')?.ngn ?? 0),
           rideCredit: Number(plain(spend).find((x) => x.type === 'REFERRAL_RIDE_CREDIT')?.ngn ?? 0),
         },
-        driversAtLimit: plain(atLimit).map((d) => ({ userId: String(d.user_id), name: (d.name as string | null) ?? null, paid: Number(d.paid ?? 0), over: Number(d.over ?? 0) })),
+        driversAtLimit: plain(atLimit).map((d) => ({ userId: String(d.user_id), name: (d.name as string | null) ?? null, driver: driverOf(d.kyc), paid: Number(d.paid ?? 0), over: Number(d.over ?? 0) })),
         sameBankAccount: plain(shared).map((x) => ({
           referralId: String(x.referral_id), kind: String(x.kind), amountNgn: Number(x.ngn ?? 0), at: (x.at as Date).toISOString(),
-          referrer: { id: String(x.referrer_id), name: (x.referrer_name as string | null) ?? null },
-          referred: { id: String(x.referred_id), name: (x.referred_name as string | null) ?? null },
+          referrer: { id: String(x.referrer_id), name: (x.referrer_name as string | null) ?? null, driver: driverOf(x.referrer_kyc) },
+          referred: { id: String(x.referred_id), name: (x.referred_name as string | null) ?? null, driver: driverOf(x.referred_kyc) },
         })),
       },
       byDay: plain(byDay).map((d) => ({ day: (d.day as Date).toISOString().slice(0, 10), referred: Number(d.referred), rode: Number(d.rode) })),
@@ -205,6 +218,7 @@ export const adminReferralsClient = {
         userId: String(t.user_id),
         name: (t.name as string | null) ?? null,
         phone: (t.phone as string | null) ?? null,
+        driver: driverOf(t.kyc),
         code: (t.code as string | null) ?? null,
         referred: Number(t.referred),
         rode: Number(t.rode),
@@ -242,12 +256,13 @@ export const adminReferralsClient = {
     const [counted, rows] = await Promise.all([
       prisma.$queryRaw<Row[]>`SELECT count(*) AS total FROM "ReferralCode" k JOIN "User" u ON u."id" = k."userId" WHERE ${condition}`,
       prisma.$queryRaw<Row[]>`
-        SELECT k."userId" AS user_id, u."name", u."phone", u."role"::text AS role, k."code", k."isActive" AS is_active, k."createdAt" AS code_created_at,
+        SELECT k."userId" AS user_id, u."name", u."phone", u."role"::text AS role, d."kycStatus"::text AS kyc, k."code", k."isActive" AS is_active, k."createdAt" AS code_created_at,
           COALESCE(r.referred, 0) AS referred, COALESCE(r.rode, 0) AS rode, COALESCE(r.waiting, 0) AS waiting, COALESCE(r.no_ride, 0) AS no_ride,
           r.last_referred_at,
           COALESCE(c.earned_ngn, 0) AS earned_ngn, COALESCE(c.available_ngn, 0) AS available_ngn
         FROM "ReferralCode" k
         JOIN "User" u ON u."id" = k."userId"
+        LEFT JOIN "Driver" d ON d."userId" = k."userId"
         LEFT JOIN LATERAL (
           SELECT count(*) AS referred,
             count(*) FILTER (WHERE x."status" = 'QUALIFIED_RIDE') AS rode,
@@ -275,6 +290,7 @@ export const adminReferralsClient = {
         name: (r.name as string | null) ?? null,
         phone: (r.phone as string | null) ?? null,
         role: String(r.role),
+        driver: driverOf(r.kyc),
         code: String(r.code),
         active: Boolean(r.is_active),
         codeCreatedAt: (r.code_created_at as Date).toISOString(),
@@ -298,18 +314,18 @@ export const adminReferralsClient = {
   async person(userId: string) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, name: true, phone: true, username: true, role: true, createdAt: true, referralCode: { select: { code: true, isActive: true, createdAt: true } } },
+      select: { id: true, name: true, phone: true, username: true, role: true, createdAt: true, driver: { select: { kycStatus: true } }, referralCode: { select: { code: true, isActive: true, createdAt: true } } },
     });
     if (!user) return null;
 
     const [broughtBy, friends, cashback, usages] = await Promise.all([
       prisma.referral.findUnique({
         where: { referredUserId: userId },
-        select: { code: true, status: true, appliedAt: true, referrer: { select: { id: true, name: true, phone: true } } },
+        select: { code: true, status: true, appliedAt: true, referrer: { select: { id: true, name: true, phone: true, driver: { select: { kycStatus: true } } } } },
       }),
       prisma.$queryRaw<Row[]>`
         SELECT r."id", r."code", r."status"::text AS status, r."appliedAt" AS applied_at, r."expiresAt" AS expires_at, r."qualifiedAt" AS qualified_at,
-          b."id" AS friend_id, b."name" AS friend_name, b."phone" AS friend_phone, b."createdAt" AS friend_joined_at,
+          b."id" AS friend_id, b."name" AS friend_name, b."phone" AS friend_phone, b."createdAt" AS friend_joined_at, bd."kycStatus"::text AS friend_kyc,
           fr."id" AS first_ride_id, fr."tripNumber" AS first_ride_number, fr."completedAt" AS first_ride_at, fr."fareFinalNgn" AS first_ride_fare_ngn,
           (SELECT count(*) FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_trips,
           (SELECT max(x."completedAt") FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_last_trip_at,
@@ -317,6 +333,7 @@ export const adminReferralsClient = {
           rw."kind"::text AS reward_kind, rw."amountNgn" AS reward_ngn, rw."status"::text AS reward_status, rw."monthKey" AS reward_month
         FROM "Referral" r
         JOIN "User" b ON b."id" = r."referredUserId"
+        LEFT JOIN "Driver" bd ON bd."userId" = r."referredUserId"
         LEFT JOIN "Ride" fr ON fr."id" = r."firstRideId"
         LEFT JOIN "ReferralReward" rw ON rw."referralId" = r."id"
         LEFT JOIN LATERAL (
@@ -352,7 +369,7 @@ export const adminReferralsClient = {
       appliedAt: (r.applied_at as Date).toISOString(),
       expiresAt: (r.expires_at as Date).toISOString(),
       qualifiedAt: r.qualified_at ? (r.qualified_at as Date).toISOString() : null,
-      friend: { id: String(r.friend_id), name: (r.friend_name as string | null) ?? null, phone: (r.friend_phone as string | null) ?? null, joinedAt: (r.friend_joined_at as Date).toISOString() },
+      friend: { id: String(r.friend_id), name: (r.friend_name as string | null) ?? null, phone: (r.friend_phone as string | null) ?? null, joinedAt: (r.friend_joined_at as Date).toISOString(), driver: driverOf(r.friend_kyc) },
       firstRide: r.first_ride_id
         ? { id: String(r.first_ride_id), tripNumber: Number(r.first_ride_number), completedAt: r.first_ride_at ? (r.first_ride_at as Date).toISOString() : null, fareNgn: r.first_ride_fare_ngn == null ? null : Number(r.first_ride_fare_ngn) }
         : null,
@@ -386,10 +403,13 @@ export const adminReferralsClient = {
 
     const sum = (rows: Array<{ amountNgn: number }>) => rows.reduce((t, r) => t + r.amountNgn, 0);
     return {
-      user: { id: user.id, name: user.name, phone: user.phone, username: user.username, role: user.role, joinedAt: user.createdAt.toISOString() },
+      user: { id: user.id, name: user.name, phone: user.phone, username: user.username, role: user.role, joinedAt: user.createdAt.toISOString(), driver: driverOf(user.driver?.kycStatus) },
       code: user.referralCode ? { code: user.referralCode.code, active: user.referralCode.isActive, createdAt: user.referralCode.createdAt.toISOString() } : null,
       broughtBy: broughtBy
-        ? { code: broughtBy.code, status: broughtBy.status, appliedAt: broughtBy.appliedAt.toISOString(), referrer: broughtBy.referrer }
+        ? {
+          code: broughtBy.code, status: broughtBy.status, appliedAt: broughtBy.appliedAt.toISOString(),
+          referrer: { id: broughtBy.referrer.id, name: broughtBy.referrer.name, phone: broughtBy.referrer.phone, driver: driverOf(broughtBy.referrer.driver?.kycStatus) },
+        }
         : null,
       summary: {
         referred: friendRows.length,
@@ -437,8 +457,8 @@ export const adminReferralsClient = {
         WHERE ${condition}`,
       prisma.$queryRaw<Row[]>`
         SELECT r."id", r."code", r."status"::text AS status, r."appliedAt" AS applied_at, r."expiresAt" AS expires_at, r."qualifiedAt" AS qualified_at,
-          a."id" AS referrer_id, a."name" AS referrer_name, a."phone" AS referrer_phone,
-          b."id" AS referred_id, b."name" AS referred_name, b."phone" AS referred_phone,
+          a."id" AS referrer_id, a."name" AS referrer_name, a."phone" AS referrer_phone, ad."kycStatus"::text AS referrer_kyc,
+          b."id" AS referred_id, b."name" AS referred_name, b."phone" AS referred_phone, bd."kycStatus"::text AS referred_kyc,
           fr."id" AS first_ride_id, fr."tripNumber" AS first_ride_number, fr."completedAt" AS first_ride_at, fr."fareFinalNgn" AS first_ride_fare_ngn,
           (SELECT count(*) FROM "Ride" x WHERE x."riderId" = r."referredUserId" AND x."status" = 'COMPLETED') AS friend_trips,
           c."amountNgn" AS cashback_ngn, c."status"::text AS cashback_status,
@@ -446,6 +466,8 @@ export const adminReferralsClient = {
         FROM "Referral" r
         JOIN "User" a ON a."id" = r."referrerId"
         JOIN "User" b ON b."id" = r."referredUserId"
+        LEFT JOIN "Driver" ad ON ad."userId" = r."referrerId"
+        LEFT JOIN "Driver" bd ON bd."userId" = r."referredUserId"
         LEFT JOIN "Ride" fr ON fr."id" = r."firstRideId"
         LEFT JOIN "ReferralReward" rw ON rw."referralId" = r."id"
         LEFT JOIN LATERAL (
@@ -467,8 +489,8 @@ export const adminReferralsClient = {
         appliedAt: (r.applied_at as Date).toISOString(),
         expiresAt: (r.expires_at as Date).toISOString(),
         qualifiedAt: r.qualified_at ? (r.qualified_at as Date).toISOString() : null,
-        referrer: { id: String(r.referrer_id), name: (r.referrer_name as string | null) ?? null, phone: (r.referrer_phone as string | null) ?? null },
-        referred: { id: String(r.referred_id), name: (r.referred_name as string | null) ?? null, phone: (r.referred_phone as string | null) ?? null },
+        referrer: { id: String(r.referrer_id), name: (r.referrer_name as string | null) ?? null, phone: (r.referrer_phone as string | null) ?? null, driver: driverOf(r.referrer_kyc) },
+        referred: { id: String(r.referred_id), name: (r.referred_name as string | null) ?? null, phone: (r.referred_phone as string | null) ?? null, driver: driverOf(r.referred_kyc) },
         firstRide: r.first_ride_id
           ? { id: String(r.first_ride_id), tripNumber: Number(r.first_ride_number), completedAt: r.first_ride_at ? (r.first_ride_at as Date).toISOString() : null, fareNgn: r.first_ride_fare_ngn == null ? null : Number(r.first_ride_fare_ngn) }
           : null,

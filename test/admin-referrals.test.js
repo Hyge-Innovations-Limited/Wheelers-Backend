@@ -75,7 +75,10 @@ test.before(async () => {
   const f3 = await person('Friend Three', '+2348039990003');
   const f4 = await person('Friend Four', '+2348039990004');
   const early = await person('Friend Early', '+2348039990005');
-  ids = { ada: ada.id, bayo: bayo.id, chidi: chidi.id, f1: f1.id };
+  ids = { ada: ada.id, bayo: bayo.id, chidi: chidi.id, f1: f1.id, f4: f4.id };
+  // Bayo drives and an admin approved his papers; Friend Four drives too and is still waiting for a review.
+  await prisma.driver.create({ data: { userId: bayo.id, kycStatus: 'APPROVED' } });
+  await prisma.driver.create({ data: { userId: f4.id, kycStatus: 'SUBMITTED' } });
 
   // Friend One rode on day 2 (₦3,000), so Ada earned ₦1,000; Friend Two never rode (₦500); Three is waiting.
   const ride1 = await completedRide(f1.id, lagos('2024-06-04', 15), 3000);
@@ -104,6 +107,7 @@ test.after(async () => {
   await prisma.referral.deleteMany({ where: { referrerId: { in: seeded.users } } });
   await prisma.referralCode.deleteMany({ where: { userId: { in: seeded.users } } });
   await prisma.ride.deleteMany({ where: { id: { in: seeded.rides } } });
+  await prisma.driver.deleteMany({ where: { userId: { in: seeded.users } } });
   await prisma.user.deleteMany({ where: { id: { in: seeded.users } } });
   await prisma.adminUser.deleteMany({ where: { id: { in: seeded.admins } } });
   await prisma.$disconnect();
@@ -192,4 +196,25 @@ test('one person: their code, who brought them, every friend and how far they go
   assert.deepEqual([empty.summary.referred, empty.friends.length, empty.code.code], [0, 0, 'CHIDI24']);
   assert.equal((await get('/admin/referrals/people/00000000-0000-4000-8000-000000000000')).status, 404);
   assert.notEqual((await get(`/admin/referrals/people/${ids.ada}`, support)).status, 200);
+});
+
+test('drivers are labelled verified (an admin approved their papers) or not; riders have no label', async () => {
+  const week = (await get(`/admin/referrals?from=${FROM}&to=${TO}`)).body;
+  const bayos = week.referrals.rows.find((r) => r.referrer.name === 'Bayo Referrer');
+  assert.deepEqual(bayos.referrer.driver, { verified: true });
+  assert.deepEqual(bayos.referred.driver, { verified: false }, 'papers sent but not approved yet: not verified');
+  const adas = week.referrals.rows.find((r) => r.referred.name === 'Friend One');
+  assert.equal(adas.referrer.driver, null);
+  assert.equal(adas.referred.driver, null);
+  assert.deepEqual(week.topReferrers.map((t) => [t.name, t.driver]), [['Ada Referrer', null], ['Bayo Referrer', { verified: true }]]);
+
+  const codes = (await get(`/admin/referrals/codes?${new URLSearchParams({ q: 'Referrer' })}`)).body;
+  assert.deepEqual(codes.rows.map((r) => [r.name, r.driver]), [['Ada Referrer', null], ['Bayo Referrer', { verified: true }]]);
+
+  const bayo = (await get(`/admin/referrals/people/${ids.bayo}`)).body;
+  assert.deepEqual(bayo.user.driver, { verified: true });
+  assert.deepEqual(bayo.friends.map((f) => [f.friend.name, f.friend.driver]), [['Friend Four', { verified: false }]]);
+  const four = (await get(`/admin/referrals/people/${ids.f4}`)).body;
+  assert.deepEqual([four.user.driver, four.broughtBy.referrer.driver], [{ verified: false }, { verified: true }]);
+  assert.equal((await get(`/admin/referrals/people/${ids.ada}`)).body.user.driver, null);
 });
