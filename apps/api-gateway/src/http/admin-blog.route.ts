@@ -2,14 +2,17 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { adminClient, blogClient, type BlogDraft, type BlogListName } from '@wheleers/db';
 import { clientIp, recordAdminActivity } from '../admin/activity';
 import {
-  BLOG_CATEGORIES, BLOG_RESERVED_SLUGS, BLOG_SLUG_MAX, BLOG_SUMMARY_MAX, BLOG_TITLE_MAX, EMPTY_BODY, bodyImageIds, cleanBody, isEmptyBody, slugFrom, summaryFrom, type BlogNode,
+  BLOG_CATEGORIES, BLOG_RESERVED_SLUGS, BLOG_SLUG_MAX, BLOG_SUMMARY_MAX, BLOG_TITLE_MAX, EMPTY_BODY, bodyImageIds, bodyVideoIds, cleanBody, isEmptyBody, keepVideos, slugFrom, summaryFrom, type BlogNode,
 } from '../blog/blog-body';
 import type { BlogImageStore } from '../blog/blog-images';
+import {
+  BLOG_VIDEO_MAX_BYTES, BLOG_VIDEO_PART_BYTES, BLOG_VIDEOS_PER_POST, VIDEO_ERRORS, VIDEO_TYPES, pieceBytes, pieceCount, sniffVideo, type BlogVideoStore,
+} from '../blog/blog-videos';
 import { shrinkFeedPhoto } from '../storage/feed-photos';
 import { getString, isRecord } from '../utils/object';
 import { forgetAdmin, verifyAdminAuth, type AdminAuth } from './admin-auth.route';
 import { readingMinutes } from './blog.route';
-import { readJsonBody, sendJson } from './utils';
+import { readJsonBody, readRawBody, sendJson } from './utils';
 
 /**
  * Writing the blog (Timi, 30 Nov 2026): owners, and admins an owner let in (AdminUser.canBlog). Every post is by
@@ -24,10 +27,14 @@ import { readJsonBody, sendJson } from './utils';
  *   POST /admin/blog/:id/restore   { base, versionId }
  *   POST /admin/blog/:id/editing                    I have it open; who else does
  *   POST /admin/blog/images        { image: base64 }
+ *   POST /admin/blog/videos        { sizeBytes, type }   a video to send in pieces (2 a post, 100 MB each)
+ *   POST /admin/blog/videos/:id/pieces/:n                one piece, as the raw bytes
+ *   POST /admin/blog/videos/:id/done { pieces: [{ n, etag }] }
+ *   POST /admin/blog/videos/:id/cancel
  *   GET  /admin/blog/allowed                        may I (the site asks before it refreshes its pages)
  *   POST /admin/blog/access/:adminId { allowed }    owners
  */
-export interface AdminBlogDeps { adminApiKey: string; jwtSecret: string; images: BlogImageStore | null; shrink?: typeof shrinkFeedPhoto }
+export interface AdminBlogDeps { adminApiKey: string; jwtSecret: string; images: BlogImageStore | null; videos?: BlogVideoStore | null; shrink?: typeof shrinkFeedPhoto }
 
 const ID = '([0-9a-f-]{36})';
 const SAVED_BY_OTHER = 'Someone saved a newer version of this post.';
@@ -134,6 +141,11 @@ export async function handleAdminBlogRoute(req: IncomingMessage, res: ServerResp
       return true;
     }
 
+    if (path === '/admin/blog/videos' || path.startsWith('/admin/blog/videos/')) {
+      await videoRoute(req, res, path, deps.videos ?? null, auth.adminName, body);
+      return true;
+    }
+
     const act = new RegExp(`^/admin/blog/${ID}/(save|publish|unpublish|delete|restore|editing)$`).exec(path);
     if (!act) { sendJson(res, 404, { error: 'Not found' }); return true; }
     const id = act[1]!;
@@ -149,7 +161,13 @@ export async function handleAdminBlogRoute(req: IncomingMessage, res: ServerResp
       }
       case 'save': {
         const title = (getString(b, 'title') ?? '').replace(/\s+/g, ' ').trim().slice(0, BLOG_TITLE_MAX);
-        const content = cleanBody(b.body);
+        const cleaned = cleanBody(b.body);
+        const videoIds = [...new Set(bodyVideoIds(cleaned))];
+        if (bodyVideoIds(cleaned).length > BLOG_VIDEOS_PER_POST) { sendJson(res, 400, { error: VIDEO_ERRORS.perPost, code: 'TOO_MANY_VIDEOS' }); return true; }
+        // Only videos sent whole stay in the post.
+        const ready = new Set((videoIds.length ? await blogClient.readyVideos(videoIds) : []).map((v) => v.id));
+        const kept = videoIds.length ? keepVideos(cleaned, ready) : cleaned;
+        const content = kept.content?.length ? kept : (EMPTY_BODY as BlogNode);
         const coverId = getString(b, 'coverId') ?? null;
         const ids = [...new Set([...(coverId ? [coverId] : []), ...bodyImageIds(content)])];
         const known = new Set((ids.length ? await blogClient.images(ids) : []).map((i) => i.id));
@@ -222,3 +240,105 @@ export async function handleAdminBlogRoute(req: IncomingMessage, res: ServerResp
   }
 }
 
+
+const VIDEO_ID = /^\/admin\/blog\/videos\/([0-9a-f-]{36})\/(pieces\/(\d{1,3})|done|cancel)$/;
+
+/** The video upload: start, its pieces, done (or cancel). Every refusal says what to do. */
+async function videoRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  store: BlogVideoStore | null,
+  byName: string,
+  body: () => Promise<Record<string, unknown>>,
+): Promise<void> {
+  if (!store) { sendJson(res, 503, { error: VIDEO_ERRORS.notSetUp }); return; }
+
+  if (path === '/admin/blog/videos') {
+    const b = await body();
+    const size = typeof b.sizeBytes === 'number' && Number.isInteger(b.sizeBytes) ? b.sizeBytes : -1;
+    const type = typeof b.type === 'string' ? b.type.toLowerCase() : '';
+    if (size === 0) { sendJson(res, 400, { error: VIDEO_ERRORS.empty, code: 'EMPTY' }); return; }
+    if (size < 0) { sendJson(res, 400, { error: 'The video\'s size is missing. Add it again.', code: 'NO_SIZE' }); return; }
+    if (size > BLOG_VIDEO_MAX_BYTES) { sendJson(res, 400, { error: VIDEO_ERRORS.tooBig(size), code: 'TOO_BIG', maxBytes: BLOG_VIDEO_MAX_BYTES }); return; }
+    // An unknown type from the browser is still tried: the first piece's bytes decide.
+    if (type && !VIDEO_TYPES.has(type)) { sendJson(res, 400, { error: VIDEO_ERRORS.type, code: 'TYPE' }); return; }
+    const declared = type === 'video/webm' || type === 'video/quicktime' ? type : 'video/mp4';
+    const { key, uploadId } = await store.start(declared);
+    const video = await blogClient.addVideo({ fileKey: key, uploadId, contentType: declared, sizeBytes: size, byName });
+    sendJson(res, 201, { video: { id: video.id }, pieceBytes: BLOG_VIDEO_PART_BYTES, pieces: pieceCount(size), maxBytes: BLOG_VIDEO_MAX_BYTES });
+    return;
+  }
+
+  const m = VIDEO_ID.exec(path);
+  if (!m) { sendJson(res, 404, { error: 'Not found' }); return; }
+  const video = await blogClient.video(m[1]!);
+  if (!video || video.status !== 'UPLOADING' || !video.uploadId) {
+    // A done sent twice is fine.
+    if (video?.status === 'READY' && m[2] === 'done') { sendJson(res, 200, { video: { id: video.id } }); return; }
+    sendJson(res, 404, { error: VIDEO_ERRORS.gone, code: 'GONE' });
+    return;
+  }
+
+  if (m[3]) {
+    const n = Number(m[3]);
+    const expected = pieceBytes(video.sizeBytes, n);
+    if (expected < 0) { sendJson(res, 400, { error: VIDEO_ERRORS.piece, code: 'PIECE' }); return; }
+    let bytes: Buffer;
+    try {
+      bytes = await readRawBody(req, expected);
+    } catch {
+      sendJson(res, 400, { error: VIDEO_ERRORS.piece, code: 'PIECE' });
+      return;
+    }
+    if (bytes.byteLength !== expected) { sendJson(res, 400, { error: VIDEO_ERRORS.piece, code: 'PIECE' }); return; }
+    if (n === 1) {
+      const kind = sniffVideo(bytes.subarray(0, 16));
+      if (!kind) {
+        await store.abort(video.fileKey, video.uploadId);
+        await blogClient.dropVideo(video.id);
+        sendJson(res, 400, { error: VIDEO_ERRORS.type, code: 'TYPE' });
+        return;
+      }
+      await blogClient.videoType(video.id, kind);
+    }
+    const etag = await store.piece(video.fileKey, video.uploadId, n, bytes);
+    sendJson(res, 200, { n, etag });
+    return;
+  }
+
+  if (m[2] === 'cancel') {
+    await store.abort(video.fileKey, video.uploadId);
+    await blogClient.dropVideo(video.id);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  // done
+  const b = await body();
+  const raw = Array.isArray(b.pieces) ? b.pieces : [];
+  const pieces = raw
+    .map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : {}))
+    .map((x) => ({ n: Number(x.n), etag: typeof x.etag === 'string' ? x.etag : '' }))
+    .filter((x) => Number.isInteger(x.n) && x.etag);
+  const count = pieceCount(video.sizeBytes);
+  const all = new Set(pieces.map((x) => x.n));
+  if (all.size !== count || [...all].some((n) => n < 1 || n > count)) { sendJson(res, 400, { error: VIDEO_ERRORS.piece, code: 'PIECE' }); return; }
+  let size: number;
+  try {
+    size = await store.finish(video.fileKey, video.uploadId, pieces);
+  } catch {
+    await store.abort(video.fileKey, video.uploadId);
+    await blogClient.dropVideo(video.id);
+    sendJson(res, 400, { error: VIDEO_ERRORS.piece, code: 'PIECE' });
+    return;
+  }
+  if (size !== video.sizeBytes || size > BLOG_VIDEO_MAX_BYTES) {
+    await store.remove(video.fileKey);
+    await blogClient.dropVideo(video.id);
+    sendJson(res, 400, { error: size > BLOG_VIDEO_MAX_BYTES ? VIDEO_ERRORS.tooBig(size) : VIDEO_ERRORS.piece, code: size > BLOG_VIDEO_MAX_BYTES ? 'TOO_BIG' : 'PIECE' });
+    return;
+  }
+  await blogClient.videoReady(video.id, size);
+  sendJson(res, 200, { video: { id: video.id } });
+}

@@ -21,7 +21,7 @@ export const EMPTY_BODY: BlogNode = { type: 'doc', content: [{ type: 'paragraph'
 
 const MAX_NODES = 5000;
 const MAX_DEPTH = 12;
-const BLOCKS = new Set(['paragraph', 'heading', 'bulletList', 'orderedList', 'blockquote', 'horizontalRule', 'image', 'youtube', 'rideButton']);
+const BLOCKS = new Set(['paragraph', 'heading', 'bulletList', 'orderedList', 'blockquote', 'horizontalRule', 'image', 'video', 'youtube', 'rideButton']);
 const UUID = /^[0-9a-f-]{36}$/i;
 const YOUTUBE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -97,6 +97,10 @@ export function cleanBody(value: unknown): BlogNode {
         const id = text(a.id, 36);
         const size = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= 20_000 ? v : null);
         if (UUID.test(id)) out.push({ type, attrs: { id: id.toLowerCase(), alt: text(a.alt, 200).trim(), caption: text(a.caption, 300).trim(), width: size(a.width), height: size(a.height) } });
+      } else if (type === 'video') {
+        // A video we hold (25 Dec 2026): its id, and a caption.
+        const id = text(a.id, 36);
+        if (UUID.test(id)) out.push({ type, attrs: { id: id.toLowerCase(), caption: text(a.caption, 300).trim() } });
       } else if (type === 'youtube') {
         const id = text(a.videoId, 11);
         if (YOUTUBE.test(id)) out.push({ type, attrs: { videoId: id } });
@@ -116,11 +120,22 @@ export function bodyWords(node: BlogNode): string {
   return node.type === 'hardBreak' ? ' ' : inner;
 }
 export const isEmptyBody = (node: BlogNode): boolean =>
-  !bodyWords(node).trim() && !(node.content ?? []).some((n) => n.type === 'image' || n.type === 'youtube');
+  !bodyWords(node).trim() && !(node.content ?? []).some((n) => n.type === 'image' || n.type === 'video' || n.type === 'youtube');
 export const bodyImageIds = (node: BlogNode): string[] => [
   ...(node.type === 'image' ? [String(node.attrs?.id)] : []),
   ...(node.content ?? []).flatMap(bodyImageIds),
 ];
+
+export const bodyVideoIds = (node: BlogNode): string[] => [
+  ...(node.type === 'video' ? [String(node.attrs?.id)] : []),
+  ...(node.content ?? []).flatMap(bodyVideoIds),
+];
+/** The body without the videos not in `keep` (one never sent whole, or not ours). */
+export function keepVideos(node: BlogNode, keep: ReadonlySet<string>): BlogNode {
+  if (!node.content) return node;
+  const content = node.content.filter((n) => n.type !== 'video' || keep.has(String(n.attrs?.id))).map((n) => keepVideos(n, keep));
+  return { ...node, content };
+}
 
 /** The first words, cut at a word, for a post with no summary. */
 export function summaryFrom(body: BlogNode): string {

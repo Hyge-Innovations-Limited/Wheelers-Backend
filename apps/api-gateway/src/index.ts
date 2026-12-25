@@ -97,6 +97,7 @@ import { handlePlacesRoute } from "./http/places.route";
 import { useGoogleCounter } from "./places/google-search";
 import { notifyAdminsLater, useAdminPushRedis } from "./admin/push";
 import { createBlogImageStore } from "./blog/blog-images";
+import { createBlogVideoStore } from "./blog/blog-videos";
 import { handleAdminDriverChecksRoute } from "./http/admin-driver-checks.route";
 import { premblyConfigFromEnv } from "./verification/prembly";
 import { handleDriverPhoneRoute } from "./http/driver-phone.route";
@@ -694,6 +695,15 @@ async function bootstrap(): Promise<void> {
   // The blog's photos.
   const blogImages = r2Configured
     ? createBlogImageStore({
+        accountId: gatewayEnv.R2_ACCOUNT_ID!,
+        accessKeyId: gatewayEnv.R2_ACCESS_KEY_ID!,
+        secretAccessKey: gatewayEnv.R2_SECRET_ACCESS_KEY!,
+        bucket: gatewayEnv.R2_BUCKET!,
+      })
+    : null;
+  // The blog's videos (2 a post, 100 MB each), sent in pieces.
+  const blogVideos = r2Configured
+    ? createBlogVideoStore({
         accountId: gatewayEnv.R2_ACCOUNT_ID!,
         accessKeyId: gatewayEnv.R2_ACCESS_KEY_ID!,
         secretAccessKey: gatewayEnv.R2_SECRET_ACCESS_KEY!,
@@ -2106,10 +2116,10 @@ async function bootstrap(): Promise<void> {
     }
 
     // The blog: what readers see, and writing it.
-    if (await handleBlogRoute(req, res, { images: blogImages }, url)) {
+    if (await handleBlogRoute(req, res, { images: blogImages, videos: blogVideos }, url)) {
       return;
     }
-    if (await handleAdminBlogRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, images: blogImages }, url)) {
+    if (await handleAdminBlogRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, images: blogImages, videos: blogVideos }, url)) {
       return;
     }
 

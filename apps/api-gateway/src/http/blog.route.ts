@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { blogClient } from '@wheleers/db';
 import { BLOG_CATEGORIES, bodyWords, type BlogNode } from '../blog/blog-body';
 import type { BlogImageStore } from '../blog/blog-images';
+import type { BlogVideoStore } from '../blog/blog-videos';
 import { sendJson } from './utils';
 
 /**
@@ -10,8 +11,9 @@ import { sendJson } from './utils';
  *   GET /blog/posts/:slug                { post, related } | { movedTo }   404 { code: "POST_NOT_FOUND" }
  *   GET /blog/slugs                      for the sitemap
  *   GET /blog/images/:id                 302 to the photo
+ *   GET /blog/videos/:id                 302 to the video (only once sent whole)
  */
-export interface BlogDeps { images: BlogImageStore | null }
+export interface BlogDeps { images: BlogImageStore | null; videos?: BlogVideoStore | null }
 
 export const BLOG_PAGE_SIZE = 12;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -23,7 +25,7 @@ const card = (c: { title: string; slug: string; summary: string; category: strin
 
 export async function handleBlogRoute(req: IncomingMessage, res: ServerResponse, deps: BlogDeps, url: URL): Promise<boolean> {
   const path = url.pathname;
-  if (path !== '/blog/posts' && path !== '/blog/slugs' && !path.startsWith('/blog/posts/') && !path.startsWith('/blog/images/')) return false;
+  if (path !== '/blog/posts' && path !== '/blog/slugs' && !path.startsWith('/blog/posts/') && !path.startsWith('/blog/images/') && !path.startsWith('/blog/videos/')) return false;
   if (req.method !== 'GET' && req.method !== 'HEAD') { sendJson(res, 405, { error: 'Method not allowed' }); return true; }
   try {
     if (path === '/blog/posts') {
@@ -44,6 +46,16 @@ export async function handleBlogRoute(req: IncomingMessage, res: ServerResponse,
       if (!row) { sendJson(res, 404, { error: 'Not found' }); return true; }
       res.statusCode = 302;
       res.setHeader('location', await deps.images!.link(row.fileKey));
+      res.setHeader('cache-control', 'no-store');
+      res.end();
+      return true;
+    }
+    const video = /^\/blog\/videos\/([0-9a-f-]{36})$/i.exec(path);
+    if (video) {
+      const row = deps.videos ? await blogClient.video(video[1]!.toLowerCase()) : null;
+      if (!row || row.status !== 'READY') { sendJson(res, 404, { error: 'Not found' }); return true; }
+      res.statusCode = 302;
+      res.setHeader('location', await deps.videos!.link(row.fileKey, row.contentType));
       res.setHeader('cache-control', 'no-store');
       res.end();
       return true;

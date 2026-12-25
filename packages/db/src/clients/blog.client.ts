@@ -151,6 +151,17 @@ export const blogClient = {
   image: (id: string) => prisma.blogImage.findUnique({ where: { id } }),
   images: (ids: string[]) => prisma.blogImage.findMany({ where: { id: { in: ids } }, select: { id: true, width: true, height: true } }),
 
+  addVideo: (data: { fileKey: string; uploadId: string; contentType: string; sizeBytes: number; byName: string }) =>
+    prisma.blogVideo.create({ data: { ...data, byName: data.byName.slice(0, 120) } }),
+  video: (id: string) => prisma.blogVideo.findUnique({ where: { id } }),
+  /** Whole: only while still being sent, so a second "done" changes nothing. */
+  videoReady: (id: string, sizeBytes: number) =>
+    prisma.blogVideo.updateMany({ where: { id, status: 'UPLOADING' }, data: { status: 'READY', uploadId: null, sizeBytes, readyAt: new Date() } }),
+  /** What its first bytes say it is (not what the browser said). */
+  videoType: (id: string, contentType: string) => prisma.blogVideo.updateMany({ where: { id, status: 'UPLOADING' }, data: { contentType } }),
+  dropVideo: (id: string) => prisma.blogVideo.deleteMany({ where: { id, status: 'UPLOADING' } }),
+  readyVideos: (ids: string[]) => prisma.blogVideo.findMany({ where: { id: { in: ids }, status: 'READY' }, select: { id: true } }),
+
   /* ── readers ── */
 
   livePage: async (category: string | null, page: number, size: number, now = new Date()) => {
