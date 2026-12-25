@@ -232,7 +232,7 @@ test("an app ride for later is not the rider's current search and holds no other
 
 // ── The drivers' feed ───────────────────────────────────────────────────────
 
-test("drivers' feed: listed rides as request cards, far ones too until the last hour; not WhatsApp, going live, or the driver's own", async () => {
+test("drivers' feed: listed rides as request cards, however far; not WhatsApp, going live, or the driver's own", async () => {
   const riderId = await rider();
   const near = await ride(riderId, { scheduledFor: inMin(240), riderOfferNgn: 6500 });
   const farLater = await ride(riderId, { scheduledFor: inMin(240), pickupLat: PICK.lat + 0.5 });
@@ -246,7 +246,8 @@ test("drivers' feed: listed rides as request cards, far ones too until the last 
   assert.ok(ids.includes(near.id));
   assert.ok(ids.includes(farLater.id), '55 km away, 4 h off: seen (Timi, 25 Dec 2026: any distance)');
   assert.ok(ids.includes(nearSoon.id), 'inside the last hour: still seen nearby');
-  for (const gone of [far, chat, live]) assert.equal(ids.includes(gone.id), false);
+  assert.ok(ids.includes(far.id), '55 km away, 50 min off: seen too (Timi: regardless of any edge case)');
+  for (const gone of [chat, live]) assert.equal(ids.includes(gone.id), false);
   const card = items.find((x) => x.rideId === near.id);
   assert.equal(card.scheduled, true);
   assert.equal(card.listed, true);
@@ -295,7 +296,7 @@ test("an offer on an app ride for later is its own event (never merged into anot
   } finally { await redisClient.disconnect?.().catch?.(() => {}); }
 });
 
-test('the first search of a ride for later goes to drivers however far, until its last hour; a ride for now as before', async () => {
+test('every search of a ride for later goes to drivers however far, to the end; a ride for now as before', async () => {
   const riderId = await rider();
   const d = await driver();
   await prisma.driver.update({ where: { id: d.id }, data: { lat: PICK.lat + 0.4, lng: PICK.lng, lastSeenAt: new Date() } });
@@ -306,6 +307,6 @@ test('the first search of a ride for later goes to drivers however far, until it
   });
   const got = (result) => result.ok && result.drivers.some((x) => x.driverId === d.id);
   assert.equal(got(await ask({ scheduled: true, scheduledFor: inMin(240).toISOString() })), true, '44 km away, 4 h off');
-  assert.equal(got(await ask({ scheduled: true, scheduledFor: inMin(40).toISOString() })), false, 'inside the last hour: the normal radius');
+  assert.equal(got(await ask({ scheduled: true, scheduledFor: inMin(14).toISOString() })), true, 'its last search at go-live too');
   assert.equal(got(await ask({})), false, 'a ride for now: the normal radius');
 });

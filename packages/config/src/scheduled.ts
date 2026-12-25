@@ -14,16 +14,16 @@ export function scheduledBookAheadOn(): boolean {
 
 /**
  * Rides for later reach every driver, however far (Timi, 25 Dec 2026: "no matter where it's from, they can always
- * come, it's scheduled"): the first search, the feed, all of them. Inside the last hour before pickup a driver far
- * away could not make it, so then it is the normal radius again.
+ * come, it's scheduled"; then "regardless of any edge case they should see it"): the first search, every search
+ * after, the last one at go-live and the feed, until pickup. 0: no last stretch with the normal radius.
  */
-export const SCHEDULED_ANY_DISTANCE_BEFORE_MS = 60 * 60_000;
+export const SCHEDULED_ANY_DISTANCE_BEFORE_MS = 0;
 /** "Any distance" as a radius: all of Nigeria from anywhere in Lagos. */
 export const SCHEDULED_ANY_DISTANCE_KM = 1_000;
 /** How many drivers the first search of a ride for later goes to (a ride for now: MAX_MATCH_ATTEMPTS). */
 export const SCHEDULED_ANY_DISTANCE_LIMIT = 500;
 
-/** A ride for later still far enough off that drivers anywhere see it. */
+/** A ride for later whose pickup is still to come: drivers anywhere see it. */
 export function seenFromAnyDistance(scheduledFor: Date | string | null | undefined, now: number = Date.now()): boolean {
   if (!scheduledFor) return false;
   const at = typeof scheduledFor === 'string' ? Date.parse(scheduledFor) : scheduledFor.getTime();
