@@ -2,7 +2,7 @@
  * Rides for later in the driver's normal feed (Timi, 25 Dec 2026: "keep searching, like Bolt, in the normal feed").
  *
  * A ride for later booked in the app stays LISTED until go-live (15 min before pickup): its ride row stays open in
- * the database (config isListed). A driver's app asks for the listed rides near it and shows each as an ordinary
+ * the database (config isListed). A driver's app asks for the listed rides (any distance until the last hour) and shows each as an ordinary
  * request card, with the Scheduled badge and the go-live time as its clock. Accept and a driver's own price go the
  * usual way (driver:accept): the ride is open, so the bid is taken, and the ride service wakes a 5-min search for it.
  * One indexed read per ask, whatever the number of rides booked.
@@ -14,13 +14,15 @@ import {
   listedUntil,
   offerLimitsNgn,
   rateLimitsPerKmNgn,
+  SCHEDULED_ANY_DISTANCE_BEFORE_MS,
+  seenFromAnyDistance,
   tripDetailsBoxOn,
   tripDetailsForOffer,
   tripDetailsFromRow,
 } from '@wheleers/config';
 import { prisma, rideClient } from '@wheleers/db';
 
-/** How far from the driver a listed ride's pickup may be. */
+/** How far from the driver a listed ride's pickup may be inside its last hour; before that, any distance. */
 export const LISTED_RADIUS_KM = 20;
 
 /** The most a driver may ask on a trip, as a fare and as rates per km. Empty when there is nothing to measure against. */
@@ -57,12 +59,14 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
   const rows = await rideClient.findListedNear(
     { minLat: point.lat - dLat, maxLat: point.lat + dLat, minLng: point.lng - dLng, maxLng: point.lng + dLng },
     new Date(now),
+    100,
+    new Date(now + SCHEDULED_ANY_DISTANCE_BEFORE_MS),
   );
   const near = rows
     // Never a driver's own ride (one person with both a rider and a driver account).
     .filter((ride) => isListed(ride, now) && ride.riderId !== viewerUserId)
     .map((ride) => ({ ride, pickupKm: haversineKm(point, { lat: ride.pickupLat, lng: ride.pickupLng }) }))
-    .filter(({ pickupKm }) => pickupKm <= LISTED_RADIUS_KM);
+    .filter(({ ride, pickupKm }) => pickupKm <= LISTED_RADIUS_KM || seenFromAnyDistance(ride.scheduledFor, now));
   if (near.length === 0) return [];
 
   // Who is asking: first name, rating and trips, one read for all of them.

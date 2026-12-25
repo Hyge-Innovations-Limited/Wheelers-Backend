@@ -16,6 +16,7 @@ const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 
 const { rideClient } = require('../packages/db/dist/index.js');
+const { matchDriver } = require('../apps/ride-service/dist/handlers/match-driver.handler.js');
 const { isListed, listedUntil } = require('../packages/config/dist/index.js');
 const { createRideRequestedConsumer } = require('../apps/ride-service/dist/consumers/ride-requested.consumer.js');
 const { createRideEventsProducer } = require('../apps/ride-service/dist/producers/ride-events.producer.js');
@@ -231,16 +232,20 @@ test("an app ride for later is not the rider's current search and holds no other
 
 // ── The drivers' feed ───────────────────────────────────────────────────────
 
-test("drivers' feed: listed rides near, as request cards; not far ones, WhatsApp, going live, or the driver's own", async () => {
+test("drivers' feed: listed rides as request cards, far ones too until the last hour; not WhatsApp, going live, or the driver's own", async () => {
   const riderId = await rider();
   const near = await ride(riderId, { scheduledFor: inMin(240), riderOfferNgn: 6500 });
-  const far = await ride(riderId, { scheduledFor: inMin(240), pickupLat: PICK.lat + 0.5 });
+  const farLater = await ride(riderId, { scheduledFor: inMin(240), pickupLat: PICK.lat + 0.5 });
+  const far = await ride(riderId, { scheduledFor: inMin(50), pickupLat: PICK.lat + 0.5 });
+  const nearSoon = await ride(riderId, { scheduledFor: inMin(50) });
   const chat = await ride(riderId, { scheduledFor: inMin(240), channel: 'WHATSAPP' });
   const live = await ride(riderId, { scheduledFor: inMin(14) });
   const point = { lat: PICK.lat + 0.01, lng: PICK.lng };
   const items = await listedRidesNear(point);
   const ids = items.map((x) => x.rideId);
   assert.ok(ids.includes(near.id));
+  assert.ok(ids.includes(farLater.id), '55 km away, 4 h off: seen (Timi, 25 Dec 2026: any distance)');
+  assert.ok(ids.includes(nearSoon.id), 'inside the last hour: still seen nearby');
   for (const gone of [far, chat, live]) assert.equal(ids.includes(gone.id), false);
   const card = items.find((x) => x.rideId === near.id);
   assert.equal(card.scheduled, true);
@@ -288,4 +293,19 @@ test("an offer on an app ride for later is its own event (never merged into anot
     assert.deepEqual(typeFor(later.id), ['ride:scheduled_offer']);
     assert.deepEqual(typeFor(now.id), ['ride:counter_offer']);
   } finally { await redisClient.disconnect?.().catch?.(() => {}); }
+});
+
+test('the first search of a ride for later goes to drivers however far, until its last hour; a ride for now as before', async () => {
+  const riderId = await rider();
+  const d = await driver();
+  await prisma.driver.update({ where: { id: d.id }, data: { lat: PICK.lat + 0.4, lng: PICK.lng, lastSeenAt: new Date() } });
+  const ask = (extra) => matchDriver({
+    rideEnv: { MATCH_RADIUS_KM: '5', MAX_MATCH_ATTEMPTS: '5' },
+    onlineDrivers: new Map(),
+    rideRequested: { eventType: 'RIDE_REQUESTED', rideId: randomUUID(), riderId, pickup: PICK, destination: DROP, timestamp: new Date().toISOString(), ...extra },
+  });
+  const got = (result) => result.ok && result.drivers.some((x) => x.driverId === d.id);
+  assert.equal(got(await ask({ scheduled: true, scheduledFor: inMin(240).toISOString() })), true, '44 km away, 4 h off');
+  assert.equal(got(await ask({ scheduled: true, scheduledFor: inMin(40).toISOString() })), false, 'inside the last hour: the normal radius');
+  assert.equal(got(await ask({})), false, 'a ride for now: the normal radius');
 });

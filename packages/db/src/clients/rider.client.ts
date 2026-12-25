@@ -250,15 +250,21 @@ export const rideClient = {
    * Listed rides for later near a driver (Timi, 25 Dec 2026: in the driver's normal feed): open, booked in the app,
    * not a group, go-live more than a minute away, pickup inside the box. Soonest first.
    */
-  findListedNear: (box: { minLat: number; maxLat: number; minLng: number; maxLng: number }, now: Date, limit = 40) =>
+  /**
+   * Listed rides for later (soonest pickup first): those with pickup more than `anyDistanceAfter` wherever they are
+   * (Timi, 25 Dec 2026: drivers anywhere see them), the rest only inside `box`.
+   */
+  findListedNear: (box: { minLat: number; maxLat: number; minLng: number; maxLng: number }, now: Date, limit = 100, anyDistanceAfter?: Date) =>
     prisma.ride.findMany({
       where: {
         status: { in: ['REQUESTED', 'MATCHING'] },
         channel: 'APP',
         groupRole: null,
         scheduledFor: { gt: new Date(now.getTime() + 16 * 60_000) },
-        pickupLat: { gte: box.minLat, lte: box.maxLat },
-        pickupLng: { gte: box.minLng, lte: box.maxLng },
+        OR: [
+          ...(anyDistanceAfter ? [{ scheduledFor: { gt: anyDistanceAfter } }] : []),
+          { pickupLat: { gte: box.minLat, lte: box.maxLat }, pickupLng: { gte: box.minLng, lte: box.maxLng } },
+        ],
       },
       include: { routeStops: { orderBy: { stopOrder: 'asc' } } },
       orderBy: { scheduledFor: 'asc' },

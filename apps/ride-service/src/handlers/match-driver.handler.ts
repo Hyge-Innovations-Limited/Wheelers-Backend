@@ -1,6 +1,6 @@
 import { driverClient } from '@wheleers/db';
 
-import type { RideEnv } from '@wheleers/config';
+import { SCHEDULED_ANY_DISTANCE_KM, SCHEDULED_ANY_DISTANCE_LIMIT, seenFromAnyDistance, type RideEnv } from '@wheleers/config';
 import type { RideRequestedEvent } from '@wheleers/kafka-schemas';
 
 import type { OnlineDriver } from '../index';
@@ -24,8 +24,10 @@ export async function matchDriver(params: {
 }): Promise<MatchDriverResult> {
   const { rideEnv, onlineDrivers, rideRequested } = params;
 
-  const radiusKm = Number(rideEnv.MATCH_RADIUS_KM);
-  const limit = Number(rideEnv.MAX_MATCH_ATTEMPTS);
+  // A ride for later more than an hour off goes to every driver, however far (config seenFromAnyDistance).
+  const anyDistance = rideRequested.scheduled === true && !rideRequested.groupTrip && seenFromAnyDistance(rideRequested.scheduledFor);
+  const radiusKm = anyDistance ? SCHEDULED_ANY_DISTANCE_KM : Number(rideEnv.MATCH_RADIUS_KM);
+  const limit = anyDistance ? SCHEDULED_ANY_DISTANCE_LIMIT : Number(rideEnv.MAX_MATCH_ATTEMPTS);
 
   // DB is the source of truth — find all ONLINE drivers nearby,
   // regardless of whether they're in the in-memory map.

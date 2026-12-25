@@ -12,6 +12,24 @@ export function scheduledBookAheadOn(): boolean {
   return ['on', 'true', '1'].includes(String(raw ?? '').trim().toLowerCase());
 }
 
+/**
+ * Rides for later reach every driver, however far (Timi, 25 Dec 2026: "no matter where it's from, they can always
+ * come, it's scheduled"): the first search, the feed, all of them. Inside the last hour before pickup a driver far
+ * away could not make it, so then it is the normal radius again.
+ */
+export const SCHEDULED_ANY_DISTANCE_BEFORE_MS = 60 * 60_000;
+/** "Any distance" as a radius: all of Nigeria from anywhere in Lagos. */
+export const SCHEDULED_ANY_DISTANCE_KM = 1_000;
+/** How many drivers the first search of a ride for later goes to (a ride for now: MAX_MATCH_ATTEMPTS). */
+export const SCHEDULED_ANY_DISTANCE_LIMIT = 500;
+
+/** A ride for later still far enough off that drivers anywhere see it. */
+export function seenFromAnyDistance(scheduledFor: Date | string | null | undefined, now: number = Date.now()): boolean {
+  if (!scheduledFor) return false;
+  const at = typeof scheduledFor === 'string' ? Date.parse(scheduledFor) : scheduledFor.getTime();
+  return Number.isFinite(at) && at - now > SCHEDULED_ANY_DISTANCE_BEFORE_MS;
+}
+
 /** A booked ride for later goes live for its driver this long before pickup. */
 export const SCHEDULED_GO_LIVE_MS = 15 * 60_000;
 
