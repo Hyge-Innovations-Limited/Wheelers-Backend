@@ -301,7 +301,8 @@ async function doDispatch(
     paymentMethod: 'WALLET',
     // The price shown when it was booked, unless today's minimum for the
     // trip is now above it: drivers are never offered less than the minimum.
-    riderOfferNgn: Math.max(fareEstimateNgn || pricing.suggestedFareNgn, pricing.minOfferNgn),
+    // The rider's own price when they set one (Timi, 25 Dec 2026), else the suggested one; never under the minimum.
+    riderOfferNgn: Math.max(Number(claimed.riderOfferNgn ?? 0) || fareEstimateNgn || pricing.suggestedFareNgn, pricing.minOfferNgn),
     suggestedFareNgn: pricing.suggestedFareNgn,
     minOfferNgn: pricing.minOfferNgn,
     ratePerKmNgn: pricing.ratePerKmNgn,

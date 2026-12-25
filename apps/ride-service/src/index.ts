@@ -293,6 +293,9 @@ async function bootstrap(): Promise<void> {
     rescanning = true;
     void rideRequestedConsumer.rescanEmptySearches()
       .catch((error) => console.warn('[ride-service] rescan failed', { error: error instanceof Error ? error.message : String(error) }))
+      // Listed rides for later reaching go-live search now (Timi, 25 Dec 2026).
+      .then(() => rideRequestedConsumer.wakeDueListedRides())
+      .catch((error) => console.warn('[ride-service] go-live wake failed', { error: error instanceof Error ? error.message : String(error) }))
       .finally(() => { rescanning = false; });
   }, 30_000);
   rescanTimer.unref();

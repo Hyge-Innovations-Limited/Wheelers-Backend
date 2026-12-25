@@ -7,6 +7,8 @@ import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
 import { payingStatusEnabled, payingWindow, readPaying } from '../rides/paying-status';
 import { loadDriverActiveRideSnapshot } from '../websocket/driver-ride-sync';
+import { listedRidesNear } from '../rides/scheduled-listing';
+import { assertDriverApproved } from '../rides/driver-kyc-gate';
 
 interface DriverRouteDeps {
   jwtSecret: string;
@@ -177,6 +179,30 @@ export async function handleGetDriverBookedRidesRoute(
   }
 }
 
+// GET /drivers/me/scheduled-requests?lat=&lng= — rides for later near the driver that are still listed (Timi,
+// 25 Dec 2026: in the normal feed, like Bolt). Each is the same card a live request is (rides/scheduled-listing.ts).
+// Only an approved driver sees them; bidding on one goes the usual way.
+export async function handleGetScheduledRequestsRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+  url: URL,
+): Promise<void> {
+  try {
+    const user = await authenticateHttpUser(req, deps.jwtSecret);
+    await assertDriverApproved(user.id);
+    const lat = Number(url.searchParams.get('lat'));
+    const lng = Number(url.searchParams.get('lng'));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) {
+      sendJson(res, 400, { error: 'Your location is needed to show rides near you.' });
+      return;
+    }
+    sendJson(res, 200, { items: await listedRidesNear({ lat, lng }, user.id) });
+  } catch (error) {
+    sendDriverRouteError(res, 'GET /drivers/me/scheduled-requests', error, 'Could not load scheduled rides.');
+  }
+}
+
 // GET /drivers/me/bids?limit=20&cursor= — every bid this driver has sent,
 // newest first, with how each one ended and the trip it was on.
 export async function handleGetDriverBidsRoute(
@@ -240,6 +266,8 @@ export async function handleGetDriverBidsRoute(
             bid.ride.fareEstimateNgn === null ? null : decimalToNumber(bid.ride.fareEstimateNgn),
           distanceKm: bid.ride.distanceKm ?? null,
           pricingVersion: bid.ride.pricingVersion,
+          // A ride for later: its bid stays on the driver's card until go-live, not 30 min (Timi, 25 Dec 2026).
+          scheduledFor: bid.ride.scheduledFor?.toISOString() ?? null,
           matchedAt: bid.ride.matchedAt?.toISOString() ?? null,
           completedAt: bid.ride.completedAt?.toISOString() ?? null,
           cancelledAt: bid.ride.cancelledAt?.toISOString() ?? null,

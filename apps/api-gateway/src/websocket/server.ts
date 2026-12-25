@@ -2,8 +2,8 @@ import type { IncomingMessage, Server as HttpServer } from 'http';
 import { recordLiveFailure } from '../analytics/user-outcomes';
 import type { Duplex } from 'stream';
 import WebSocket, { Server as WebSocketServer } from 'ws';
-import { driverClient, driverPresence, userClient } from '@wheleers/db';
-import type { GoogleMapsRoutePlanner } from '@wheleers/config';
+import { driverClient, driverPresence, prisma, userClient } from '@wheleers/db';
+import { listedUntil, type GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildGatewayAuthContext } from '../auth/context';
 import { RIDE_PAGE_TOKEN_TTL_SECONDS, verifyLocalAccessToken, verifyWalletPageToken } from '../auth/local';
 import type { GatewayAuthContext, InboundWsMessage } from '../types';
@@ -416,7 +416,12 @@ export function createGatewayWebSocketServer(deps: WebSocketServerDeps): { stats
         // An accept refused because the driver's price moved: the offer as it stands now, in the
         // message every app version already merges into its list (old apps otherwise retry the old price).
         if (response.type === 'ride:accept_offer:rejected' && response.payload['reason'] === 'offer_changed' && response.payload['counterOffer']) {
-          deps.registry.sendToSocket(socket, 'ride:counter_offer', response.payload['counterOffer'] as Record<string, unknown>);
+          // A ride for later's offer (Timi, 25 Dec 2026) is its Scheduled screen's, never merged into another search.
+          const changedRideId = typeof response.payload['rideId'] === 'string' ? response.payload['rideId'] : null;
+          const changedRow = changedRideId ? await prisma.ride.findUnique({ where: { id: changedRideId }, select: { scheduledFor: true, channel: true, groupRole: true } }).catch(() => null) : null;
+          const changedForLater = Boolean(changedRow && listedUntil(changedRow) !== null);
+          if (changedForLater) deps.registry.sendToSocket(socket, 'ride:scheduled_offer', { rideId: changedRideId, ...(response.payload['counterOffer'] as Record<string, unknown>) });
+          else deps.registry.sendToSocket(socket, 'ride:counter_offer', response.payload['counterOffer'] as Record<string, unknown>);
         }
 
         // Going offline on purpose leaves the market immediately: open bids

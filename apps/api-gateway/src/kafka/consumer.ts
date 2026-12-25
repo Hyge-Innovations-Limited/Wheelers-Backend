@@ -26,9 +26,9 @@ import {
   WalletHoldAdjustedEvent,
   TOPICS,
 } from '@wheleers/kafka-schemas';
-import { bookedDriverGone, lagosTime, lagosWhen, SCHEDULED_GO_LIVE_MS, scheduledRetryAt } from '@wheleers/config';
+import { bookedDriverGone, listedUntil, lagosTime, lagosWhen, SCHEDULED_GO_LIVE_MS, scheduledRetryAt } from '@wheleers/config';
 import { notifyAdminsLater } from '../admin/push';
-import { lateBidsEnabled, BOOKING_FEE_NGN, currentPricingVersion, offerLimitsNgn, rateLimitsPerKmNgn, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
+import { lateBidsEnabled, BOOKING_FEE_NGN, currentPricingVersion, calculateRideFees, formatTripId, tripDetailsForOffer, tripDetailsBoxOn, waitingTerms, waitingPriceOn, safetyTipsFor, safetyCard, safetyCardLine } from '@wheleers/config';
 import type { GoogleMapsRoutePlanner } from '@wheleers/config';
 import { buildRideEstimatePricing } from '../pricing/ride-estimate';
 import { SocketRegistry } from '../websocket/registry';
@@ -109,6 +109,7 @@ import { loadTripChat } from '../trip-chat/access';
 import { hasRideCard, setCardStatus } from '../trip-chat/card-status';
 import { tripCodeStillNeeded } from '../rides/trip-code';
 import { SCHEDULED_START_HELD_REASON, startScheduledWhatsappSearch } from '../rides/scheduled-whatsapp';
+import { driverBidLimits } from '../rides/scheduled-listing';
 import { ChatUnreachableError } from '../whatsapp/scheduled-template';
 import type { StellarService } from '../stellar/service';
 import { usdcText } from '../stellar/escrow/service';
@@ -183,15 +184,6 @@ function withoutNote(details: { note?: string } | undefined) {
   return rest;
 }
 
-/** The most a driver may ask on a trip, as a fare and as rates per km. Empty when there is nothing to measure against. */
-function driverBidLimits(suggestedFareNgn: number | undefined, distanceKm: number | undefined) {
-  if (!suggestedFareNgn || !(suggestedFareNgn > 0) || !distanceKm || !(distanceKm > 0)) return {};
-  const rates = rateLimitsPerKmNgn(suggestedFareNgn, distanceKm);
-  return {
-    maxOfferNgn: offerLimitsNgn(suggestedFareNgn).maxOfferNgn,
-    ...(rates ? { minRatePerKmNgn: rates.minRateNgn, maxRatePerKmNgn: rates.maxRateNgn } : {}),
-  };
-}
 
 export async function startGatewayKafkaConsumer(deps: StartGatewayConsumerDeps): Promise<void> {
   // The receipt's Repeat / Reverse buttons must not be offered for a group seat.
@@ -1025,11 +1017,13 @@ const isAppOnlyRide = async (deps: StartGatewayConsumerDeps, rideId: string) =>
   (await deps.redisClient.get(appOnlyRideKey(rideId)).catch(() => null)) === '1';
 
 /** True the first time it is asked for a ride: one "a driver made an offer" push per search, not one per offer. */
-async function firstOfferPush(deps: StartGatewayConsumerDeps, rideId: string): Promise<boolean> {
+async function firstOfferPush(deps: StartGatewayConsumerDeps, rideId: string, forLater = false): Promise<boolean> {
   const key = `ride:${rideId}:offer-push`;
   try {
     if (await deps.redisClient.get(key)) return false;
-    await deps.redisClient.set(key, '1', APP_ONLY_RIDE_TTL_SECONDS);
+    // A ride for later (Timi, 25 Dec 2026) takes offers for hours: a push for a new one at most every 10 min, not only
+    // the first.
+    await deps.redisClient.set(key, '1', forLater ? 10 * 60 : APP_ONLY_RIDE_TTL_SECONDS);
     return true;
   } catch {
     return false;
@@ -1273,7 +1267,10 @@ export async function handleRideEvent(
       if (event.channel === 'WHATSAPP' && (await startScheduledWhatsappSearch(deps, event)) !== 'app') return;
       // The rider picks the driver: auto-accept is off for every ride for later.
       await autoAcceptOffAtStart(deps.redisClient, event.rideId, event.riderId).catch(() => undefined);
-      await deps.redisClient.set(appOnlyRideKey(event.rideId), '1', APP_ONLY_RIDE_TTL_SECONDS).catch(() => undefined);
+      // A listed ride for later (Timi, 25 Dec 2026) is open for days: it stays the app's until two hours after pickup,
+      // or a driver's offer with the app closed would go to the rider's WhatsApp chat.
+      const untilPickupS = event.scheduledFor ? Math.ceil((Date.parse(event.scheduledFor) - Date.now()) / 1000) + 2 * 60 * 60 : 0;
+      await deps.redisClient.set(appOnlyRideKey(event.rideId), '1', Math.max(APP_ONLY_RIDE_TTL_SECONDS, Number.isFinite(untilPickupS) ? untilPickupS : 0)).catch(() => undefined);
       await tellAppRider(deps, event.riderId, {
         title: 'Your scheduled ride',
         body: 'We are finding your driver now. Open Wheelers to see the offers and choose one.',
@@ -1532,9 +1529,14 @@ export async function handleRideEvent(
     // booked offer is not pushed as "Open Wheelers to accept".
     if (!autoBooked) autoBooked = (await tryAutoAccept(autoAcceptDeps(deps), event.rideId).catch(() => ({ booked: false }))).booked;
     if (!waRiderByPointer) {
+      // A ride for later booked in the app (Timi, 25 Dec 2026) keeps its offers on its Scheduled screen until a driver
+      // is chosen: its own event, so an app on another search never takes the offer as one of that search's (an app
+      // too old to know it ignores it).
+      const forLaterRow = await prisma.ride.findUnique({ where: { id: event.rideId }, select: { scheduledFor: true, channel: true, groupRole: true } }).catch(() => null);
+      const forLater = Boolean(forLaterRow && listedUntil(forLaterRow) !== null);
       // An app rider — or one we could not tell apart — always gets the
       // socket event; sending to a rider with no socket is a no-op.
-      await registry.sendToUser(event.riderId, 'ride:counter_offer', {
+      await registry.sendToUser(event.riderId, forLater ? 'ride:scheduled_offer' : 'ride:counter_offer', {
         rideId: event.rideId,
         bidId: event.bidId,
         driverId: event.driverId,
@@ -1551,11 +1553,12 @@ export async function handleRideEvent(
       });
       // The socket only reaches an open app. With the app closed, the first
       // offer of a search is a push, so the rider knows to come and choose.
-      if (!autoBooked && !waRider && !registry.hasUser(event.riderId) && await firstOfferPush(deps, event.rideId)) {
+      if (!autoBooked && !waRider && !registry.hasUser(event.riderId) && await firstOfferPush(deps, event.rideId, forLater)) {
         await tellAppRider(deps, event.riderId, {
           title: 'A driver made an offer',
           body: `${event.driverName} offered ₦${Math.round(event.counterOfferNgn).toLocaleString('en-NG')}. Open Wheelers to accept or see more offers.`,
-          type: 'ride:offer',
+          // A ride for later: the tap opens its Scheduled screen (an older app just opens).
+          type: forLater ? 'ride:scheduled_offer' : 'ride:offer',
           rideId: event.rideId,
         });
       }

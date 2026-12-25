@@ -1,5 +1,5 @@
 import { driverClient, groupRideClient, rideClient, scheduledRideClient, SEARCH_TIMED_OUT_REASON, studioCaptureClient, walletClient } from '@wheleers/db';
-import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow, scheduledBookAheadOn, lagosWhen, bookAheadApplies, scheduledRetryAt } from '@wheleers/config';
+import { RIDE, owesPastLimit, calculateSuggestedFare, offerLimitsNgn, zoneFor, tripDetailsColumns, tripDetailsFromRow, scheduledBookAheadOn, lagosWhen, bookAheadApplies, scheduledRetryAt, isListed, listedUntil } from '@wheleers/config';
 import type { RideEnv } from '@wheleers/config';
 import type { MessageContext } from '@wheleers/kafka-client';
 import {
@@ -51,7 +51,7 @@ export function createRideRequestedConsumer(params: {
   /** Waits between the retries of the assignment write (tests make them short). */
   assignRetryDelaysMs?: number[];
   rideEventsProducer: RideEventsProducer;
-}): { handle: (value: unknown, ctx: MessageContext) => Promise<void>; rehydrate: () => Promise<number>; handleGroupTrip: (event: GroupTripFormedEvent | GroupTripEndedEvent) => Promise<void>; rescanEmptySearches: () => Promise<number> } {
+}): { handle: (value: unknown, ctx: MessageContext) => Promise<void>; rehydrate: () => Promise<number>; handleGroupTrip: (event: GroupTripFormedEvent | GroupTripEndedEvent) => Promise<void>; rescanEmptySearches: () => Promise<number>; wakeDueListedRides: () => Promise<number> } {
   const { state, rideEnv, rideEventsProducer } = params;
   const assignRetryDelaysMs = params.assignRetryDelaysMs ?? [250, 1_000, 3_000];
 
@@ -104,10 +104,30 @@ export function createRideRequestedConsumer(params: {
     return sent;
   }
 
+  /**
+   * Listed rides for later reaching go-live (Timi, 25 Dec 2026): each is woken into a last normal 5-min search
+   * (nearby drivers get the card again; a driver chosen now is a normal match). Its end, 10 min before pickup, ends
+   * it as any search. One indexed read every 30 s, whatever the number of rides booked.
+   */
+  async function wakeDueListedRides(): Promise<number> {
+    if (!scheduledBookAheadOn()) return 0;
+    const due = await rideClient.findListedDue(new Date()).catch(() => []);
+    let woken = 0;
+    for (const { id } of due) {
+      if (state.pendingMatchesByRideId.has(id)) continue;
+      if (await rebuildPending(id).catch(() => null)) {
+        woken += 1;
+        console.info('[ride-service] ride for later at go-live: searching now', { rideId: id });
+      }
+    }
+    return woken;
+  }
+
   return {
     rehydrate: rehydrateOpenSearches,
     handleGroupTrip,
     rescanEmptySearches,
+    wakeDueListedRides,
     async handle(value, ctx) {
       if (ctx.topic !== TOPICS.RIDE_EVENTS) return;
       const event = safeParseKafkaEvent(TOPICS.RIDE_EVENTS, value);
@@ -248,6 +268,9 @@ export function createRideRequestedConsumer(params: {
   async function supersedeOlderSearches(event: RideRequestedEvent): Promise<void> {
     const older = await rideClient.findOpenSearches(BID_TIMEOUT_MS + 5 * 60_000, event.riderId, event.rideId).catch(() => []);
     for (const ride of older) {
+      // A listed ride for later is not an older search (Timi, 25 Dec 2026): booking a ride now, or another ride for
+      // later, leaves it listed.
+      if (ride.scheduledFor && listedUntil(ride) !== null) continue;
       clearPendingMatch(ride.id);
       state.routeByRideId.delete(ride.id);
       // A driver may have been assigned between the lookup and this update; then the
@@ -1005,13 +1028,40 @@ export function createRideRequestedConsumer(params: {
   function startBidTimeout(event: RideRequestedEvent, windowMs: number = BID_TIMEOUT_MS): void {
     const pending = state.pendingMatchesByRideId.get(event.rideId);
 
-    const timeout = setTimeout(() => {
-      void rideEventsProducer.rideBidTimeout({
-        eventType: 'RIDE_BID_TIMEOUT',
-        rideId: event.rideId,
-        riderId: event.riderId,
-        timestamp: new Date().toISOString(),
-      }).catch((err) => {
+    const timeout: NodeJS.Timeout = setTimeout(() => {
+      void (async () => {
+        // A listed ride for later gone quiet (Timi, 25 Dec 2026): back to the list, not ended. Its row stays open in
+        // the database (drivers find it in their feed and bid); nothing of it is kept here. Read from the row: a
+        // rebuilt event does not name its channel.
+        if (event.scheduled === true && !event.groupTrip) {
+          const row = await rideClient.findById(event.rideId).catch(() => null);
+          if (row && (row.status === 'REQUESTED' || row.status === 'MATCHING') && isListed(row)) {
+            if (state.pendingMatchesByRideId.get(event.rideId)?.timeout === timeout) {
+              clearPendingMatch(event.rideId);
+              state.routeByRideId.delete(event.rideId);
+            }
+            console.info('[ride-service] ride for later listed again', { rideId: event.rideId });
+            return;
+          }
+          // Past go-live with its last search ending early (booked 16-21 min ahead, or woken late): searched once more,
+          // drivers given the card again, so it is not ended with 10 min or more still to go before pickup.
+          const leftMs = row?.scheduledFor ? row.scheduledFor.getTime() - 10 * 60_000 - Date.now() : 0;
+          if (row && (row.status === 'REQUESTED' || row.status === 'MATCHING') && listedUntil(row) !== null && leftMs >= 2 * 60_000
+            && state.pendingMatchesByRideId.get(event.rideId)?.timeout === timeout) {
+            const again = await rebuildPending(event.rideId).catch(() => null);
+            if (again) {
+              console.info('[ride-service] ride for later: last search runs on', { rideId: event.rideId });
+              return;
+            }
+          }
+        }
+        await rideEventsProducer.rideBidTimeout({
+          eventType: 'RIDE_BID_TIMEOUT',
+          rideId: event.rideId,
+          riderId: event.riderId,
+          timestamp: new Date().toISOString(),
+        });
+      })().catch((err) => {
         console.warn(`[ride-service] bid timeout publish failed:`, (err as any)?.message ?? err);
       });
     }, windowMs);
@@ -1148,7 +1198,9 @@ export function createRideRequestedConsumer(params: {
     // What is left of the window, never less than a minute: the rider is told either
     // way, and a re-match with no drivers left must not strand them in a silent search.
     const elapsedMs = Date.now() - (ride.reopenedAt ?? ride.createdAt).getTime();
-    startBidTimeout(rideRequested, options.resetStatus ? BID_TIMEOUT_MS : Math.max(REBUILT_MIN_WINDOW_MS, BID_TIMEOUT_MS - elapsedMs));
+    // A ride for later woken from the list (a bid, a new price, go-live) searches a full window: it was not running.
+    const fromList = listedUntil(ride) !== null;
+    startBidTimeout(rideRequested, options.resetStatus || fromList ? BID_TIMEOUT_MS : Math.max(REBUILT_MIN_WINDOW_MS, BID_TIMEOUT_MS - elapsedMs));
 
     if (drivers.length > 0) {
       await rideEventsProducer.broadcastRideOffer({

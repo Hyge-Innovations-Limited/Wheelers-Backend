@@ -137,6 +137,7 @@ export const driverBidClient = {
             matchedAt: true,
             completedAt: true,
             cancelledAt: true,
+            scheduledFor: true,
           },
         },
       },

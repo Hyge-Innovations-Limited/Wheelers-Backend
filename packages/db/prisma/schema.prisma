@@ -677,6 +677,8 @@ model ScheduledRide {
   plannedDistanceKm      Float?
   plannedDurationSeconds Int?
   fareEstimateNgn        Decimal?                   @db.Decimal(18, 2)
+  /// The rider's own price (Timi, 25 Dec 2026), at or above the trip's minimum. Null: they took the suggested price.
+  riderOfferNgn          Decimal?                   @db.Decimal(18, 2)
   /// Where it was booked: "WHATSAPP" (the ride page); null for the app. Its search goes to the same place.
   channel                String?
   /// When its search opens. Null: the dispatch lead before scheduledFor (SCHEDULED_RIDE_DISPATCH_LEAD_TIME_S).

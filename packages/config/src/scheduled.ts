@@ -85,6 +85,32 @@ export function bookAheadApplies(ride: { scheduledFor: Date | null; channel?: st
 }
 
 /**
+ * A ride for later booked in the app is LISTED (Timi, 25 Dec 2026: "keep searching, like Bolt, in the normal feed"):
+ * from the moment it is scheduled until go-live (15 min before pickup) its ride stays open in the database. Drivers
+ * near it find it in their feed and bid, the rider sees the offers and changes the price, as on any ride. Nothing is
+ * kept in memory meanwhile: posting, a bid or a new price wakes a normal 5-min search, and when it goes quiet the
+ * ride is listed again, not cancelled. At go-live a last normal search runs (it ends 10 min before pickup).
+ * Not a WhatsApp ride for later (the chat holds one search at a time) and not a group. The last minute before
+ * go-live is left out so a quiet search is never listed for a moment and then woken.
+ */
+export function listedUntil(
+  ride: { scheduledFor?: Date | string | null; channel?: string | null; groupRole?: string | null },
+): number | null {
+  if (!scheduledBookAheadOn() || !ride.scheduledFor || ride.groupRole || ride.channel !== 'APP') return null;
+  const goLive = new Date(ride.scheduledFor).getTime() - SCHEDULED_GO_LIVE_MS;
+  return Number.isFinite(goLive) ? goLive : null;
+}
+
+/** Is this ride for later still listed now (its go-live more than a minute away)? */
+export function isListed(
+  ride: { scheduledFor?: Date | string | null; channel?: string | null; groupRole?: string | null },
+  now: number = Date.now(),
+): boolean {
+  const until = listedUntil(ride);
+  return until !== null && until - now > 60_000;
+}
+
+/**
  * An early search of a ride for later that ended with nobody chosen: when it is searched again (15 min before
  * pickup), or null when that is under 2 min away (it ends like any search). The ride service requeues it at this
  * time and the chat says it.

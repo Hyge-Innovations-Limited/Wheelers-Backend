@@ -6,7 +6,7 @@ import {
   tripCodeClient,
   prisma,
 } from "@wheleers/db";
-import { GoogleMapsRoutePlanner, RIDE, formatTripId, zoneFor, tripDetailsBoxOn, tripDetailsFromRequest, tripDetailsFromRow, scheduledBookAheadOn } from "@wheleers/config";
+import { GoogleMapsRoutePlanner, RIDE, formatTripId, zoneFor, tripDetailsBoxOn, tripDetailsFromRequest, tripDetailsFromRow, scheduledBookAheadOn, validateRiderOffer, listedUntil, offerLimitsNgn } from "@wheleers/config";
 import { bookedView, cancelBookedRide } from "../rides/scheduled-booked";
 import { Queue } from "bullmq";
 import { authenticateHttpUser, HttpAuthError } from "./authenticate";
@@ -52,6 +52,8 @@ interface ScheduledRideRouteDeps {
   redisClient: RedisClient;
   /** Cancelling one whose search has started (or is booked): its live ride ends too. */
   publisher?: GatewayPublisher;
+  /** Drivers' photos on the offers of a listed ride for later. Absent: none. */
+  driverPhoto?: DriverPhotoResolver;
 }
 
 type LatLngAddress = {
@@ -194,6 +196,8 @@ function mapScheduledRideItem(
     plannedDistanceKm: ride.plannedDistanceKm ?? null,
     plannedDurationSeconds: ride.plannedDurationSeconds ?? null,
     fareEstimateNgn: decimalToNumber(ride.fareEstimateNgn) ?? pricing.fareEstimateNgn,
+    // The rider's own price (Timi, 25 Dec 2026); null: the suggested price.
+    riderOfferNgn: decimalToNumber(ride.riderOfferNgn) ?? null,
     pricingCurrency: pricing.pricingCurrency,
     pricingBreakdown: pricing.pricingBreakdown,
     requestedRideId: ride.requestedRideId ?? null,
@@ -341,6 +345,14 @@ export async function handleCreateScheduledRideRoute(
         const scheduledRideId = randomUUID();
         // Referral credit is no longer taken at booking (Timi, 14 Dec 2026): it pays part of a wallet ride when paid.
         const fareEstimateNgn = plannedRoute.suggestedFareNgn;
+        // The rider's own price, as on a ride for now (Timi, 25 Dec 2026): never under the trip's minimum, no cap above.
+        const offered = getNumber(rawBody, "riderOfferNgn");
+        let riderOfferNgn: number | undefined;
+        if (offered !== undefined) {
+          const check = validateRiderOffer(offered, fareEstimateNgn);
+          if (!check.valid) throw new Error(check.reason ?? `The lowest you can offer is ₦${Math.round(check.minOfferNgn).toLocaleString("en-NG")}.`);
+          riderOfferNgn = Math.round(offered);
+        }
 
         const scheduledRide = await scheduledRideClient
           .create({
@@ -358,6 +370,7 @@ export async function handleCreateScheduledRideRoute(
             plannedDistanceKm: plannedRoute.distanceKm,
             plannedDurationSeconds: plannedRoute.durationSeconds,
             fareEstimateNgn,
+            ...(riderOfferNgn !== undefined ? { riderOfferNgn } : {}),
             tripDetails: tripDetailsFromRequest(rawBody["tripDetails"]),
             // Booked ahead (Timi, 23 Dec 2026): its search opens now, like a ride for now.
             ...(scheduledBookAheadOn() ? { dispatchAt: new Date() } : {}),
@@ -412,6 +425,25 @@ export async function handleCreateScheduledRideRoute(
   }
 }
 
+/** The open offers on a search, as the rider's offers list shows them. */
+async function openOffers(driverPhoto: DriverPhotoResolver | undefined, rideId: string, riderId: string) {
+  return Promise.all((await rideClient.pendingBids(rideId).catch(() => [])).map(async (bid) => ({
+    bidId: bid.id,
+    driverId: bid.driverId,
+    driverUserId: bid.driverUserId,
+    counterOfferNgn: decimalToNumber(bid.amountNgn) ?? 0,
+    driverName: bid.driver.user.name ?? "Driver",
+    driverRating: bid.driver.rating ?? null,
+    vehiclePlate: bid.driver.vehiclePlate ?? "",
+    vehicleModel: [bid.driver.vehicleMake, bid.driver.vehicleModel].filter(Boolean).join(" "),
+    etaSeconds: bid.etaSeconds,
+    distanceKm: bid.distanceKm,
+    receivedAt: bid.createdAt.toISOString(),
+    ...(await driverPhotoFields(driverPhoto, bid.driverId, { riderId })),
+    ...(await driverChecksField(bid.driverId)),
+  })));
+}
+
 export async function handleListScheduledRidesRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -432,7 +464,18 @@ export async function handleListScheduledRidesRoute(
       const live = await rideClient.findStanding(ride.requestedRideId).catch(() => null);
       if (!live || !["BOOKED", "REQUESTED", "MATCHING"].includes(live.status)) return null;
       const booking = live.status === "BOOKED" ? await bookedView(ride.requestedRideId).catch(() => null) : null;
-      return { ...item, rideStatus: live.status, ...(booking ? { booking } : {}) };
+      // Still looking (listed, Timi 25 Dec 2026): the price on offer now, until when, and drivers' offers to choose.
+      const search = live.status === "REQUESTED" || live.status === "MATCHING"
+        ? {
+            rideId: ride.requestedRideId,
+            riderOfferNgn: decimalToNumber(live.riderOfferNgn) ?? item.riderOfferNgn ?? item.fareEstimateNgn,
+            // The lowest price the rider may move to (the server checks it again).
+            minOfferNgn: typeof item.fareEstimateNgn === "number" && item.fareEstimateNgn > 0 ? offerLimitsNgn(item.fareEstimateNgn).minOfferNgn : null,
+            listedUntil: listedUntil(live) !== null ? new Date(listedUntil(live)!).toISOString() : null,
+            offers: await openOffers(deps.driverPhoto, ride.requestedRideId, user.id),
+          }
+        : null;
+      return { ...item, rideStatus: live.status, ...(booking ? { booking } : {}), ...(search ? { search } : {}) };
     }))).filter((item): item is NonNullable<typeof item> => item !== null);
 
     sendJson(res, 200, {
@@ -766,21 +809,7 @@ export async function handleActiveRideRoute(
           bidsCloseAt: new Date(ride.updatedAt.getTime() + RIDE.BID_TIMEOUT_SECONDS * 1000).toISOString(),
           // What is happening with the search, as one line ("No drivers near you right now"): rides/search-situation.ts.
           ...(deps.redisClient ? { situation: await situationForRide(deps.redisClient, active.id).catch(() => null) } : {}),
-          offers: await Promise.all((await rideClient.pendingBids(active.id).catch(() => [])).map(async (bid) => ({
-            bidId: bid.id,
-            driverId: bid.driverId,
-            driverUserId: bid.driverUserId,
-            counterOfferNgn: decimalToNumber(bid.amountNgn) ?? 0,
-            driverName: bid.driver.user.name ?? "Driver",
-            driverRating: bid.driver.rating ?? null,
-            vehiclePlate: bid.driver.vehiclePlate ?? "",
-            vehicleModel: [bid.driver.vehicleMake, bid.driver.vehicleModel].filter(Boolean).join(" "),
-            etaSeconds: bid.etaSeconds,
-            distanceKm: bid.distanceKm,
-            receivedAt: bid.createdAt.toISOString(),
-            ...(await driverPhotoFields(deps.driverPhoto, bid.driverId, { riderId: user.id })),
-            ...(await driverChecksField(bid.driverId)),
-          }))),
+          offers: await openOffers(deps.driverPhoto, active.id, user.id),
         }
       : null;
     const detail = serializeRideDetail(ride);

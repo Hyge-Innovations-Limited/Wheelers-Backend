@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { CURRENT_PRICING_VERSION, currentPricingVersion, pricingVersionOf, type PricingVersion } from '@wheleers/config';
+import { CURRENT_PRICING_VERSION, currentPricingVersion, pricingVersionOf, scheduledBookAheadOn, type PricingVersion } from '@wheleers/config';
 import { driverPresence } from './driver-presence';
 import { prisma } from '../prisma';
 import type { RidePaymentMethod, RideStatus, RideStopStatus, RideStopType } from '@prisma/client';
@@ -67,6 +67,18 @@ export const SEARCH_TIMED_OUT_REASON = 'No driver accepted in time';
 
 /** Statuses in which a route change may move the agreed fare. */
 export const PRICE_CHANGEABLE_STATUSES: RideStatus[] = ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'];
+
+/**
+ * Not an open ride for later booked in the app (Timi, 25 Dec 2026; SCHEDULED_BOOK_AHEAD on). Such a ride lives on the
+ * rider's Scheduled screen, its offers too, from booking until a driver is chosen (listed, then its last search): it
+ * is never the rider's current search and never holds another booking. Written as "any of these" (scheduledFor is
+ * null on a ride for now; NOT(null > x) is null in SQL and would drop it).
+ */
+function notOpenForLater(): Prisma.RideWhereInput {
+  // Switch off: every search counts as before.
+  if (!scheduledBookAheadOn()) return {};
+  return { OR: [{ scheduledFor: null }, { channel: { not: 'APP' } }, { groupRole: { not: null } }] };
+}
 
 export const rideClient = {
   /**
@@ -144,8 +156,11 @@ export const rideClient = {
       where: {
         riderId,
         status: { in: ['REQUESTED', 'MATCHING'] },
-        // (A search run again after a late bid is as old as its reopening.)
-        OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }],
+        AND: [
+          // (A search run again after a late bid is as old as its reopening.)
+          { OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }] },
+          notOpenForLater(),
+        ],
       },
       orderBy: { createdAt: 'desc' },
     }),
@@ -169,8 +184,11 @@ export const rideClient = {
       where: {
         riderId,
         status: { in: ['REQUESTED', 'MATCHING'] },
-        // (A search run again after a late bid is as old as its reopening.)
-        OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }],
+        AND: [
+          // (A search run again after a late bid is as old as its reopening.)
+          { OR: [{ createdAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }, { reopenedAt: { gte: new Date(Date.now() - unmatchedMaxAgeMs) } }] },
+          notOpenForLater(),
+        ],
         ...(excludeRideId ? { NOT: { id: excludeRideId } } : {}),
       },
       orderBy: { createdAt: 'desc' },
@@ -210,7 +228,48 @@ export const rideClient = {
     return rides.filter((ride) => !seats.has(ride.id));
   },
 
-  findStaleUnmatched: (cutoff: Date, limit = 200, pendingBidGraceMs = 10 * 60_000) =>
+  /**
+   * Listed rides for later (app, not a group) whose go-live (15 min before pickup) is a minute away or past, and
+   * whose last search still has time to run (pickup more than 10 min away): woken into a normal search. `now` is
+   * the clock (Timi, 25 Dec 2026).
+   */
+  findListedDue: (now: Date) =>
+    prisma.ride.findMany({
+      where: {
+        status: { in: ['REQUESTED', 'MATCHING'] },
+        channel: 'APP',
+        groupRole: null,
+        scheduledFor: { gt: new Date(now.getTime() + 10 * 60_000), lte: new Date(now.getTime() + 16 * 60_000) },
+      },
+      select: { id: true },
+      orderBy: { scheduledFor: 'asc' },
+      take: 200,
+    }),
+
+  /**
+   * Listed rides for later near a driver (Timi, 25 Dec 2026: in the driver's normal feed): open, booked in the app,
+   * not a group, go-live more than a minute away, pickup inside the box. Soonest first.
+   */
+  findListedNear: (box: { minLat: number; maxLat: number; minLng: number; maxLng: number }, now: Date, limit = 40) =>
+    prisma.ride.findMany({
+      where: {
+        status: { in: ['REQUESTED', 'MATCHING'] },
+        channel: 'APP',
+        groupRole: null,
+        scheduledFor: { gt: new Date(now.getTime() + 16 * 60_000) },
+        pickupLat: { gte: box.minLat, lte: box.maxLat },
+        pickupLng: { gte: box.minLng, lte: box.maxLng },
+      },
+      include: { routeStops: { orderBy: { stopOrder: 'asc' } } },
+      orderBy: { scheduledFor: 'asc' },
+      take: limit,
+    }),
+
+  /**
+   * `keepListedAfter`: a ride for later booked in the app whose pickup is after this is listed or still on its last
+   * search (Timi, 25 Dec 2026), however long ago it was touched: not stale. Unset: judged by age alone, as before.
+   */
+  findStaleUnmatched: (cutoff: Date, limit = 200, pendingBidGraceMs = 10 * 60_000, keepListedAfter?: Date) =>
     prisma.ride.findMany({
       where: {
         status: { in: ['REQUESTED', 'MATCHING'] },
@@ -223,6 +282,11 @@ export const rideClient = {
             },
           },
         },
+        // Written as "any of these", never NOT(...): scheduledFor is null on a ride for now, and NOT(null > x) is null
+        // in SQL, which would drop every ride for now from the sweep.
+        ...(keepListedAfter
+          ? { OR: [{ scheduledFor: null }, { scheduledFor: { lte: keepListedAfter } }, { channel: { not: 'APP' as const } }, { groupRole: { not: null } }] }
+          : {}),
       },
       orderBy: { createdAt: 'asc' },
       take: limit,
@@ -406,7 +470,7 @@ export const rideClient = {
   findStanding: (rideId: string) =>
     prisma.ride.findUnique({
       where: { id: rideId },
-      select: { id: true, riderId: true, status: true, cancelStage: true, cancelReason: true, groupRole: true },
+      select: { id: true, riderId: true, status: true, cancelStage: true, cancelReason: true, groupRole: true, scheduledFor: true, channel: true, riderOfferNgn: true },
     }),
 
   /**

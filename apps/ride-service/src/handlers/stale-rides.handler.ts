@@ -1,5 +1,5 @@
 import { rideClient } from '@wheleers/db';
-import { RIDE } from '@wheleers/config';
+import { RIDE, scheduledBookAheadOn } from '@wheleers/config';
 import type { RideEventsProducer } from '../producers/ride-events.producer';
 
 /**
@@ -36,7 +36,10 @@ export function startStaleRideSweep(deps: StaleRideSweepDeps): StaleRideSweep {
     running = true;
     try {
       const cutoff = new Date(Date.now() - maxAgeMs);
-      const stale = await rideClient.findStaleUnmatched(cutoff, batchSize);
+      // Listed rides for later and their last search (Timi, 25 Dec 2026) end on their own clock: not stale while
+      // the pickup is more than 10 min away (the last search's end), plus the same grace.
+      const keepListedAfter = scheduledBookAheadOn() ? new Date(Date.now() + 10 * 60_000 - graceMs) : undefined;
+      const stale = await rideClient.findStaleUnmatched(cutoff, batchSize, undefined, keepListedAfter);
       let published = 0;
       for (const ride of stale) {
         try {

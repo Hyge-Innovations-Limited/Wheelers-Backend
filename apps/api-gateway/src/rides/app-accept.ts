@@ -147,7 +147,11 @@ async function acceptOnce(
     ? await rideClient.findActiveByDriver(driverId).catch(() => null)
     : null;
   const marketStatusOk = driver?.status === 'ONLINE' || (bookingAhead && driver?.status === 'ON_RIDE');
-  if (!driver || !marketStatusOk || !seenRecently || busyRide) {
+  // Booked ahead, the driver need not be online now (Timi, 25 Dec 2026: a listed ride takes offers for hours; one
+  // made last night is accepted this morning). They must still be an approved driver; whether they come is checked
+  // at go-live, when an offline one is dropped and the rider refunded (bookedDriverGone).
+  const aheadOk = bookingAhead && driver?.kycStatus === 'APPROVED';
+  if (!driver || (!aheadOk && (!marketStatusOk || !seenRecently || busyRide))) {
     // Gone or on another trip: their bid is over. Only stepped away (app in
     // the background): it stays held — their open bids wait for them.
     const away = Boolean(driver) && !busyRide;

@@ -76,6 +76,7 @@ import {
   handleDriverStandbyRoute,
   handlePostDriverStandbyLocationRoute,
   handleGetDriverBidsRoute,
+  handleGetScheduledRequestsRoute,
 } from "./http/driver.route";
 import {
   handleDriverKycPhotoRoute,
@@ -989,6 +990,7 @@ async function bootstrap(): Promise<void> {
     leadTimeMs,
     redisClient: redisCommandClient,
     publisher,
+    driverPhoto,
   };
 
   const groupRideDeps = {
@@ -1837,6 +1839,15 @@ async function bootstrap(): Promise<void> {
       await handlePostDriverStandbyLocationRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
       });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/scheduled-requests") {
+      if (req.method !== "GET") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handleGetScheduledRequestsRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET }, url);
       return;
     }
 

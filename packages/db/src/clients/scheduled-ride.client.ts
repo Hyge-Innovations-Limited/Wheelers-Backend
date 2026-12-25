@@ -55,6 +55,8 @@ export const scheduledRideClient = {
     plannedDistanceKm?: number;
     plannedDurationSeconds?: number;
     fareEstimateNgn?: number;
+    /** The rider's own price (checked against the minimum by the route). Absent: the suggested price. */
+    riderOfferNgn?: number;
     /** "WHATSAPP" for a ride booked on the ride page: its search is a WhatsApp search. Absent: the app. */
     channel?: 'WHATSAPP';
     /** People, luggage, pet and a note, for its search. Absent: none given. */
@@ -78,6 +80,7 @@ export const scheduledRideClient = {
         plannedDistanceKm: data.plannedDistanceKm,
         plannedDurationSeconds: data.plannedDurationSeconds,
         fareEstimateNgn: data.fareEstimateNgn,
+        ...(data.riderOfferNgn !== undefined ? { riderOfferNgn: data.riderOfferNgn } : {}),
         ...(data.channel ? { channel: data.channel } : {}),
         ...(data.tripDetails ? { tripDetails: data.tripDetails as unknown as Prisma.InputJsonValue } : {}),
         ...(data.dispatchAt ? { dispatchAt: data.dispatchAt } : {}),
