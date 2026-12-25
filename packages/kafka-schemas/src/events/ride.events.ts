@@ -446,6 +446,8 @@ export const ScheduledRideReminderEvent = BaseRideEvent.extend({
   live:          z.boolean(),
   /** Booked and the driver is offline: they must go online before it goes live, or it is cancelled. */
   driverOffline: z.boolean().optional(),
+  /** A day reminder for a ride booked ahead (25 Dec 2026): 8 PM the evening before, 7 AM on the day. Unset: the hour's steps. */
+  kind:          z.enum(['evening', 'morning']).optional(),
 });
 
 // Fired by api-gateway when a rider or driver sends a chat message during a ride.

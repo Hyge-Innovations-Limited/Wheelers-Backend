@@ -39,6 +39,40 @@ export function dueReminderStep(minutesLeft: number, lastSent: number | null): n
   return due;
 }
 
+/**
+ * The day reminders for a ride booked ahead (Timi, 25 Dec 2026: "the evening before and morning reminders"):
+ * 8 PM Lagos the evening before pickup, and 7 AM on the day. Each only for a ride booked before it, said until
+ * midnight (the evening one) or until 90 min before pickup (the morning one, so a pickup before 8:30 AM has none:
+ * the hour's reminders follow soon after). Its step is the minutes from its time to pickup, fixed for the ride, so it
+ * goes once through the same `remindedAtMin` as the hour's steps (always above them, 90 min or more).
+ */
+export const SCHEDULED_EVENING_HOUR = 20;
+export const SCHEDULED_MORNING_HOUR = 7;
+const DAY_REMINDER_MIN_LEFT_MS = 90 * 60_000;
+const LAGOS_OFFSET_MS = 60 * 60_000;
+const DAY_MS = 86_400_000;
+
+export type DayReminder = { kind: 'evening' | 'morning'; step: number };
+
+export function dueDayReminder(scheduledFor: Date, bookedAt: Date, now: Date, lastSent: number | null): DayReminder | null {
+  const pickup = scheduledFor.getTime();
+  const at = now.getTime();
+  if (!Number.isFinite(pickup) || pickup - at <= DAY_REMINDER_MIN_LEFT_MS) return null;
+  const lagos = pickup + LAGOS_OFFSET_MS;
+  const pickupDayStart = lagos - (((lagos % DAY_MS) + DAY_MS) % DAY_MS) - LAGOS_OFFSET_MS;
+  const slots: { kind: DayReminder['kind']; at: number; until: number }[] = [
+    { kind: 'morning', at: pickupDayStart + SCHEDULED_MORNING_HOUR * 3_600_000, until: pickup - DAY_REMINDER_MIN_LEFT_MS },
+    { kind: 'evening', at: pickupDayStart - (24 - SCHEDULED_EVENING_HOUR) * 3_600_000, until: pickupDayStart },
+  ];
+  for (const slot of slots) {
+    if (at < slot.at || at >= slot.until || bookedAt.getTime() >= slot.at) continue;
+    const step = Math.round((pickup - slot.at) / 60_000);
+    if (lastSent !== null && lastSent <= step) return null;
+    return { kind: slot.kind, step };
+  }
+  return null;
+}
+
 /** "9:30 AM" in Lagos time. */
 export function lagosTime(at: Date | string): string {
   const date = typeof at === 'string' ? new Date(at) : at;

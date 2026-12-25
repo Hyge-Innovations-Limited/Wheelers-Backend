@@ -21,7 +21,7 @@ export type { WhatsappEnv }     from './env/whatsapp.env';
 export type { McpEnv }          from './env/mcp.env';
 
 // Rides for later: booked ahead, reminders (Timi, 23 Dec 2026)
-export { scheduledBookAheadOn, SCHEDULED_GO_LIVE_MS, SCHEDULED_BUSY_GIVE_UP_MS, SCHEDULED_REMINDER_STEPS, SCHEDULED_REMINDER_LAST_MIN, SCHEDULED_CANCEL_REASONS, bookedDriverGone, bookAheadApplies, scheduledRetryAt, listedUntil, isListed, dueReminderStep, lagosTime, lagosWhen } from './scheduled';
+export { scheduledBookAheadOn, SCHEDULED_GO_LIVE_MS, SCHEDULED_BUSY_GIVE_UP_MS, SCHEDULED_REMINDER_STEPS, SCHEDULED_REMINDER_LAST_MIN, SCHEDULED_CANCEL_REASONS, bookedDriverGone, bookAheadApplies, scheduledRetryAt, listedUntil, isListed, dueReminderStep, dueDayReminder, SCHEDULED_EVENING_HOUR, SCHEDULED_MORNING_HOUR, type DayReminder, lagosTime, lagosWhen } from './scheduled';
 
 // Outer areas priced higher (pickup / drop-off factors in the pricing settings)
 export { PRICING_AREAS, pricingAreaOf } from './pricing-areas';

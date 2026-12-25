@@ -1140,6 +1140,43 @@ async function onRideBooked(deps: StartGatewayConsumerDeps, event: Extract<RideE
 }
 
 /**
+ * The evening-before (8 PM) and morning-of (7 AM) reminders for a ride booked ahead (Timi, 25 Dec 2026). Rider by
+ * push, the app and the chat (booked on the ride page); driver by push, with the time to be online by.
+ */
+async function dayReminder(
+  deps: StartGatewayConsumerDeps,
+  event: Extract<RideEvent, { eventType: 'SCHEDULED_RIDE_REMINDER' }>,
+  ride: { rideStatus: string; channel: string | null; pickupAddress: string | null; clock: string; driverFirst: string; riderFirst: string; car: string },
+): Promise<void> {
+  if (ride.rideStatus !== 'BOOKED') return;
+  const day = event.kind === 'evening' ? 'tomorrow' : 'today';
+  const goLive = lagosTime(new Date(Date.parse(event.scheduledFor) - SCHEDULED_GO_LIVE_MS));
+  await tellAppRider(deps, event.riderId, {
+    title: `Your ride is ${day}, ${ride.clock}`,
+    body: `${ride.driverFirst} picks you up.${ride.car ? ` ${ride.car}.` : ''}`,
+    type: 'ride:scheduled_reminder',
+    rideId: event.rideId,
+    extra: { live: 'false' },
+  });
+  void deps.registry.sendToUser(event.riderId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: event.minutesLeft, scheduledFor: event.scheduledFor, live: false, kind: event.kind });
+
+  await pushDriver(deps, event.driverUserId, {
+    title: `Scheduled ride ${day}, ${ride.clock}`,
+    body: `Pick up ${ride.riderFirst} at ${ride.pickupAddress ?? 'the pickup'}. Be online by ${goLive}.`,
+    type: 'ride:scheduled_reminder',
+    rideId: event.rideId,
+    generation: `reminder:${event.kind}`,
+    extra: { live: 'false' },
+  });
+  void deps.registry.sendToUser(event.driverUserId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: event.minutesLeft, scheduledFor: event.scheduledFor, live: false, kind: event.kind });
+
+  const phone = ride.channel === 'WHATSAPP' ? await whatsappRiderPhone(deps, event.riderId, event.rideId).catch(() => null) : null;
+  if (phone && deps.whatsappNotifier) {
+    await sendWaitingText(deps.whatsappNotifier, phone, `*Your ride is ${day}, ${ride.clock}.* ${ride.driverFirst}${ride.car ? ` (${ride.car})` : ''} picks you up.`).catch(() => undefined);
+  }
+}
+
+/**
  * One reminder step for a ride for later with its driver (from an hour out every 10 min, then 5 and 2). The rider
  * by push (and the app's list); the driver by push. Booked and the driver offline: they are told to be online by
  * go-live, or it is cancelled.
@@ -1156,6 +1193,11 @@ async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extrac
   const driverFirst = firstNameOf(driver?.user?.name ?? 'Your driver');
   const riderFirst = rider?.name?.trim().split(/\s+/)[0] ?? 'your rider';
   const car = [driver?.vehicleModel, driver?.vehiclePlate].filter(Boolean).join(', ');
+
+  if (event.kind) {
+    await dayReminder(deps, event, { rideStatus: ride.status, channel: ride.channel, pickupAddress: ride.pickupAddress, clock, driverFirst, riderFirst, car });
+    return;
+  }
 
   await tellAppRider(deps, event.riderId, {
     title: `Your ride is in ${m} min`,

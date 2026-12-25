@@ -642,6 +642,23 @@ export const rideClient = {
       select: { id: true, riderId: true, driverId: true, status: true, scheduledFor: true, remindedAtMin: true, driver: { select: { userId: true, status: true } } },
     }),
 
+  /**
+   * Booked rides for later with pickup between `from` and `until`: the day reminders' list (8 PM the evening before,
+   * 7 AM on the day). `bookedAt` is when the rider's money was held (the booking), else when the ride was made.
+   */
+  findForDayReminders: async (from: Date, until: Date, limit = 200) => {
+    const rides = await prisma.ride.findMany({
+      where: { status: 'BOOKED', scheduledFor: { gt: from, lte: until }, driverId: { not: null } },
+      orderBy: { scheduledFor: 'asc' },
+      take: limit,
+      select: { id: true, riderId: true, driverId: true, scheduledFor: true, remindedAtMin: true, createdAt: true, driver: { select: { userId: true, status: true } } },
+    });
+    if (rides.length === 0) return [];
+    const holds = await prisma.rideHold.findMany({ where: { rideId: { in: rides.map((r) => r.id) } }, select: { rideId: true, createdAt: true } });
+    const heldAt = new Map(holds.map((h) => [h.rideId, h.createdAt]));
+    return rides.map(({ createdAt, ...ride }) => ({ ...ride, bookedAt: heldAt.get(ride.id) ?? createdAt }));
+  },
+
   /** One reminder step, once: true only for the writer that moved it (`step` below the last one sent). */
   markReminded: async (rideId: string, step: number): Promise<boolean> => {
     const result = await prisma.ride.updateMany({

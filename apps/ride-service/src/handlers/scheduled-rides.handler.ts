@@ -5,6 +5,7 @@ import { TOPICS } from '@wheleers/kafka-schemas';
 import {
   calculateSuggestedFare,
   dueReminderStep,
+  dueDayReminder,
   lagosTime,
   readTripDetails,
   SCHEDULED_BUSY_GIVE_UP_MS,
@@ -383,6 +384,31 @@ export async function runBookedTick(rideEventsProducer: RideEventsProducer, now:
       ...(ride.status === 'BOOKED' && ride.driver.status === 'OFFLINE' ? { driverOffline: true } : {}),
       timestamp: now.toISOString(),
     }).catch((error) => console.warn('[ride-service:dispatcher] reminder not published', { rideId: ride.id, step, error: error instanceof Error ? error.message : String(error) }));
+  }
+  await runDayReminders(rideEventsProducer, now);
+}
+
+/** 8 PM the evening before and 7 AM on the day, for rides booked ahead (dueDayReminder). Once each, as the hour's steps. */
+async function runDayReminders(rideEventsProducer: RideEventsProducer, now: Date): Promise<void> {
+  // The evening one is at most 28 h before pickup (8 PM to a pickup just before midnight the next day).
+  const rides = await rideClient.findForDayReminders(new Date(now.getTime() + 90 * 60_000), new Date(now.getTime() + 29 * 3_600_000)).catch(() => []);
+  for (const ride of rides) {
+    if (!ride.scheduledFor || !ride.driverId || !ride.driver) continue;
+    const due = dueDayReminder(ride.scheduledFor, ride.bookedAt, now, ride.remindedAtMin);
+    if (!due) continue;
+    if (!(await rideClient.markReminded(ride.id, due.step).catch(() => false))) continue;
+    await rideEventsProducer.scheduledRideReminder({
+      eventType: 'SCHEDULED_RIDE_REMINDER',
+      rideId: ride.id,
+      riderId: ride.riderId,
+      driverId: ride.driverId,
+      driverUserId: ride.driver.userId,
+      scheduledFor: ride.scheduledFor.toISOString(),
+      minutesLeft: Math.max(1, Math.round((ride.scheduledFor.getTime() - now.getTime()) / 60_000)),
+      live: false,
+      kind: due.kind,
+      timestamp: now.toISOString(),
+    }).catch((error) => console.warn('[ride-service:dispatcher] day reminder not published', { rideId: ride.id, kind: due.kind, error: error instanceof Error ? error.message : String(error) }));
   }
 }
 

@@ -17,7 +17,7 @@ const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 
 const { walletClient, scheduledRideClient } = require('../packages/db/dist/index.js');
-const { dueReminderStep, SCHEDULED_CANCEL_REASONS, bookAheadApplies, lagosTime } = require('../packages/config/dist/index.js');
+const { dueReminderStep, dueDayReminder, SCHEDULED_CANCEL_REASONS, bookAheadApplies, lagosTime } = require('../packages/config/dist/index.js');
 const { RedisClient } = require('../apps/api-gateway/dist/redis/client.js');
 const { createRideRequestedConsumer } = require('../apps/ride-service/dist/consumers/ride-requested.consumer.js');
 const { createRideEventsProducer } = require('../apps/ride-service/dist/producers/ride-events.producer.js');
@@ -270,10 +270,10 @@ test('a ride for later booked ahead is due for its search at once (dispatchAt no
 
 // ── Go live, and the reminders ──────────────────────────────────────────────
 
-async function bookedRide({ minutes, driverStatus = 'ONLINE' }) {
+async function bookedRide({ minutes, driverStatus = 'ONLINE', pickupAt }) {
   const riderId = await rider();
   const d = await driver({ status: driverStatus });
-  const at = new Date(Date.now() + minutes * MIN);
+  const at = pickupAt ?? new Date(Date.now() + minutes * MIN);
   const r = await ride(riderId, { scheduledFor: at, status: 'BOOKED', driverId: d.id, agreedFareNgn: 5000 });
   const wallet = await prisma.wallet.findUnique({ where: { userId: riderId } });
   await walletClient.createRideHold({ rideId: r.id, walletId: wallet.id, riderId, driverUserId: d.userId, amountNgn: 5000 });
@@ -495,5 +495,87 @@ test('reminder pushes say whether the ride is live, so a tap opens the trip or w
     assert.equal(pushes.find((p) => p.userId === riderId).data.live, 'true');
     assert.equal(pushes.find((p) => p.userId === d.userId).data.live, 'true');
     assert.equal(pushes.find((p) => p.userId === d.userId).data.type, 'ride:scheduled_reminder');
+  } finally { await redis.disconnect?.().catch?.(() => {}); }
+});
+
+// ── The day reminders: 8 PM the evening before, 7 AM on the day (Timi, 25 Dec 2026) ──────────────────────────────
+
+const HOUR = 60 * MIN;
+/** hh:mm Lagos (UTC+1) on a day `days` after today's Lagos date, as a Date. */
+function lagosAt(days, hh, mm = 0) {
+  const lagosNow = Date.now() + HOUR;
+  const dayStart = lagosNow - (lagosNow % (24 * HOUR)) - HOUR;
+  return new Date(dayStart + days * 24 * HOUR + hh * HOUR + mm * MIN);
+}
+
+test('day reminders: booked Monday for Sunday 9:30 AM, the evening before at 8 PM and the morning at 7 AM, once each', () => {
+  const pickup = lagosAt(6, 9, 30);
+  const booked = lagosAt(0, 10);
+  const evening = lagosAt(5, 20);
+  const morning = lagosAt(6, 7);
+  assert.equal(dueDayReminder(pickup, booked, new Date(evening.getTime() - MIN), null), null, 'not before 8 PM');
+  const e = dueDayReminder(pickup, booked, evening, null);
+  assert.deepEqual(e, { kind: 'evening', step: 13.5 * 60 });
+  assert.equal(dueDayReminder(pickup, booked, new Date(evening.getTime() + 30 * MIN), e.step), null, 'never twice');
+  assert.equal(dueDayReminder(pickup, booked, new Date(morning.getTime() - MIN), e.step), null, 'the night is quiet');
+  const m = dueDayReminder(pickup, booked, morning, e.step);
+  assert.deepEqual(m, { kind: 'morning', step: 150 });
+  assert.equal(dueDayReminder(pickup, booked, new Date(morning.getTime() + 5 * MIN), m.step), null);
+  assert.equal(dueReminderStep(60, m.step), 60, "the hour's reminders still follow");
+});
+
+test('day reminders: a late pass still says it (evening until midnight); missed, the morning one still comes', () => {
+  const pickup = lagosAt(3, 10);
+  const booked = lagosAt(0, 9);
+  assert.equal(dueDayReminder(pickup, booked, lagosAt(2, 23, 30), null).kind, 'evening');
+  assert.equal(dueDayReminder(pickup, booked, lagosAt(3, 0, 30), null), null, 'after midnight no evening one');
+  assert.equal(dueDayReminder(pickup, booked, lagosAt(3, 7, 10), null).kind, 'morning');
+});
+
+test('day reminders: only for a ride booked before them; an early pickup has no morning one', () => {
+  const pickup = lagosAt(3, 9, 30);
+  assert.equal(dueDayReminder(pickup, lagosAt(2, 21), lagosAt(2, 21, 5), null), null, 'booked at 9 PM: no evening one');
+  assert.equal(dueDayReminder(pickup, lagosAt(2, 21), lagosAt(3, 7), null).kind, 'morning', 'but the morning one');
+  assert.equal(dueDayReminder(pickup, lagosAt(3, 7, 30), lagosAt(3, 7, 35), null), null, 'booked at 7:30 AM: none');
+  const early = lagosAt(3, 8);
+  assert.equal(dueDayReminder(early, lagosAt(0, 9), lagosAt(3, 7), null), null, '8 AM pickup: no morning one (the hour starts at 7)');
+  assert.equal(dueDayReminder(early, lagosAt(0, 9), lagosAt(2, 20), null).kind, 'evening');
+  const dawn = lagosAt(3, 5);
+  assert.equal(dueDayReminder(dawn, lagosAt(0, 9), lagosAt(2, 20), null).kind, 'evening', '5 AM pickup: the evening before');
+  assert.equal(dueDayReminder(dawn, lagosAt(0, 9), lagosAt(3, 7), null), null);
+});
+
+test('day reminders on the tick: the evening one goes once to both, as a day reminder', async () => {
+  const pickupAt = lagosAt(3, 9, 30);
+  const { r, d, riderId } = await bookedRide({ pickupAt });
+  const { wire, producer } = tickProducer();
+  const evening = lagosAt(2, 20, 1);
+  await runBookedTick(producer, evening);
+  await runBookedTick(producer, new Date(evening.getTime() + MIN));
+  const sent = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, 'evening');
+  assert.equal(sent[0].riderId, riderId);
+  assert.equal(sent[0].driverUserId, d.userId);
+  assert.equal(sent[0].live, false);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).remindedAtMin, 13.5 * 60);
+  await runBookedTick(producer, lagosAt(3, 7));
+  const morning = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id && e.kind === 'morning');
+  assert.equal(morning.length, 1);
+});
+
+test('the gateway: the evening reminder says tomorrow and the time; the driver hears when to be online', async () => {
+  const redis = await testRedis();
+  try {
+    const pickupAt = lagosAt(3, 9, 30);
+    const { r, d, riderId, at } = await bookedRide({ pickupAt });
+    const { deps, pushes } = gateway(redis);
+    await handleRideEvent({ eventType: 'SCHEDULED_RIDE_REMINDER', rideId: r.id, riderId, driverId: d.id, driverUserId: d.userId, scheduledFor: at.toISOString(), minutesLeft: 810, live: false, kind: 'evening', timestamp: new Date().toISOString() }, deps, new Map());
+    const toRider = pushes.find((p) => p.userId === riderId);
+    assert.equal(toRider.title, 'Your ride is tomorrow, 9:30 AM');
+    assert.equal(toRider.body, 'Tunde picks you up. Corolla, KJA1.');
+    const toDriver = pushes.find((p) => p.userId === d.userId);
+    assert.equal(toDriver.title, 'Scheduled ride tomorrow, 9:30 AM');
+    assert.equal(toDriver.body, `Pick up Ada at ${PICK.address}. Be online by 9:15 AM.`);
   } finally { await redis.disconnect?.().catch?.(() => {}); }
 });
