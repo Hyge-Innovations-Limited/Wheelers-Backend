@@ -251,6 +251,25 @@ export const rideClient = {
    * not a group, go-live more than a minute away, pickup inside the box. Soonest first.
    */
   /**
+   * Rides for now still searching with pickup inside `box`, touched since `since` (their search is open): what an
+   * offline driver sees, to look at only (Timi, 25 Dec 2026). Newest first.
+   */
+  findSearchingNowNear: (box: { minLat: number; maxLat: number; minLng: number; maxLng: number }, since: Date, limit = 30) =>
+    prisma.ride.findMany({
+      where: {
+        status: { in: ['REQUESTED', 'MATCHING'] },
+        scheduledFor: null,
+        groupRole: null,
+        updatedAt: { gte: since },
+        pickupLat: { gte: box.minLat, lte: box.maxLat },
+        pickupLng: { gte: box.minLng, lte: box.maxLng },
+      },
+      include: { routeStops: { orderBy: { stopOrder: 'asc' } } },
+      orderBy: { updatedAt: 'desc' },
+      take: limit,
+    }),
+
+  /**
    * Listed rides for later (soonest pickup first): those with pickup more than `anyDistanceAfter` wherever they are
    * (Timi, 25 Dec 2026: drivers anywhere see them), the rest only inside `box`.
    */

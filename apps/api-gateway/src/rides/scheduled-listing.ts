@@ -9,6 +9,7 @@
  */
 import {
   BOOKING_FEE_NGN,
+  RIDE,
   calculateSuggestedFare,
   isListed,
   listedUntil,
@@ -67,6 +68,13 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
     .filter((ride) => isListed(ride, now) && ride.riderId !== viewerUserId)
     .map((ride) => ({ ride, pickupKm: haversineKm(point, { lat: ride.pickupLat, lng: ride.pickupLng }) }))
     .filter(({ ride, pickupKm }) => pickupKm <= LISTED_RADIUS_KM || seenFromAnyDistance(ride.scheduledFor, now));
+  return requestCards(near.map((item) => ({ ...item, listed: true })), now);
+}
+
+type CardRow = Awaited<ReturnType<typeof rideClient.findListedNear>>[number];
+
+/** Request cards (the ride:offer payload) for rides and their pickup distance: listed rides for later, or rides for now. */
+async function requestCards(near: { ride: CardRow; pickupKm: number; listed: boolean }[], now: number) {
   if (near.length === 0) return [];
 
   // Who is asking: first name, rating and trips, one read for all of them.
@@ -78,8 +86,11 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
   const userById = new Map(users.map((u) => [u.id, u]));
   const tripsBy = new Map(trips.map((t) => [t.riderId, t._count._all]));
 
-  return near.map(({ ride, pickupKm }) => {
-    const goLive = new Date(listedUntil(ride)!).toISOString();
+  return near.map(({ ride, pickupKm, listed }) => {
+    // A listed ride's clock is go-live; a ride for now's, its search (5 min from its last start).
+    const closes = listed
+      ? new Date(listedUntil(ride)!).toISOString()
+      : new Date(Math.max(ride.updatedAt.getTime(), ride.createdAt.getTime()) + RIDE.BID_TIMEOUT_SECONDS * 1000).toISOString();
     const distanceKm = ride.distanceKm ?? undefined;
     const quoted = num(ride.fareEstimateNgn);
     const pricing = calculateSuggestedFare(distanceKm ?? 0, {
@@ -96,15 +107,16 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
       riderName: user?.name?.split(' ')[0] ?? undefined,
       riderRating: user?.riderRating ?? 5,
       riderTripCount: tripsBy.get(ride.riderId) ?? 0,
-      bidsCloseAt: goLive,
-      expiresAt: goLive,
+      bidsCloseAt: closes,
+      expiresAt: closes,
       pickup: { lat: ride.pickupLat, lng: ride.pickupLng, address: ride.pickupAddress },
       destination: { lat: ride.destLat, lng: ride.destLng, address: ride.destAddress },
       stops: ride.routeStops
         .filter((stop) => stop.type === 'INTERMEDIATE')
         .map((stop) => ({ lat: stop.lat, lng: stop.lng, address: stop.address })),
       fareEstimateNgn: suggestedFareNgn,
-      paymentMethod: 'WALLET' as const,
+      // Rides for later are wallet only; a ride for now says what the live card says.
+      paymentMethod: listed ? ('WALLET' as const) : ride.paymentMethod,
       riderOfferNgn: num(ride.riderOfferNgn) ?? suggestedFareNgn,
       suggestedFareNgn,
       minOfferNgn: offerLimitsNgn(suggestedFareNgn).minOfferNgn,
@@ -121,9 +133,31 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
       stopKinds: [],
       groupMembers: [],
       ...(forOffer ? { tripDetails: tripDetailsBoxOn() ? forOffer : (({ note: _note, ...rest }) => rest)(forOffer) } : {}),
-      scheduled: true,
-      scheduledFor: ride.scheduledFor!.toISOString(),
-      listed: true,
+      ...(listed ? { scheduled: true, scheduledFor: ride.scheduledFor!.toISOString(), listed: true } : {}),
     };
   });
+}
+
+/**
+ * What an offline driver at (lat, lng) sees, to look at only (Timi, 25 Dec 2026: "they should see it regardless if
+ * offline, but not be able to act"): every listed ride for later (any distance) and the rides for now still
+ * searching within the match radius, newest first. Each card is marked `viewOnly`; going online gives the real ones.
+ */
+export async function openRequestsForOffline(point: { lat: number; lng: number }, viewerUserId?: string, now = Date.now()) {
+  const radiusKm = Number(process.env.MATCH_RADIUS_KM) > 0 ? Number(process.env.MATCH_RADIUS_KM) : RIDE.DEFAULT_MATCH_RADIUS_KM;
+  const dLat = radiusKm / 111;
+  const dLng = radiusKm / (111 * Math.max(0.2, Math.cos((point.lat * Math.PI) / 180)));
+  const [rows, later] = await Promise.all([
+    rideClient.findSearchingNowNear(
+      { minLat: point.lat - dLat, maxLat: point.lat + dLat, minLng: point.lng - dLng, maxLng: point.lng + dLng },
+      new Date(now - RIDE.BID_TIMEOUT_SECONDS * 1000),
+    ),
+    listedRidesNear(point, viewerUserId, now),
+  ]);
+  const nowRides = rows
+    .filter((ride) => ride.riderId !== viewerUserId)
+    .map((ride) => ({ ride, pickupKm: haversineKm(point, { lat: ride.pickupLat, lng: ride.pickupLng }), listed: false }))
+    .filter(({ pickupKm }) => pickupKm <= radiusKm);
+  const forNow = await requestCards(nowRides, now);
+  return [...forNow, ...later].map((card) => ({ ...card, viewOnly: true as const }));
 }

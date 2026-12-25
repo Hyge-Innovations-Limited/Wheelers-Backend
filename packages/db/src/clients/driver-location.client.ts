@@ -67,6 +67,9 @@ const driverForMap = {
   standbyLat: true,
   standbyLng: true,
   standbySeenAt: true,
+  appOpenLat: true,
+  appOpenLng: true,
+  appOpenSeenAt: true,
   vehicleMake: true,
   vehicleModel: true,
   vehiclePlate: true,
@@ -184,6 +187,17 @@ export const driverLocationClient = {
     return true;
   },
 
+  /**
+   * Where an offline driver is with the app open (Timi, 25 Dec 2026). Only while OFFLINE: on shift the 30-second
+   * heartbeat is their position. Never touches lat/lng/lastSeenAt (matching) or standby* (alerts they agreed to).
+   */
+  updateAppOpenLocation: async (driverId: string, lat: number, lng: number): Promise<void> => {
+    await prisma.driver.updateMany({
+      where: { id: driverId, status: 'OFFLINE' },
+      data: { appOpenLat: lat, appOpenLng: lng, appOpenSeenAt: new Date() },
+    });
+  },
+
   // ── Admin map ──────────────────────────────────────────────────────────────
 
   /** Every driver that has ever reported a position, with who they are. */
@@ -194,7 +208,7 @@ export const driverLocationClient = {
           // Deleted accounts are anonymised in place; this prefix is their marker.
           // Test and staff accounts (User.hiddenFromAdmin, npm run users:hide) are left off the map.
           user: { NOT: { privyDid: { startsWith: 'deleted:' } }, hiddenFromAdmin: false },
-          OR: [{ lat: { not: null } }, { standbyLat: { not: null } }],
+          OR: [{ lat: { not: null } }, { standbyLat: { not: null } }, { appOpenLat: { not: null } }],
         },
         select: driverForMap,
       }),

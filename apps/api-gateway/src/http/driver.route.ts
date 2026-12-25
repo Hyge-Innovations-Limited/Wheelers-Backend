@@ -7,7 +7,7 @@ import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
 import { payingStatusEnabled, payingWindow, readPaying } from '../rides/paying-status';
 import { loadDriverActiveRideSnapshot } from '../websocket/driver-ride-sync';
-import { listedRidesNear } from '../rides/scheduled-listing';
+import { listedRidesNear, openRequestsForOffline } from '../rides/scheduled-listing';
 import { assertDriverApproved } from '../rides/driver-kyc-gate';
 
 interface DriverRouteDeps {
@@ -200,6 +200,36 @@ export async function handleGetScheduledRequestsRoute(
     sendJson(res, 200, { items: await listedRidesNear({ lat, lng }, user.id) });
   } catch (error) {
     sendDriverRouteError(res, 'GET /drivers/me/scheduled-requests', error, 'Could not load scheduled rides.');
+  }
+}
+
+// POST /drivers/me/offline-requests { lat, lng } — an offline driver with the app open (Timi, 25 Dec 2026): their
+// position is kept (Driver.appOpen*, for the admin Live map and Nudge; never matching), and the requests they may
+// look at come back, each viewOnly: rides for later from anywhere, rides for now searching near. A driver not yet
+// approved is kept on the map but sees none. Online: nothing kept, the 30-second heartbeat is their position.
+export async function handlePostOfflineRequestsRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const user = await authenticateHttpUser(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(user.id);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+    const point = readLatLng(await readJsonBody(req).catch(() => null));
+    // 0,0 is a phone with no fix, not a place.
+    if (!point || (point.lat === 0 && point.lng === 0)) {
+      sendJson(res, 400, { error: 'lat and lng are required numbers.' });
+      return;
+    }
+    await driverLocationClient.updateAppOpenLocation(driver.id, point.lat, point.lng);
+    const approved = await assertDriverApproved(user.id).then(() => true, () => false);
+    sendJson(res, 200, { items: approved ? await openRequestsForOffline(point, user.id) : [] });
+  } catch (error) {
+    sendDriverRouteError(res, 'POST /drivers/me/offline-requests', error, 'Could not load requests.');
   }
 }
 

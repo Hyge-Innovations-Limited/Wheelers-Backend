@@ -53,6 +53,10 @@ export interface PresenceInput {
   standbyLat: number | null;
   standbyLng: number | null;
   standbySeenAt: Date | null;
+  /** Offline with the app open (25 Dec 2026). Optional: older callers have none. */
+  appOpenLat?: number | null;
+  appOpenLng?: number | null;
+  appOpenSeenAt?: Date | null;
 }
 
 export interface ResolvedPosition {
@@ -60,8 +64,8 @@ export interface ResolvedPosition {
   lat: number;
   lng: number;
   seenAt: Date;
-  /** Which feed the position came from. */
-  source: 'online' | 'standby';
+  /** Which feed the position came from ('app': offline, the app open). */
+  source: 'online' | 'standby' | 'app';
 }
 
 /**
@@ -85,10 +89,17 @@ export function resolvePosition(driver: PresenceInput, now: number): ResolvedPos
     return { presence, ...online };
   }
 
-  const latest =
-    online && standby
-      ? (standby.seenAt.getTime() >= online.seenAt.getTime() ? standby : online)
-      : (standby ?? online);
+  const appOpen =
+    driver.appOpenLat != null && driver.appOpenLng != null && driver.appOpenSeenAt
+      ? { lat: driver.appOpenLat, lng: driver.appOpenLng, seenAt: driver.appOpenSeenAt, source: 'app' as const }
+      : null;
+  // Off shift: the newest fix of the three. An app-open one is a precise fix but the driver is offline: 'offline'.
+  type Fix = { lat: number; lng: number; seenAt: Date; source: ResolvedPosition['source'] };
+  let latest: Fix | null = null;
+  // Ties keep the earlier in this order (standby before online, as before).
+  for (const fix of [standby, online, appOpen] as (Fix | null)[]) {
+    if (fix && (!latest || fix.seenAt.getTime() > latest.seenAt.getTime())) latest = fix;
+  }
   if (!latest) return null;
 
   const standbyFresh =

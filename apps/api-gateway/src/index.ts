@@ -77,6 +77,7 @@ import {
   handlePostDriverStandbyLocationRoute,
   handleGetDriverBidsRoute,
   handleGetScheduledRequestsRoute,
+  handlePostOfflineRequestsRoute,
 } from "./http/driver.route";
 import {
   handleDriverKycPhotoRoute,
@@ -1839,6 +1840,15 @@ async function bootstrap(): Promise<void> {
       await handlePostDriverStandbyLocationRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
       });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/offline-requests") {
+      if (req.method !== "POST") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handlePostOfflineRequestsRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET });
       return;
     }
 

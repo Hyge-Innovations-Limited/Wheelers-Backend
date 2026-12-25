@@ -131,6 +131,12 @@ model Driver {
   standbyLat           Float?
   standbyLng           Float?
   standbySeenAt        DateTime?
+  /// Where the driver was with the app open while OFFLINE (Timi, 25 Dec 2026: "track drivers even if they're not
+  /// online, so I can put them to a request"). Sent each minute while the app is open, with the location permission
+  /// they already gave; never with the app closed. Kept apart from lat/lng (matching) and standby* (alerts consent).
+  appOpenLat           Float?
+  appOpenLng           Float?
+  appOpenSeenAt        DateTime?
   vehicleMake          String?
   vehicleModel         String?
   vehiclePlate         String?
