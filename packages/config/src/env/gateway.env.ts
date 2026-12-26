@@ -153,6 +153,12 @@ const GatewayEnvSchema = z.object({
   GOOGLE_CLIENT_ID:   z.string().optional().transform(v => v?.trim() || undefined),
   // Resend Email
   RESEND_API_KEY:     z.string().optional().transform(v => v?.trim() || undefined),
+  // The admin Mail page (26 Dec 2026): our own mail server (Stalwart on the Quill VPS), read over JMAP.
+  // One API key per mailbox, made on that server (/root/stalwart-secrets/<box>.apikey), usable only from
+  // this server's address. A mailbox without its key is left off the page; replies go out through Resend.
+  MAIL_JMAP_URL:      z.string().url().default('https://mail.wheelersng.com'),
+  MAIL_SUPPORT_TOKEN: z.string().optional().transform(v => v?.trim() || undefined),
+  MAIL_HELLO_TOKEN:   z.string().optional().transform(v => v?.trim() || undefined),
   // The day from which a driver needs their papers in to go online (YYYY-MM-DD). Not set: papers block nobody.
   DRIVER_PAPERS_REQUIRED_FROM: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   // Cloudflare R2 Storage

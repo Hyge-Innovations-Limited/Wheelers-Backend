@@ -91,6 +91,7 @@ import { handleAdminVehicleChangeRoute, handleDriverVehicleChangeRoute } from ".
 import { handleFeedRoute } from "./http/feed.route";
 import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
+import { handleAdminMailRoute } from "./http/admin-mail.route";
 import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
 import { handlePlacesRoute } from "./http/places.route";
@@ -2120,6 +2121,17 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (await handleAdminBlogRoute(req, res, { adminApiKey: process.env.ADMIN_API_KEY ?? '', jwtSecret: gatewayEnv.JWT_SECRET, images: blogImages, videos: blogVideos }, url)) {
+      return;
+    }
+
+    // The Mail page: support@ and hello@ on our own mail server, read and answered from the dashboard.
+    if (await handleAdminMailRoute(req, res, {
+      adminApiKey: process.env.ADMIN_API_KEY ?? '',
+      jwtSecret: gatewayEnv.JWT_SECRET,
+      jmapUrl: gatewayEnv.MAIL_JMAP_URL,
+      tokens: { MAIL_SUPPORT_TOKEN: gatewayEnv.MAIL_SUPPORT_TOKEN, MAIL_HELLO_TOKEN: gatewayEnv.MAIL_HELLO_TOKEN },
+      resendApiKey: gatewayEnv.RESEND_API_KEY,
+    }, url)) {
       return;
     }
 

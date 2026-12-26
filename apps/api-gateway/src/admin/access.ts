@@ -14,7 +14,7 @@
  * page or tool asks; the dashboard menu only follows what /admin/me says.
  */
 
-export const ADMIN_SWITCHES = ['users', 'user-details', 'user-actions', 'trip-recordings', 'feed', 'stellar', 'usage-health', 'activity', 'alerts', 'studio', 'downloads', 'crypto-kyc'] as const;
+export const ADMIN_SWITCHES = ['users', 'user-details', 'user-actions', 'trip-recordings', 'feed', 'stellar', 'usage-health', 'activity', 'alerts', 'studio', 'downloads', 'crypto-kyc', 'mail'] as const;
 export type AdminSwitch = (typeof ADMIN_SWITCHES)[number];
 export type AdminAccess = Record<AdminSwitch, boolean>;
 
@@ -25,13 +25,13 @@ const ROLE_DEFAULTS: Record<Exclude<Role, 'OWNER'>, AdminAccess> = {
   // Usage and Health, Activity and Alerts: on, as before; the Studio and the Excel + Power BI
   // downloads: off, owners only as before (Timi, 10 Dec 2026: Marketplace gets the Studio and the
   // downloads, and not Usage, Health, Activity or Alerts; owners tick it per person).
-  STAFF: { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': false, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: false, downloads: false, 'crypto-kyc': false },
+  STAFF: { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': false, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: false, downloads: false, 'crypto-kyc': false, mail: false },
   // Support: the support desk (admin/support-desk.ts), which has trip recordings and no Users page.
   // Activity is on the support desk; the rest is not.
-  SUPPORT: { users: false, 'user-details': false, 'user-actions': false, 'trip-recordings': true, feed: false, stellar: false, 'usage-health': false, activity: true, alerts: false, studio: false, downloads: false, 'crypto-kyc': false },
+  SUPPORT: { users: false, 'user-details': false, 'user-actions': false, 'trip-recordings': true, feed: false, stellar: false, 'usage-health': false, activity: true, alerts: false, studio: false, downloads: false, 'crypto-kyc': false, mail: false },
 };
 
-const ALL_ON: AdminAccess = { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': true, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: true, downloads: true, 'crypto-kyc': true };
+const ALL_ON: AdminAccess = { users: true, 'user-details': true, 'user-actions': true, 'trip-recordings': true, feed: true, stellar: true, 'usage-health': true, activity: true, alerts: true, studio: true, downloads: true, 'crypto-kyc': true, mail: true };
 
 export function isAdminSwitch(value: unknown): value is AdminSwitch {
   return typeof value === 'string' && (ADMIN_SWITCHES as readonly string[]).includes(value);
@@ -69,6 +69,8 @@ export function switchFor(method: string | undefined, path: string): AdminSwitch
   if (path === '/admin/alerts' || path.startsWith('/admin/alerts/')) return 'alerts';
   // The crypto identity checks (21 Dec 2026): owners, and whoever an owner ticks (Ike, D5).
   if (path === '/admin/crypto-kyc' || path.startsWith('/admin/crypto-kyc/')) return 'crypto-kyc';
+  // The Mail page (26 Dec 2026): owners, and whoever an owner ticks; it reads and sends as support@ and hello@.
+  if (path === '/admin/mail' || path.startsWith('/admin/mail/')) return 'mail';
   // The Studio and the downloads are checked in their route (admin-insights), which flags a blocked download.
   return null;
 }

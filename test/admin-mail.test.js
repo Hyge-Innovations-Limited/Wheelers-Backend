@@ -1,0 +1,260 @@
+/**
+ * The admin Mail page (Timi, 26 Dec 2026: "build the admin inbox"): support@ and hello@ on our own
+ * mail server (Stalwart, read over JMAP), answered through Resend. Against a fake JMAP server and a
+ * fake Resend; no database for the owner key, the local Postgres for the staff refusal.
+ *
+ *   npm -w @wheleers/config run build && npm -w @wheleers/db run build && npm -w @wheleers/api-gateway run build
+ *   node scripts/run-with-env.cjs node --test --test-force-exit test/admin-mail.test.js
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const mail = require('../apps/api-gateway/dist/http/admin-mail.route.js');
+const access = require('../apps/api-gateway/dist/admin/access.js');
+const send = require('../apps/api-gateway/dist/mail/send.js');
+
+const KEY = 'owner-key';
+const TOKEN = 'support-token';
+
+// ---- a small JMAP server: one account, four folders, emails in memory ----
+function fakeJmap() {
+  const folders = { inbox: 'f-in', sent: 'f-sent', junk: 'f-junk', trash: 'f-trash' };
+  const emails = new Map();
+  let n = 0;
+  const add = (e) => { const id = `e${++n}`; emails.set(id, { id, keywords: {}, ...e }); return id; };
+  const calls = [];
+  // A JMAP result reference: "/list/*/emailIds" maps over the list and flattens arrays it ends on.
+  const pick = (obj, path) => {
+    let cur = [obj];
+    for (const p of path.split('/').filter(Boolean)) {
+      cur = p === '*' ? cur.flatMap((c) => (Array.isArray(c) ? c : [])) : cur.map((c) => c?.[p]);
+    }
+    return [...new Set(cur.flat().filter((x) => x !== undefined))];
+  };
+  const server = http.createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) { res.writeHead(401); return res.end(); }
+    if (req.url === '/jmap/session') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ primaryAccounts: { 'urn:ietf:params:jmap:mail': 'acc1' } })); }
+    if (req.url.startsWith('/jmap/download/acc1/blob1/')) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end('PNGDATA'); }
+    let body = ''; for await (const c of req) body += c;
+    const { methodCalls } = JSON.parse(body);
+    const done = {};
+    const out = [];
+    for (const [name, args0, tag] of methodCalls) {
+      calls.push([name, args0]);
+      const args = { ...args0 };
+      for (const k of Object.keys(args)) if (k.startsWith('#')) { const r = args[k]; args[k.slice(1)] = pick(done[r.resultOf], r.path); delete args[k]; }
+      let result;
+      if (name === 'Mailbox/get') {
+        const ids = args.ids ?? Object.values(folders);
+        result = { list: ids.map((id) => ({ id, role: Object.keys(folders).find((r) => folders[r] === id), unreadThreads: [...emails.values()].filter((e) => e.mailboxIds[id] && !e.keywords.$seen).length })) };
+      } else if (name === 'Email/query') {
+        const inBox = args.filter.inMailbox ?? args.filter.conditions[0].inMailbox;
+        const text = args.filter.conditions?.[1]?.text;
+        let list = [...emails.values()].filter((e) => e.mailboxIds[inBox] && (!text || `${e.subject} ${e.text}`.includes(text)));
+        list.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+        const seen = new Set(); list = list.filter((e) => (seen.has(e.threadId) ? false : seen.add(e.threadId)));
+        result = { ids: list.slice(args.position, args.position + args.limit).map((e) => e.id), total: list.length };
+      } else if (name === 'Email/get') {
+        result = { list: args.ids.map((id) => emails.get(id)).filter(Boolean).map((e) => ({
+          ...e,
+          textBody: [{ partId: 'p1', type: 'text/plain' }], htmlBody: e.html ? [{ partId: 'p2', type: 'text/html' }] : [{ partId: 'p1', type: 'text/plain' }],
+          bodyValues: { p1: { value: e.text }, ...(e.html ? { p2: { value: e.html } } : {}) },
+        })) };
+      } else if (name === 'Thread/get') {
+        const list = args.ids.map((id) => ({ id, emailIds: [...emails.values()].filter((e) => e.threadId === id).map((e) => e.id) })).filter((t) => t.emailIds.length);
+        result = { list, notFound: args.ids.filter((id) => !list.find((t) => t.id === id)) };
+      } else if (name === 'Email/set') {
+        for (const [id, patch] of Object.entries(args.update ?? {})) {
+          const e = emails.get(id);
+          for (const [k, v] of Object.entries(patch)) {
+            if (k.startsWith('keywords/')) { const kw = k.slice(9); if (v === null) delete e.keywords[kw]; else e.keywords[kw] = v; } else e[k] = v;
+          }
+        }
+        const created = {};
+        for (const [tag2, c] of Object.entries(args.create ?? {})) {
+          const parent = [...emails.values()].find((e) => c.inReplyTo && e.messageId?.[0] === c.inReplyTo[0]);
+          const id = add({ ...c, threadId: parent?.threadId ?? `t-new${n}`, receivedAt: new Date().toISOString(), text: c.bodyValues.t.value });
+          created[tag2] = { id };
+        }
+        result = { updated: Object.fromEntries(Object.keys(args.update ?? {}).map((k) => [k, null])), created };
+      } else result = {};
+      done[tag] = result;
+      out.push([name, result, tag]);
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ methodResponses: out }));
+  });
+  return { server, emails, folders, add, calls };
+}
+
+let jmap, gateway, base, resendCalls, resendStatus;
+const fakeFetch = async (url, init) => {
+  if (String(url).startsWith('https://api.resend.com/')) {
+    resendCalls.push(JSON.parse(init.body));
+    return new Response(JSON.stringify(resendStatus === 200 ? { id: `re_${resendCalls.length}` } : { message: 'domain not verified' }), { status: resendStatus });
+  }
+  return fetch(url, init);
+};
+
+async function call(method, path, body, key = KEY) {
+  const res = await fetch(base + path, { method, headers: { ...(key ? { 'x-admin-key': key } : {}), 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const type = res.headers.get('content-type') ?? '';
+  return { status: res.status, headers: res.headers, body: type.includes('json') ? await res.json() : await res.text() };
+}
+
+test.before(async () => {
+  console.warn = () => {}; console.error = () => {};
+  jmap = fakeJmap();
+  await new Promise((r) => jmap.server.listen(0, '127.0.0.1', r));
+  const { inbox, junk } = jmap.folders;
+  jmap.add({ threadId: 't1', subject: 'My driver never came', from: [{ name: 'Ada Rider', email: 'ada@example.com' }], to: [{ name: null, email: 'support@wheelersng.com' }], replyTo: null, preview: 'Hi, I booked...', receivedAt: '2026-12-26T09:00:00Z', mailboxIds: { [inbox]: true }, messageId: ['ada-1@example.com'], references: null, text: 'Hi, I booked a ride and the driver never came.', html: '<p>Hi, I booked a ride</p><script>alert(1)</script>', attachments: [{ blobId: 'blob1', name: 'screen.png', type: 'image/png', size: 7 }] });
+  jmap.add({ threadId: 't2', subject: 'Win a prize', from: [{ name: null, email: 'spam@bad.example' }], to: [], preview: 'Click', receivedAt: '2026-12-26T08:00:00Z', mailboxIds: { [junk]: true }, messageId: ['s1@bad.example'], text: 'Click here', attachments: [] });
+  jmap.add({ threadId: 't3', subject: 'Partnership', from: [{ name: 'Bola', email: 'bola@example.org' }], to: [], replyTo: [{ name: 'Bola Office', email: 'office@example.org' }], preview: 'Hello', receivedAt: '2026-12-25T08:00:00Z', mailboxIds: { [inbox]: true }, messageId: ['b1@example.org'], keywords: { $seen: true }, text: 'Hello team', attachments: [] });
+  gateway = http.createServer(async (rq, rs) => {
+    const url = new URL(rq.url, 'http://x');
+    const deps = { adminApiKey: KEY, jwtSecret: 'mail-test-secret-long-enough', jmapUrl: `http://127.0.0.1:${jmap.server.address().port}`, tokens: { MAIL_SUPPORT_TOKEN: TOKEN }, resendApiKey: 'resend-key', fetchFn: fakeFetch };
+    if (!(await mail.handleAdminMailRoute(rq, rs, deps, url))) { rs.writeHead(404); rs.end(); }
+  });
+  await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${gateway.address().port}`;
+});
+test.beforeEach(() => { resendCalls = []; resendStatus = 200; });
+test.after(() => { jmap.server.close(); gateway.close(); });
+
+test('the Mail switch: owners have it, staff and support do not until an owner ticks it', () => {
+  assert.equal(access.switchFor('GET', '/admin/mail'), 'mail');
+  assert.equal(access.switchFor('POST', '/admin/mail/support/threads/t1/reply'), 'mail');
+  assert.equal(access.effectiveAccess('OWNER', null).mail, true);
+  assert.equal(access.effectiveAccess('STAFF', null).mail, false);
+  assert.equal(access.effectiveAccess('SUPPORT', null).mail, false);
+  assert.equal(access.effectiveAccess('STAFF', { mail: true }).mail, true);
+});
+
+test('no login is refused; only connected mailboxes are listed, with unread', async () => {
+  assert.equal((await call('GET', '/admin/mail', null, null)).status, 401);
+  const r = await call('GET', '/admin/mail');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.boxes.map((b) => b.id), ['support']);
+  assert.equal(r.body.boxes[0].unread, 1);
+  assert.equal(r.body.canSend, true);
+  assert.equal((await call('GET', '/admin/mail/hello/threads')).status, 404);
+  assert.equal((await call('GET', '/admin/mail/other/threads')).status, 404);
+});
+
+test('inbox lists conversations newest first; junk is its own folder; search narrows', async () => {
+  const inbox = await call('GET', '/admin/mail/support/threads');
+  assert.deepEqual(inbox.body.threads.map((t) => t.subject), ['My driver never came', 'Partnership']);
+  assert.equal(inbox.body.threads[0].unread, true);
+  assert.equal(inbox.body.threads[1].unread, false);
+  assert.equal(inbox.body.threads[0].hasAttachment, false);
+  const junk = await call('GET', '/admin/mail/support/threads?folder=junk');
+  assert.deepEqual(junk.body.threads.map((t) => t.subject), ['Win a prize']);
+  const q = await call('GET', '/admin/mail/support/threads?q=driver');
+  assert.deepEqual(q.body.threads.map((t) => t.subject), ['My driver never came']);
+});
+
+test('a conversation opens with text, html and attachments; marking read works', async () => {
+  const t = await call('GET', '/admin/mail/support/threads/t1');
+  assert.equal(t.status, 200);
+  const [msg] = t.body.messages;
+  assert.equal(msg.from[0].email, 'ada@example.com');
+  assert.match(msg.text, /driver never came/);
+  assert.match(msg.html, /<p>Hi/);
+  assert.deepEqual(msg.attachments, [{ blobId: 'blob1', name: 'screen.png', type: 'image/png', size: 7 }]);
+  assert.equal(msg.mine, false);
+  assert.equal((await call('GET', '/admin/mail/support/threads/nope')).status, 404);
+  assert.equal((await call('POST', '/admin/mail/support/threads/t1/read', { read: true })).status, 200);
+  assert.equal([...jmap.emails.values()].find((e) => e.threadId === 't1').keywords.$seen, true);
+  assert.equal((await call('GET', '/admin/mail')).body.boxes[0].unread, 0);
+});
+
+test('an attachment comes as a download, never shown on our address', async () => {
+  const f = await call('GET', '/admin/mail/support/files/blob1?name=../../screen<x>.png');
+  assert.equal(f.status, 200);
+  assert.equal(f.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(f.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(f.headers.get('content-disposition'), /^attachment; filename="[\w.\- ()]+"$/);
+  assert.doesNotMatch(f.headers.get('content-disposition'), /\.\.\/|</);
+  assert.equal(f.body, 'PNGDATA');
+});
+
+test('a reply goes through Resend from support@, threaded, to the Reply-To, and a copy lands in Sent', async () => {
+  const r = await call('POST', '/admin/mail/support/threads/t3/reply', { text: 'Thanks Bola,\n\nWe will call you.' });
+  assert.equal(r.status, 200);
+  assert.equal(resendCalls.length, 1);
+  const s = resendCalls[0];
+  assert.equal(s.from, '"Wheelers Support" <support@wheelersng.com>');
+  assert.deepEqual(s.to, ['"Bola Office" <office@example.org>']);
+  assert.equal(s.reply_to, 'support@wheelersng.com');
+  assert.equal(s.subject, 'Re: Partnership');
+  assert.equal(s.headers['In-Reply-To'], '<b1@example.org>');
+  assert.equal(s.headers.References, '<b1@example.org>');
+  assert.match(s.headers['Message-ID'], /^<[0-9a-f-]+@wheelersng\.com>$/);
+  assert.match(s.html, /<p[^>]*>Thanks Bola,<\/p><p[^>]*>We will call you\.<\/p>/);
+  const copy = [...jmap.emails.values()].find((e) => e.mailboxIds[jmap.folders.sent] && e.threadId === 't3');
+  assert.ok(copy, 'the Sent copy is filed in the same conversation');
+  assert.equal(copy['header:X-Wheelers-Sent-By:asText'], 'api-key');
+  assert.equal(copy.keywords.$seen, true);
+  const after = await call('GET', '/admin/mail/support/threads/t3');
+  assert.equal(after.body.messages.length, 2);
+  assert.equal(after.body.messages.at(-1).mine, true);
+});
+
+test('a reply is refused when empty or too long, and when Resend refuses nothing is filed', async () => {
+  assert.equal((await call('POST', '/admin/mail/support/threads/t1/reply', { text: '   ' })).status, 400);
+  assert.equal((await call('POST', '/admin/mail/support/threads/t1/reply', { text: 'x'.repeat(20_001) })).status, 400);
+  const before = jmap.emails.size;
+  resendStatus = 422;
+  const r = await call('POST', '/admin/mail/support/threads/t1/reply', { text: 'Sorry about that' });
+  assert.equal(r.status, 502);
+  assert.match(r.body.error, /Nothing was sent/);
+  assert.equal(jmap.emails.size, before);
+});
+
+test('a new mail checks its addresses, subject and text', async () => {
+  const bad = await call('POST', '/admin/mail/support/send', { to: 'not-an-email', subject: 'Hi', text: 'Hello' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /not an email address/);
+  assert.equal((await call('POST', '/admin/mail/support/send', { to: 'a@example.com', subject: '', text: 'Hello' })).status, 400);
+  assert.equal((await call('POST', '/admin/mail/support/send', { to: 'a@example.com', subject: 'Hi', text: '' })).status, 400);
+  assert.equal((await call('POST', '/admin/mail/support/send', { to: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`).join(','), subject: 'Hi', text: 'x' })).status, 400);
+  const ok = await call('POST', '/admin/mail/support/send', { to: 'A@Example.com, b@example.com', subject: 'Your sign-up\nBcc: x@evil.example', text: 'Finish it here' });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(resendCalls[0].to, ['a@example.com', 'b@example.com']);
+  assert.equal(resendCalls[0].subject, 'Your sign-up Bcc: x@evil.example');
+});
+
+test('move: junk teaches the filter, back to the inbox un-teaches it, our Sent copies stay put', async () => {
+  assert.equal((await call('POST', '/admin/mail/support/threads/t3/move', { to: 'elsewhere' })).status, 400);
+  const r = await call('POST', '/admin/mail/support/threads/t3/move', { to: 'junk' });
+  assert.equal(r.body.moved, 1);
+  const theirs = [...jmap.emails.values()].find((e) => e.threadId === 't3' && !e.mailboxIds[jmap.folders.sent]);
+  assert.deepEqual(theirs.mailboxIds, { [jmap.folders.junk]: true });
+  assert.equal(theirs.keywords.$junk, true);
+  const ours = [...jmap.emails.values()].find((e) => e.threadId === 't3' && e.mailboxIds[jmap.folders.sent]);
+  assert.ok(ours, 'the Sent copy is still in Sent');
+  await call('POST', '/admin/mail/support/threads/t3/move', { to: 'inbox' });
+  assert.equal(theirs.keywords.$junk, undefined);
+  assert.equal(theirs.keywords.$notjunk, true);
+});
+
+test('the mail server down or refusing the key reads as a plain message', async () => {
+  const down = http.createServer(async (rq, rs) => {
+    const url = new URL(rq.url, 'http://x');
+    await mail.handleAdminMailRoute(rq, rs, { adminApiKey: KEY, jwtSecret: 'x'.repeat(30), jmapUrl: 'http://127.0.0.1:1', tokens: { MAIL_SUPPORT_TOKEN: 'other' }, resendApiKey: 'k', fetchFn: fakeFetch }, url);
+  });
+  await new Promise((r) => down.listen(0, '127.0.0.1', r));
+  const res = await fetch(`http://127.0.0.1:${down.address().port}/admin/mail/support/threads`, { headers: { 'x-admin-key': KEY } });
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /did not answer/);
+  const list = await (await fetch(`http://127.0.0.1:${down.address().port}/admin/mail`, { headers: { 'x-admin-key': KEY } })).json();
+  assert.match(list.boxes[0].error, /did not answer/);
+  down.close();
+});
+
+test('the typed text becomes safe HTML', () => {
+  assert.equal(send.textToHtml('a <b>\nc').includes('&lt;b&gt;<br>c'), true);
+  assert.equal(send.isEmail('a@b.co'), true);
+  assert.equal(send.isEmail('a@b'), false);
+  assert.equal(send.isEmail('a b@c.com'), false);
+});
