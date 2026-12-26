@@ -1,0 +1,264 @@
+import type { MailPeopleFilter, MailPerson, mailBulkClient } from '@wheleers/db';
+import type { MailBoxId } from './jmap';
+import { isEmail, textToHtml } from './send';
+
+/**
+ * Email to many people (Timi, 26 Dec 2026: "select from users ... or upload csv ... to send the mails"): who it goes
+ * to, each person's own copy ({name} is their first name), and the worker that hands them to Resend 100 at a time.
+ * Nobody sees anyone else's address: every email has one person in To.
+ */
+
+export const BULK_MAX = 5_000;
+export const CSV_MAX_BYTES = 1_000_000;
+const BATCH = 100;
+/** A plain yes or no (isEmail narrows its argument, which reads wrong in the no branch). */
+const valid = (v: string): boolean => isEmail(v);
+/** A batch handed over this long ago and never marked was cut off (a restart): it goes again under the same key. */
+const STALE_MS = 60_000;
+const MAX_ATTEMPTS = 5;
+
+export const BOX_FROM: Record<MailBoxId, { name: string; address: string }> = {
+  support: { name: 'Wheelers Support', address: 'support@wheelersng.com' },
+  hello: { name: 'Wheelers', address: 'hello@wheelersng.com' },
+};
+
+// ---- the CSV ----
+
+export interface CsvRow { line: number; email: string; name: string | null }
+export interface Skipped { line: number | null; value: string; reason: string }
+
+function splitLine(line: string, sep: string): string[] {
+  const out: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quoted) {
+      if (c === '"' && line[i + 1] === '"') { cell += '"'; i += 1; } else if (c === '"') quoted = false; else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === sep) { out.push(cell); cell = ''; } else cell += c;
+  }
+  out.push(cell);
+  return out.map((v) => v.trim());
+}
+
+const EMAIL_HEAD = /^(e-?mail|email address|e-mail address|mail|address)$/i;
+const NAME_HEAD = /^(name|full name|first name|names)$/i;
+
+/**
+ * A list of people: one per line, an email and maybe a name, in any order, split by commas, semicolons or tabs
+ * (Excel and Google Sheets both save this). A header row, if there is one, says which column is which.
+ */
+export function parseCsv(text: string): { rows: CsvRow[]; skipped: Skipped[] } {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
+  const first = lines.find((l) => l.trim()) ?? '';
+  const counts = ['\t', ';', ','].map((c) => [c, first.split(c).length - 1] as const).sort((a, b) => b[1] - a[1]);
+  const sep = counts[0][1] > 0 ? counts[0][0] : ',';
+  let emailCol: number | null = null;
+  let nameCol: number | null = null;
+  const rows: CsvRow[] = [];
+  const skipped: Skipped[] = [];
+  let headerSeen = false;
+  lines.forEach((raw, i) => {
+    if (!raw.trim()) return;
+    const cells = splitLine(raw, sep);
+    if (!headerSeen) {
+      headerSeen = true;
+      const e = cells.findIndex((c) => EMAIL_HEAD.test(c));
+      if (e >= 0) {
+        emailCol = e;
+        const n = cells.findIndex((c) => NAME_HEAD.test(c));
+        nameCol = n >= 0 ? n : null;
+        return;
+      }
+    }
+    const at = emailCol ?? cells.findIndex((c) => c.includes('@'));
+    const email = (at >= 0 ? cells[at] ?? '' : '').replace(/^mailto:/i, '').replace(/^<|>$/g, '').trim().toLowerCase();
+    if (!email) { skipped.push({ line: i + 1, value: raw.slice(0, 80), reason: 'No email on this line.' }); return; }
+    if (!valid(email)) { skipped.push({ line: i + 1, value: email.slice(0, 80), reason: 'Not an email address.' }); return; }
+    const nameAt = nameCol ?? cells.findIndex((c, k) => k !== at && c && !c.includes('@'));
+    const name = nameAt != null && nameAt >= 0 ? (cells[nameAt] ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) || null : null;
+    rows.push({ line: i + 1, email, name });
+  });
+  return { rows, skipped };
+}
+
+// ---- who it goes to ----
+
+export interface Selection { filter: MailPeopleFilter | null; picked: string[]; csv: string | null }
+export interface Recipient { email: string; name: string | null; userId: string | null; isDriver: boolean | null }
+
+type PeopleStore = Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail'>;
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** The page's choices, checked: anything not one of the known values is left out, never trusted. */
+export function readSelection(body: Record<string, unknown>): Selection | string {
+  const f = body.filter;
+  let filter: MailPeopleFilter | null = null;
+  if (f && typeof f === 'object') {
+    const r = f as Record<string, unknown>;
+    const role = r.role === 'driver' || r.role === 'rider' || r.role === 'all' ? r.role : null;
+    if (!role) return 'Pick drivers, riders or everyone.';
+    filter = { role };
+    if (role === 'driver' && (r.papers === 'none' || r.papers === 'waiting' || r.papers === 'verified' || r.papers === 'sent_back')) filter.papers = r.papers;
+    if (r.device === 'android' || r.device === 'ios' || r.device === 'computer') filter.device = r.device;
+    if (typeof r.joinedFrom === 'string' && r.joinedFrom) { if (!DATE.test(r.joinedFrom)) return 'The "joined from" date is not a date.'; filter.joinedFrom = r.joinedFrom; }
+    if (typeof r.joinedTo === 'string' && r.joinedTo) { if (!DATE.test(r.joinedTo)) return 'The "joined to" date is not a date.'; filter.joinedTo = r.joinedTo; }
+    if (filter.joinedFrom && filter.joinedTo && filter.joinedFrom > filter.joinedTo) return 'The "joined from" date is after the "joined to" date.';
+  }
+  const picked = Array.isArray(body.picked) ? body.picked.filter((e): e is string => typeof e === 'string').map((e) => e.trim().toLowerCase()).slice(0, BULK_MAX) : [];
+  const csv = typeof body.csv === 'string' && body.csv.trim() ? body.csv : null;
+  if (csv && Buffer.byteLength(csv, 'utf8') > CSV_MAX_BYTES) return 'That file is over 1 MB. Split it in two.';
+  if (!filter && picked.length === 0 && !csv) return 'Pick who it goes to: a group, people, or a CSV.';
+  return { filter, picked, csv };
+}
+
+/**
+ * Everyone this selection names, each address once: the group first, then the people ticked, then the CSV. A CSV
+ * address that is a user's gets their name from their account when the file has none.
+ */
+export async function resolvePeople(sel: Selection, store: PeopleStore): Promise<{ people: Recipient[]; skipped: Skipped[]; tooMany: boolean }> {
+  const people = new Map<string, Recipient>();
+  const skipped: Skipped[] = [];
+  const add = (r: Recipient) => { if (!people.has(r.email)) people.set(r.email, r); };
+  const fromUser = (p: MailPerson): Recipient => ({ email: p.email, name: p.name, userId: p.userId, isDriver: p.isDriver });
+
+  if (sel.filter) {
+    for (const p of await store.peopleFor(sel.filter, BULK_MAX + 1)) {
+      if (valid(p.email)) add(fromUser(p)); else skipped.push({ line: null, value: p.email.slice(0, 80), reason: `${p.name ?? 'A user'}'s email is not a real address.` });
+    }
+  }
+  const csv = sel.csv ? parseCsv(sel.csv) : { rows: [], skipped: [] };
+  skipped.push(...csv.skipped);
+  const known = await store.peopleByEmail([...sel.picked, ...csv.rows.map((r) => r.email)]);
+  for (const e of sel.picked) {
+    const p = known.get(e);
+    if (p) add(fromUser(p)); else skipped.push({ line: null, value: e.slice(0, 80), reason: 'Not a user any more.' });
+  }
+  for (const r of csv.rows) {
+    if (people.has(r.email)) { skipped.push({ line: r.line, value: r.email, reason: 'Already in the list.' }); continue; }
+    const p = known.get(r.email);
+    add({ email: r.email, name: r.name ?? p?.name ?? null, userId: p?.userId ?? null, isDriver: p ? p.isDriver : null });
+  }
+  return { people: [...people.values()], skipped, tooMany: people.size > BULK_MAX };
+}
+
+/** {name} as the person's first name ("there" when we don't know it), so "Hi {name}," reads right either way. */
+export function personalize(template: string, name: string | null): string {
+  const first = name?.trim().split(/\s+/)[0]?.replace(/[\r\n]/g, '') || 'there';
+  return template.replace(/\{\s*name\s*\}/gi, first);
+}
+
+// ---- the worker ----
+
+type SendStore = Pick<typeof mailBulkClient, 'nextSend' | 'claimBatch' | 'markSent' | 'markFailed' | 'putBack' | 'later' | 'finishIfDone'>;
+export interface BulkDeps { store: SendStore; resendApiKey: string | undefined; fetchFn?: typeof fetch; now?: () => Date }
+
+const fmt = (name: string | null, email: string) => (name ? `"${name.replace(/["\\\r\n]/g, '').slice(0, 80)}" <${email}>` : email);
+
+function emailFor(send: { id: string; box: string; subject: string; text: string }, row: { email: string; name: string | null }) {
+  const from = BOX_FROM[send.box as MailBoxId] ?? BOX_FROM.support;
+  const text = personalize(send.text, row.name);
+  return {
+    from: fmt(from.name, from.address),
+    to: [fmt(row.name, row.email)],
+    reply_to: from.address,
+    subject: personalize(send.subject, row.name).replace(/[\r\n]+/g, ' '),
+    text,
+    html: textToHtml(text),
+    headers: { 'X-Wheelers-Bulk': send.id },
+  };
+}
+
+type ResendAnswer = { ok: boolean; status: number; json: { data?: Array<{ id?: string }>; id?: string; name?: string; message?: string } | null };
+
+async function post(deps: BulkDeps, path: string, key: string, body: unknown): Promise<ResendAnswer | null> {
+  try {
+    const res = await (deps.fetchFn ?? fetch)(`https://api.resend.com${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${deps.resendApiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    return { ok: res.ok, status: res.status, json: (await res.json().catch(() => null)) as ResendAnswer['json'] };
+  } catch {
+    return null;
+  }
+}
+
+const quota = (a: ResendAnswer) => a.status === 429 && /quota/i.test(`${a.json?.name ?? ''} ${a.json?.message ?? ''}`);
+
+/** One batch of the oldest send whose turn it is. Returns what it did, for the log and the tests. */
+export async function runBulkOnce(deps: BulkDeps): Promise<'idle' | 'sent' | 'paused' | 'later' | 'done'> {
+  if (!deps.resendApiKey) return 'idle';
+  const now = deps.now ?? (() => new Date());
+  const send = await deps.store.nextSend();
+  if (!send) return 'idle';
+  const batch = await deps.store.claimBatch(send.id, BATCH, STALE_MS);
+  if (!batch) return (await deps.store.finishIfDone(send.id)) ? 'done' : 'idle';
+
+  // Tried too often with no answer: those people are marked failed, the rest go on.
+  const tired = batch.rows.filter((r) => r.attempts > MAX_ATTEMPTS);
+  if (tired.length) await deps.store.markFailed(send.id, tired.map((r) => ({ id: r.id, error: 'Resend did not answer after 5 tries.' })));
+  const rows = batch.rows.filter((r) => r.attempts <= MAX_ATTEMPTS);
+  if (!rows.length) return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
+
+  const answer = await post(deps, '/emails/batch', batch.key, rows.map((r) => emailFor(send, r)));
+  // 409 "invalid": this key was used for a different set of people (a batch that went one by one and was cut off): one by one again.
+  const busyKey = answer?.status === 409 && !/invalid/i.test(`${answer.json?.name ?? ''} ${answer.json?.message ?? ''}`);
+  if (!answer || answer.status >= 500 || busyKey) {
+    // No answer, or Resend still busy with this key: the same batch goes again under the same key, so nobody gets two.
+    await deps.store.later(send.id, new Date(now().getTime() + STALE_MS));
+    return 'later';
+  }
+  if (answer.status === 429) {
+    const isQuota = quota(answer);
+    await deps.store.putBack(send.id, rows.map((r) => r.id), new Date(now().getTime() + (isQuota ? 60 : 1) * 60_000),
+      isQuota ? 'Resend\'s sending limit is reached. It carries on by itself within the hour.' : null);
+    return 'paused';
+  }
+  if (answer.ok) {
+    const ids = answer.json?.data ?? [];
+    await deps.store.markSent(send.id, rows.map((r, i) => ({ id: r.id, resendId: ids[i]?.id ?? null })));
+    return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
+  }
+
+  // Resend refused the batch (one bad address refuses them all): each person on their own, under a key of their own,
+  // so only the bad ones fail and a person sent before a restart is not sent again.
+  const sent: Array<{ id: string; resendId: string | null }> = [];
+  const failed: Array<{ id: string; error: string }> = [];
+  for (const r of rows) {
+    const one = await post(deps, '/emails', `mail-bulk-person:${r.id}`, emailFor(send, r));
+    if (one?.ok) sent.push({ id: r.id, resendId: one.json?.id ?? null });
+    else if (one && one.status >= 400 && one.status < 500 && one.status !== 429 && one.status !== 409) failed.push({ id: r.id, error: one.json?.message ?? `Resend refused it (${one.status}).` });
+    else {
+      // No answer or a limit on this one: it and the rest wait for the next turn (same key, so a repeat is not sent twice).
+      await deps.store.markSent(send.id, sent);
+      await deps.store.markFailed(send.id, failed);
+      await deps.store.later(send.id, new Date(now().getTime() + STALE_MS));
+      return 'later';
+    }
+  }
+  await deps.store.markSent(send.id, sent);
+  await deps.store.markFailed(send.id, failed);
+  return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
+}
+
+/** Every 3 seconds, on one gateway process: a batch at a time, well under Resend's 2 requests a second. */
+export function startMailBulkJob(deps: BulkDeps, shouldRun: () => Promise<boolean>): () => void {
+  let running = false;
+  const timer = setInterval(() => {
+    if (running) return;
+    running = true;
+    void shouldRun()
+      .then(async (lead) => {
+        if (!lead) return;
+        const did = await runBulkOnce(deps);
+        if (did === 'done' || did === 'paused') console.info('[admin-mail] bulk send', { did });
+      })
+      .catch((error) => console.warn('[admin-mail] bulk send failed', { error: error instanceof Error ? error.message : String(error) }))
+      .finally(() => { running = false; });
+  }, 3_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

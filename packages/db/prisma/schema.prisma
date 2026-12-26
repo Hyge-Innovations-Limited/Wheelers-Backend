@@ -3159,3 +3159,52 @@ model DriverVehicleChange {
   @@index([driverId, createdAt])
   @@index([status, createdAt])
 }
+
+/// One email sent to many people from the admin's Mail (Timi, 26 Dec 2026): each person gets their own copy, sent in
+/// the background 100 at a time through Resend. SENDING until every person is sent or failed, then DONE; STOPPED when
+/// an admin stopped it (the ones not sent yet stay WAITING and never go).
+model MailBulkSend {
+  id           String              @id @default(uuid())
+  /// support or hello: which address it goes from.
+  box          String
+  /// As written: {name} is each person's first name.
+  subject      String
+  text         String
+  total        Int
+  sent         Int                 @default(0)
+  failed       Int                 @default(0)
+  status       String              @default("SENDING")
+  /// Why it is waiting (Resend's daily limit), shown on the page; null while it goes.
+  pausedReason String?
+  /// The worker leaves it until then.
+  nextAt       DateTime            @default(now())
+  byName       String
+  byId         String?
+  createdAt    DateTime            @default(now())
+  doneAt       DateTime?
+  recipients   MailBulkRecipient[]
+
+  @@index([status, nextAt])
+}
+
+/// One person of a MailBulkSend. WAITING, SENDING (in a batch handed to Resend under batchKey, its idempotency key, so a
+/// batch cut off halfway is sent again under the same key and nobody gets two), SENT or FAILED.
+model MailBulkRecipient {
+  id        String       @id @default(uuid())
+  sendId    String
+  send      MailBulkSend @relation(fields: [sendId], references: [id], onDelete: Cascade)
+  /// Lowercase.
+  email     String
+  name      String?
+  userId    String?
+  status    String       @default("WAITING")
+  batchKey  String?
+  claimedAt DateTime?
+  attempts  Int          @default(0)
+  resendId  String?
+  error     String?
+  sentAt    DateTime?
+
+  @@unique([sendId, email])
+  @@index([sendId, status])
+}

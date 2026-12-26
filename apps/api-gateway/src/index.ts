@@ -92,6 +92,7 @@ import { handleFeedRoute } from "./http/feed.route";
 import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
 import { handleAdminMailRoute } from "./http/admin-mail.route";
+import { startMailBulkJob } from "./mail/bulk";
 import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
 import { handlePlacesRoute } from "./http/places.route";
@@ -309,7 +310,7 @@ import {
 } from "./http/kyc.route";
 import { handleGetRideChatMessagesRoute } from "./http/chat.route";
 import { applyCorsHeaders, sendJson } from "./http/utils";
-import { driverPresence, pricingClient, prisma, userClient } from "@wheleers/db";
+import { driverPresence, mailBulkClient, pricingClient, prisma, userClient } from "@wheleers/db";
 import { createLeaderLock } from "./cluster/leader";
 import { handleAdminInsightsRoute } from "./http/admin-insights.route";
 import { handleAdminDataRoute } from "./http/admin-data.route";
@@ -3372,6 +3373,8 @@ async function bootstrap(): Promise<void> {
   const stopSurgeJob = startSurgeJob(redisCommandClient, leader.isLeader);
   const stopHourCurveJob = startHourCurveJob(leader.isLeader);
   const stopEventsJob = startEventsJob(redisCommandClient, leader.isLeader);
+  // Admin Mail sends to many people: a batch of 100 every few seconds, one process.
+  const stopMailBulkJob = startMailBulkJob({ store: mailBulkClient, resendApiKey: gatewayEnv.RESEND_API_KEY }, leader.isLeader);
   // Rain at each zone every 15 minutes, for pricing (needs the Weather API enabled on the Google key).
   const stopWeatherJob = startWeatherJob(redisCommandClient, gatewayEnv.GOOGLE_MAPS_API_KEY, leader.isLeader);
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());
@@ -3492,6 +3495,7 @@ async function bootstrap(): Promise<void> {
     stopSurgeJob();
     stopHourCurveJob();
     stopEventsJob();
+    stopMailBulkJob();
     stopWeatherJob();
     stopPaperReminders();
     stopPricingSync();

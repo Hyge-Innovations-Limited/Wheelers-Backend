@@ -88,6 +88,22 @@ function fakeJmap() {
 }
 
 let jmap, gateway, base, resendCalls, resendStatus;
+
+// The database side of bulk sends and account lookups, in memory.
+const USERS = [
+  { userId: 'user-ada', email: 'ada@example.com', name: 'Ada Rider', isDriver: false },
+  { userId: 'user-kemi', email: 'kemi@example.com', name: 'Kemi Driver', isDriver: true },
+];
+const fakeBulk = {
+  sends: [], failed: [],
+  peopleFor: async (f) => USERS.filter((u) => f.role === 'all' || (f.role === 'driver') === u.isDriver),
+  peopleByEmail: async (emails) => new Map(USERS.filter((u) => emails.map((e) => e.toLowerCase()).includes(u.email)).map((u) => [u.email, u])),
+  searchPeople: async (q) => USERS.filter((u) => `${u.name} ${u.email}`.toLowerCase().includes(q.toLowerCase())),
+  createSend: async (input) => { const send = { id: '11111111-2222-3333-4444-555555555555', ...input, total: input.people.length, status: 'SENDING' }; fakeBulk.sends.push(send); return send; },
+  listSends: async (box) => fakeBulk.sends.filter((x) => x.box === box).map(({ people, ...rest }) => rest),
+  failedOf: async (box, id) => (fakeBulk.sends.some((x) => x.box === box && x.id === id) ? fakeBulk.failed : []),
+  stop: async (box, id) => { const x = fakeBulk.sends.find((y) => y.box === box && y.id === id && y.status === 'SENDING'); if (!x) return false; x.status = 'STOPPED'; return true; },
+};
 const fakeFetch = async (url, init) => {
   if (String(url).startsWith('https://api.resend.com/')) {
     resendCalls.push(JSON.parse(init.body));
@@ -112,7 +128,7 @@ test.before(async () => {
   jmap.add({ threadId: 't3', subject: 'Partnership', from: [{ name: 'Bola', email: 'bola@example.org' }], to: [], replyTo: [{ name: 'Bola Office', email: 'office@example.org' }], preview: 'Hello', receivedAt: '2026-12-25T08:00:00Z', mailboxIds: { [inbox]: true }, messageId: ['b1@example.org'], keywords: { $seen: true }, text: 'Hello team', attachments: [] });
   gateway = http.createServer(async (rq, rs) => {
     const url = new URL(rq.url, 'http://x');
-    const deps = { adminApiKey: KEY, jwtSecret: 'mail-test-secret-long-enough', jmapUrl: `http://127.0.0.1:${jmap.server.address().port}`, tokens: { MAIL_SUPPORT_TOKEN: TOKEN }, resendApiKey: 'resend-key', fetchFn: fakeFetch };
+    const deps = { adminApiKey: KEY, jwtSecret: 'mail-test-secret-long-enough', jmapUrl: `http://127.0.0.1:${jmap.server.address().port}`, tokens: { MAIL_SUPPORT_TOKEN: TOKEN }, resendApiKey: 'resend-key', fetchFn: fakeFetch, bulk: fakeBulk };
     if (!(await mail.handleAdminMailRoute(rq, rs, deps, url))) { rs.writeHead(404); rs.end(); }
   });
   await new Promise((r) => gateway.listen(0, '127.0.0.1', r));
@@ -162,6 +178,9 @@ test('a conversation opens with text, html and attachments; marking read works',
   assert.match(msg.html, /<p>Hi/);
   assert.deepEqual(msg.attachments, [{ blobId: 'blob1', name: 'screen.png', type: 'image/png', size: 7 }]);
   assert.equal(msg.mine, false);
+  // A sender who is one of our users shows as such, with their page (this admin has User details).
+  assert.deepEqual(msg.account, { name: 'Ada Rider', role: 'rider', userId: 'user-ada' });
+  assert.equal((await call('GET', '/admin/mail/support/threads/t3')).body.messages[0].account, null);
   assert.equal((await call('GET', '/admin/mail/support/threads/nope')).status, 404);
   assert.equal((await call('POST', '/admin/mail/support/threads/t1/read', { read: true })).status, 200);
   assert.equal([...jmap.emails.values()].find((e) => e.threadId === 't1').keywords.$seen, true);
@@ -250,6 +269,43 @@ test('the mail server down or refusing the key reads as a plain message', async 
   const list = await (await fetch(`http://127.0.0.1:${down.address().port}/admin/mail`, { headers: { 'x-admin-key': KEY } })).json();
   assert.match(list.boxes[0].error, /did not answer/);
   down.close();
+});
+
+test('many people: search to tick, see who it reaches, start it; the list is worked out again on the server', async () => {
+  assert.deepEqual((await call('GET', '/admin/mail/people?q=kemi')).body.people, [{ email: 'kemi@example.com', name: 'Kemi Driver', isDriver: true }]);
+  assert.deepEqual((await call('GET', '/admin/mail/people?q=k')).body.people, [], 'two letters at least');
+  const peek = await call('POST', '/admin/mail/support/bulk/people', { filter: { role: 'driver' }, picked: ['ada@example.com'], csv: 'email\nnew@example.org\nnope' });
+  assert.equal(peek.status, 200);
+  assert.equal(peek.body.count, 3);
+  assert.deepEqual(peek.body.sample.map((p) => [p.email, p.role]), [['kemi@example.com', 'driver'], ['ada@example.com', 'rider'], ['new@example.org', null]]);
+  assert.deepEqual(peek.body.skipped.map((x) => x.reason), ['Not an email address.']);
+  assert.equal((await call('POST', '/admin/mail/support/bulk/people', {})).body.error, 'Pick who it goes to: a group, people, or a CSV.');
+
+  const body = { filter: { role: 'all' }, subject: 'Hi {name}', text: 'Hello {name},\n\nNews.', expected: 2 };
+  assert.equal((await call('POST', '/admin/mail/support/bulk', { ...body, subject: ' ' })).body.error, 'Add a subject.');
+  assert.equal((await call('POST', '/admin/mail/support/bulk', { ...body, text: '' })).body.error, 'Write the message first.');
+  assert.equal((await call('POST', '/admin/mail/support/bulk', { ...body, filter: null, csv: 'nobody' })).body.error, 'Nobody to send to: no one picked has an email.');
+  const changed = await call('POST', '/admin/mail/support/bulk', { ...body, expected: 40 });
+  assert.equal(changed.status, 409, 'the page showed a very different count');
+  assert.equal(fakeBulk.sends.length, 0);
+
+  const go = await call('POST', '/admin/mail/support/bulk', body);
+  assert.equal(go.status, 200);
+  assert.equal(go.body.total, 2);
+  assert.equal(resendCalls.length, 0, 'nothing is sent in the request; the worker sends');
+  const [send] = fakeBulk.sends;
+  assert.deepEqual(send.people.map((p) => p.email), ['ada@example.com', 'kemi@example.com']);
+  assert.equal(send.byName, 'api-key');
+  const copy = [...jmap.emails.values()].find((e) => e.subject === 'Hi {name}');
+  assert.ok(copy && copy.mailboxIds[jmap.folders.sent], 'one copy in Sent');
+  assert.equal(copy.to[0].name, '2 people');
+
+  assert.equal((await call('GET', '/admin/mail/support/bulk')).body.sends.length, 1);
+  fakeBulk.failed = [{ email: 'x@example.org', name: null, error: 'Invalid' }];
+  assert.deepEqual((await call('GET', `/admin/mail/support/bulk/${send.id}/failed`)).body.failed, fakeBulk.failed);
+  assert.equal((await call('POST', `/admin/mail/support/bulk/${send.id}/stop`)).status, 200);
+  assert.equal((await call('POST', `/admin/mail/support/bulk/${send.id}/stop`)).status, 409);
+  assert.equal((await call('POST', '/admin/mail/support/bulk/not-an-id/stop')).status, 404);
 });
 
 test('the typed text becomes safe HTML', () => {

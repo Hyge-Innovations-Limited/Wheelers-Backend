@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { mailBulkClient } from '@wheleers/db';
 import { clientIp, recordAdminActivity } from '../admin/activity';
 import { JmapMailbox, MailServerError, mailBoxes, type MailBox, type MailBoxId, type MailFolder } from '../mail/jmap';
-import { isEmail, sendMail, type Address } from '../mail/send';
+import { BULK_MAX, readSelection, resolvePeople, type Selection } from '../mail/bulk';
+import { fileSentCopy, isEmail, sendMail, type Address } from '../mail/send';
 import { isRecord } from '../utils/object';
-import { verifyAdminAuth } from './admin-auth.route';
+import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { readJsonBody, sendJson } from './utils';
 
 /**
@@ -18,6 +20,13 @@ import { readJsonBody, sendJson } from './utils';
  *   POST /admin/mail/:box/threads/:threadId/reply { text }
  *   POST /admin/mail/:box/send                    { to, subject, text }
  *   GET  /admin/mail/:box/files/:blobId?name      an attachment, as a download
+ * Many people at once (Timi, 26 Dec 2026), each with their own copy, sent in the background (mail/bulk.ts):
+ *   GET  /admin/mail/people?q                     users with an email, to tick one by one
+ *   POST /admin/mail/:box/bulk/people  { filter?, picked?, csv? }            how many, the first 20, what was skipped
+ *   POST /admin/mail/:box/bulk         { filter?, picked?, csv?, subject, text }   start it
+ *   GET  /admin/mail/:box/bulk                    the sends, with how far each is
+ *   GET  /admin/mail/:box/bulk/:id/failed         who it could not reach, and why
+ *   POST /admin/mail/:box/bulk/:id/stop           nobody not sent yet gets it
  */
 export interface AdminMailDeps {
   adminApiKey: string;
@@ -26,6 +35,8 @@ export interface AdminMailDeps {
   tokens: { MAIL_SUPPORT_TOKEN?: string; MAIL_HELLO_TOKEN?: string };
   resendApiKey: string | undefined;
   fetchFn?: typeof fetch;
+  /** The database side of bulk sends and the account lookups (tests pass their own). */
+  bulk?: Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail' | 'searchPeople' | 'createSend' | 'listSends' | 'failedOf' | 'stop'>;
 }
 
 const PAGE = 30;
@@ -64,7 +75,8 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
 
   const boxes = mailBoxes(deps.tokens);
   const note = (detail: Record<string, unknown>) => recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'action', page: '/admin/dashboard/mail', detail, ip: clientIp(req) });
-  const body = async (): Promise<Record<string, unknown>> => { try { const b = await readJsonBody(req, 256 * 1024); return isRecord(b) ? b : {}; } catch { return {}; } };
+  const body = async (limit = 256 * 1024): Promise<Record<string, unknown>> => { try { const b = await readJsonBody(req, limit); return isRecord(b) ? b : {}; } catch { return {}; } };
+  const store = deps.bulk ?? mailBulkClient;
 
   try {
     if (path === '/admin/mail' && req.method === 'GET') {
@@ -80,6 +92,13 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
         }
       }));
       sendJson(res, 200, { boxes: list, canSend: Boolean(deps.resendApiKey), connected: boxes.length > 0 });
+      return true;
+    }
+
+    if (path === '/admin/mail/people' && req.method === 'GET') {
+      const q = (url.searchParams.get('q') ?? '').trim().slice(0, 100);
+      const people = q.length < 2 ? [] : await store.searchPeople(q, 20);
+      sendJson(res, 200, { people: people.map((p) => ({ email: p.email, name: p.name, isDriver: p.isDriver })) });
       return true;
     }
 
@@ -144,6 +163,15 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
         const sentId = await m.folderId('sent');
         const junkId = await m.folderId('junk').catch(() => null);
         const trashId = await m.folderId('trash').catch(() => null);
+        // Who wrote it, if they are one of our users (Timi: "let mails be interconnected"): Driver or Rider, and their page.
+        const showIds = adminMay(auth, 'user-details');
+        const senders = [...new Set(list.filter((e) => !e.mailboxIds?.[sentId]).flatMap((e) => addr(e.from).map((a) => a.email.toLowerCase())))];
+        const accounts = senders.length ? await store.peopleByEmail(senders).catch(() => new Map()) : new Map();
+        const accountOf = (e: JEmail) => {
+          if (e.mailboxIds?.[sentId]) return null;
+          const p = addr(e.from).map((a) => accounts.get(a.email.toLowerCase())).find(Boolean);
+          return p ? { name: p.name, role: p.isDriver ? 'driver' : 'rider', userId: showIds ? p.userId : null } : null;
+        };
         const values = (e: JEmail, parts: Array<{ partId: string; type?: string }> | undefined, html: boolean) => {
           const own = (parts ?? []).filter((p) => (html ? p.type === 'text/html' : p.type !== 'text/html'));
           const joined = own.map((p) => e.bodyValues?.[p.partId]?.value ?? '').join('\n');
@@ -158,6 +186,7 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
             date: e.receivedAt ?? e.sentAt ?? null,
             mine: Boolean(e.mailboxIds?.[sentId]),
             sentBy: e['header:X-Wheelers-Sent-By:asText']?.trim() || null,
+            account: accountOf(e),
             seen: Boolean(e.keywords?.$seen),
             junk: Boolean(junkId && e.mailboxIds?.[junkId]),
             trash: Boolean(trashId && e.mailboxIds?.[trashId]),
@@ -249,6 +278,65 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
       const sent = await sendMail(m, { to, subject, text, sentBy: auth.adminName }, { resendApiKey: deps.resendApiKey, fetchFn: deps.fetchFn });
       note({ action: 'mail-send', box: box.id, to: to.map((p) => p.email), resendId: sent.resendId });
       sendJson(res, 200, { ok: true, to });
+      return true;
+    }
+
+    if (rest === '/bulk/people' && req.method === 'POST') {
+      const sel = readSelection(await body(1_500_000));
+      if (typeof sel === 'string') { sendJson(res, 400, { error: sel }); return true; }
+      const got = await resolvePeople(sel, store);
+      sendJson(res, 200, {
+        count: got.people.length, tooMany: got.tooMany, max: BULK_MAX,
+        sample: got.people.slice(0, 20).map((p) => ({ email: p.email, name: p.name, role: p.isDriver == null ? null : p.isDriver ? 'driver' : 'rider' })),
+        skippedCount: got.skipped.length, skipped: got.skipped.slice(0, 50),
+      });
+      return true;
+    }
+
+    if (rest === '/bulk' && req.method === 'POST') {
+      if (!deps.resendApiKey) { sendJson(res, 503, { error: 'Sending is not set up on this server (no Resend key).' }); return true; }
+      const b = await body(1_500_000);
+      const sel = readSelection(b);
+      if (typeof sel === 'string') { sendJson(res, 400, { error: sel }); return true; }
+      const subject = typeof b.subject === 'string' ? b.subject.replace(/[\r\n]+/g, ' ').trim() : '';
+      const text = typeof b.text === 'string' ? b.text.replace(/\r\n/g, '\n').trim() : '';
+      if (!subject) { sendJson(res, 400, { error: 'Add a subject.' }); return true; }
+      if (subject.length > SUBJECT_MAX) { sendJson(res, 400, { error: `A subject can be ${SUBJECT_MAX} characters at most.` }); return true; }
+      if (!text) { sendJson(res, 400, { error: 'Write the message first.' }); return true; }
+      if (text.length > TEXT_MAX) { sendJson(res, 400, { error: `A message can be ${TEXT_MAX.toLocaleString('en')} characters at most.` }); return true; }
+      // The list is worked out again here, never taken from the page.
+      const got = await resolvePeople(sel as Selection, store);
+      if (got.people.length === 0) { sendJson(res, 400, { error: 'Nobody to send to: no one picked has an email.' }); return true; }
+      if (got.tooMany) { sendJson(res, 400, { error: `That is over ${BULK_MAX.toLocaleString('en')} people. Pick a smaller group.` }); return true; }
+      // The page says how many it showed; a different count (someone signed up meanwhile) is fine, a big jump is asked again.
+      const expected = typeof b.expected === 'number' ? b.expected : null;
+      if (expected != null && Math.abs(got.people.length - expected) > Math.max(5, expected * 0.1)) {
+        sendJson(res, 409, { error: `The list changed: it is ${got.people.length} people now, not ${expected}. Check it and send again.`, count: got.people.length });
+        return true;
+      }
+      const send = await store.createSend({ box: box.id, subject, text, byName: auth.adminName, byId: auth.adminId, people: got.people.map((p) => ({ email: p.email, name: p.name, userId: p.userId })) });
+      const n = got.people.length;
+      await fileSentCopy(m, { to: [{ name: `${n} ${n === 1 ? 'person' : 'people'}`, email: box.address }], subject, text, messageId: `bulk-${send.id}@wheelersng.com`, sentBy: auth.adminName });
+      note({ action: 'mail-bulk', box: box.id, sendId: send.id, people: n, subject: subject.slice(0, 120) });
+      sendJson(res, 200, { ok: true, id: send.id, total: n });
+      return true;
+    }
+
+    if (rest === '/bulk' && req.method === 'GET') {
+      sendJson(res, 200, { sends: await store.listSends(box.id, 20) });
+      return true;
+    }
+
+    const bs = rest.match(/^\/bulk\/([0-9a-f-]{36})\/(failed|stop)$/);
+    if (bs && bs[2] === 'failed' && req.method === 'GET') {
+      sendJson(res, 200, { failed: await store.failedOf(box.id, bs[1]) });
+      return true;
+    }
+    if (bs && bs[2] === 'stop' && req.method === 'POST') {
+      const stopped = await store.stop(box.id, bs[1]);
+      if (!stopped) { sendJson(res, 409, { error: 'That send is not going any more.' }); return true; }
+      note({ action: 'mail-bulk-stop', box: box.id, sendId: bs[1] });
+      sendJson(res, 200, { ok: true });
       return true;
     }
 

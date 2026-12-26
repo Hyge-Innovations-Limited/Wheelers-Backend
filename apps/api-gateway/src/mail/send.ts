@@ -72,6 +72,16 @@ export async function sendMail(
     throw new MailServerError(`Resend refused it: ${json?.message ?? res.status}. Nothing was sent.`);
   }
 
+  await fileSentCopy(mailbox, { to: mail.to, subject: mail.subject, text: mail.text, messageId, inReplyTo: mail.inReplyTo, references: mail.references, sentBy: mail.sentBy });
+  return { resendId: json?.id ?? null, messageId };
+}
+
+/** A copy in the mailbox's Sent, so the conversation reads whole there and in any mail app. Failing is only logged. */
+export async function fileSentCopy(
+  mailbox: JmapMailbox,
+  mail: { to: Address[]; subject: string; text: string; messageId: string; inReplyTo?: string[]; references?: string[]; sentBy: string },
+): Promise<void> {
+  const messageId = mail.messageId;
   try {
     const sent = await mailbox.folderId('sent');
     const [[, filed]] = await mailbox.call([['Email/set', {
@@ -79,7 +89,7 @@ export async function sendMail(
         copy: {
           mailboxIds: { [sent]: true },
           keywords: { $seen: true },
-          from: [from],
+          from: [{ name: mailbox.box.name, email: mailbox.box.address }],
           to: mail.to,
           subject: mail.subject,
           messageId: [messageId],
@@ -96,5 +106,4 @@ export async function sendMail(
   } catch (error) {
     console.warn('[admin-mail] sent, but the Sent copy was not filed', { box: mailbox.box.id, error: error instanceof Error ? error.message : String(error) });
   }
-  return { resendId: json?.id ?? null, messageId };
 }

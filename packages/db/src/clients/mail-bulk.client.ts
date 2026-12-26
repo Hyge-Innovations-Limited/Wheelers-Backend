@@ -1,0 +1,193 @@
+import { randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../prisma';
+import { PLATFORM_USER_ID } from './platform-wallet';
+
+/**
+ * Email to many people from the admin's Mail (Timi, 26 Dec 2026): who to send to (the Users page's filters, people
+ * ticked one by one, a CSV), the sends themselves, and the worker's batches.
+ *
+ * A person's address is their sign-in email (User.email), else the one they typed on WhatsApp (contactEmail).
+ * Hidden accounts (test and staff, npm run users:hide) are never picked, as in every other admin list.
+ */
+
+export interface MailPeopleFilter {
+  role: 'all' | 'rider' | 'driver';
+  /** Drivers only: where their papers are, as on the Users page. */
+  papers?: 'none' | 'waiting' | 'verified' | 'sent_back';
+  device?: 'android' | 'ios' | 'computer';
+  /** Lagos dates, YYYY-MM-DD, both days counted. */
+  joinedFrom?: string;
+  joinedTo?: string;
+}
+
+export interface MailPerson { userId: string; email: string; name: string | null; isDriver: boolean }
+
+const PAPERS_STATUS = { none: 'PENDING', waiting: 'SUBMITTED', verified: 'APPROVED', sent_back: 'REJECTED' } as const;
+const ADDRESS = Prisma.sql`LOWER(TRIM(COALESCE(NULLIF(TRIM(u.email), ''), NULLIF(TRIM(u."contactEmail"), ''))))`;
+const VISIBLE = Prisma.sql`u.id <> ${PLATFORM_USER_ID} AND u."hiddenFromAdmin" = false`;
+
+type Row = { userId: string; email: string; name: string | null; isDriver: boolean };
+
+export const mailBulkClient = {
+  /** Everyone the filter picks who has an address; at most `limit` (ask for one more than the cap to know it is over). */
+  peopleFor: async (filter: MailPeopleFilter, limit: number): Promise<MailPerson[]> => {
+    const where: Prisma.Sql[] = [VISIBLE, Prisma.sql`${ADDRESS} IS NOT NULL`];
+    if (filter.role === 'driver') where.push(Prisma.sql`d.id IS NOT NULL`);
+    else if (filter.role === 'rider') where.push(Prisma.sql`d.id IS NULL`);
+    if (filter.role === 'driver' && filter.papers) where.push(Prisma.sql`d."kycStatus"::text = ${PAPERS_STATUS[filter.papers]}`);
+    if (filter.device === 'computer') {
+      where.push(Prisma.sql`EXISTS (SELECT 1 FROM "UserDevice" ud WHERE ud."userId" = u.id AND ud.source IN ('app', 'web') AND ud."formFactor" = 'computer')`);
+    } else if (filter.device === 'android' || filter.device === 'ios') {
+      where.push(Prisma.sql`EXISTS (SELECT 1 FROM "UserDevice" ud WHERE ud."userId" = u.id AND ud.source IN ('app', 'web') AND ud.platform = ${filter.device} AND COALESCE(ud."formFactor", '') <> 'computer')`);
+    }
+    if (filter.joinedFrom) where.push(Prisma.sql`u."createdAt" >= ${new Date(`${filter.joinedFrom}T00:00:00+01:00`)}`);
+    if (filter.joinedTo) where.push(Prisma.sql`u."createdAt" < ${new Date(new Date(`${filter.joinedTo}T00:00:00+01:00`).getTime() + 86_400_000)}`);
+    return prisma.$queryRaw<Row[]>`
+      SELECT DISTINCT ON (${ADDRESS}) u.id AS "userId", ${ADDRESS} AS email, NULLIF(TRIM(u.name), '') AS name, (d.id IS NOT NULL) AS "isDriver"
+      FROM "User" u LEFT JOIN "Driver" d ON d."userId" = u.id
+      WHERE ${Prisma.join(where, ' AND ')}
+      ORDER BY ${ADDRESS}, u."createdAt" ASC
+      LIMIT ${limit}
+    `;
+  },
+
+  /** The people these addresses belong to (sign-in or WhatsApp email), hidden accounts left out. */
+  peopleByEmail: async (emails: string[]): Promise<Map<string, MailPerson>> => {
+    const list = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+    const found = new Map<string, MailPerson>();
+    for (let i = 0; i < list.length; i += 1000) {
+      const part = list.slice(i, i + 1000);
+      const rows = await prisma.$queryRaw<Row[]>`
+        SELECT u.id AS "userId", LOWER(TRIM(COALESCE(NULLIF(TRIM(u.email), ''), NULLIF(TRIM(u."contactEmail"), '')))) AS email,
+               LOWER(TRIM(u.email)) AS "signIn", LOWER(TRIM(u."contactEmail")) AS "typed",
+               NULLIF(TRIM(u.name), '') AS name, (d.id IS NOT NULL) AS "isDriver"
+        FROM "User" u LEFT JOIN "Driver" d ON d."userId" = u.id
+        WHERE ${VISIBLE} AND (LOWER(TRIM(u.email)) IN (${Prisma.join(part)}) OR LOWER(TRIM(u."contactEmail")) IN (${Prisma.join(part)}))
+        ORDER BY u."createdAt" ASC
+      `;
+      for (const r of rows as Array<Row & { signIn: string | null; typed: string | null }>) {
+        for (const key of [r.signIn, r.typed]) {
+          if (key && part.includes(key) && !found.has(key)) found.set(key, { userId: r.userId, email: key, name: r.name, isDriver: r.isDriver });
+        }
+      }
+    }
+    return found;
+  },
+
+  /** People with an address, by name, phone or email, for ticking one by one. */
+  searchPeople: async (q: string, limit = 20): Promise<MailPerson[]> => {
+    const like = `%${q.trim()}%`;
+    return prisma.$queryRaw<Row[]>`
+      SELECT u.id AS "userId", ${ADDRESS} AS email, NULLIF(TRIM(u.name), '') AS name, (d.id IS NOT NULL) AS "isDriver"
+      FROM "User" u LEFT JOIN "Driver" d ON d."userId" = u.id
+      WHERE ${VISIBLE} AND ${ADDRESS} IS NOT NULL
+        AND (u.name ILIKE ${like} OR u.email ILIKE ${like} OR u."contactEmail" ILIKE ${like} OR u.phone ILIKE ${like} OR u.username ILIKE ${like})
+      ORDER BY u.name ASC NULLS LAST
+      LIMIT ${Math.min(Math.max(limit, 1), 50)}
+    `;
+  },
+
+  createSend: async (input: { box: string; subject: string; text: string; byName: string; byId: string | null; people: Array<{ email: string; name: string | null; userId: string | null }> }) => {
+    const people = [...new Map(input.people.map((p) => [p.email.trim().toLowerCase(), { ...p, email: p.email.trim().toLowerCase() }])).values()];
+    return prisma.$transaction(async (tx) => {
+      const send = await tx.mailBulkSend.create({ data: { box: input.box, subject: input.subject, text: input.text, total: people.length, byName: input.byName, byId: input.byId } });
+      for (let i = 0; i < people.length; i += 1000) {
+        await tx.mailBulkRecipient.createMany({ data: people.slice(i, i + 1000).map((p) => ({ sendId: send.id, email: p.email, name: p.name, userId: p.userId })), skipDuplicates: true });
+      }
+      return send;
+    }, { timeout: 60_000 });
+  },
+
+  listSends: (box: string, limit = 20) =>
+    prisma.mailBulkSend.findMany({ where: { box }, orderBy: { createdAt: 'desc' }, take: limit, select: { id: true, subject: true, total: true, sent: true, failed: true, status: true, pausedReason: true, nextAt: true, byName: true, createdAt: true, doneAt: true } }),
+
+  failedOf: (box: string, sendId: string) =>
+    prisma.mailBulkRecipient.findMany({ where: { sendId, status: 'FAILED', send: { box } }, orderBy: { email: 'asc' }, take: 500, select: { email: true, name: true, error: true } }),
+
+  /** Stop a send: the people not sent yet stay WAITING and never go. */
+  stop: async (box: string, sendId: string): Promise<boolean> => {
+    const out = await prisma.mailBulkSend.updateMany({ where: { id: sendId, box, status: 'SENDING' }, data: { status: 'STOPPED', doneAt: new Date(), pausedReason: null } });
+    return out.count > 0;
+  },
+
+  // ---- the worker ----
+
+  /** The send whose turn it is: oldest first, not waiting on a pause. */
+  nextSend: () => prisma.mailBulkSend.findFirst({ where: { status: 'SENDING', nextAt: { lte: new Date() } }, orderBy: { createdAt: 'asc' } }),
+
+  /**
+   * The next batch: one cut off halfway (claimed over `staleMs` ago) goes again whole under its own key; else up to
+   * `size` waiting people are claimed under a new key. Rows are locked as they are claimed, so two processes never
+   * take the same person.
+   */
+  claimBatch: async (sendId: string, size: number, staleMs: number): Promise<{ key: string; rows: Array<{ id: string; email: string; name: string | null; attempts: number }> } | null> => {
+    const stale = await prisma.$queryRaw<Array<{ batchKey: string }>>`
+      SELECT "batchKey" FROM "MailBulkRecipient"
+      WHERE "sendId" = ${sendId} AND status = 'SENDING' AND "claimedAt" < ${new Date(Date.now() - staleMs)}
+      LIMIT 1
+    `;
+    if (stale[0]?.batchKey) {
+      const key = stale[0].batchKey;
+      const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number }>>`
+        UPDATE "MailBulkRecipient" SET "claimedAt" = NOW(), attempts = attempts + 1
+        WHERE "sendId" = ${sendId} AND "batchKey" = ${key} AND status = 'SENDING'
+        RETURNING id, email, name, attempts
+      `;
+      return rows.length ? { key, rows: rows.sort((a, b) => a.email.localeCompare(b.email)) } : null;
+    }
+    const key = randomUUID();
+    const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number }>>`
+      UPDATE "MailBulkRecipient" SET status = 'SENDING', "batchKey" = ${key}, "claimedAt" = NOW(), attempts = attempts + 1
+      WHERE id IN (
+        SELECT id FROM "MailBulkRecipient" WHERE "sendId" = ${sendId} AND status = 'WAITING'
+        ORDER BY email LIMIT ${size} FOR UPDATE SKIP LOCKED
+      )
+      RETURNING id, email, name, attempts
+    `;
+    return rows.length ? { key, rows: rows.sort((a, b) => a.email.localeCompare(b.email)) } : null;
+  },
+
+  markSent: async (sendId: string, sent: Array<{ id: string; resendId: string | null }>) => {
+    if (!sent.length) return;
+    await prisma.$transaction(async (tx) => {
+      let n = 0;
+      for (const s of sent) {
+        const out = await tx.mailBulkRecipient.updateMany({ where: { id: s.id, status: 'SENDING' }, data: { status: 'SENT', resendId: s.resendId, sentAt: new Date(), error: null } });
+        n += out.count;
+      }
+      if (n) await tx.mailBulkSend.update({ where: { id: sendId }, data: { sent: { increment: n }, pausedReason: null } });
+    });
+  },
+
+  markFailed: async (sendId: string, failed: Array<{ id: string; error: string }>) => {
+    if (!failed.length) return;
+    await prisma.$transaction(async (tx) => {
+      let n = 0;
+      for (const f of failed) {
+        const out = await tx.mailBulkRecipient.updateMany({ where: { id: f.id, status: 'SENDING' }, data: { status: 'FAILED', error: f.error.slice(0, 300) } });
+        n += out.count;
+      }
+      if (n) await tx.mailBulkSend.update({ where: { id: sendId }, data: { failed: { increment: n } } });
+    });
+  },
+
+  /** Nothing was sent (a limit): back in the queue, and the send waits until `until`. */
+  putBack: async (sendId: string, ids: string[], until: Date, reason: string | null) => {
+    await prisma.$transaction([
+      prisma.mailBulkRecipient.updateMany({ where: { id: { in: ids }, status: 'SENDING' }, data: { status: 'WAITING', batchKey: null, claimedAt: null } }),
+      prisma.mailBulkSend.update({ where: { id: sendId }, data: { nextAt: until, pausedReason: reason } }),
+    ]);
+  },
+
+  /** Try this batch again later under the same key (Resend did not answer). */
+  later: (sendId: string, until: Date) => prisma.mailBulkSend.update({ where: { id: sendId }, data: { nextAt: until } }),
+
+  /** DONE once nobody is waiting or in a batch. */
+  finishIfDone: async (sendId: string): Promise<boolean> => {
+    const left = await prisma.mailBulkRecipient.count({ where: { sendId, status: { in: ['WAITING', 'SENDING'] } } });
+    if (left > 0) return false;
+    const out = await prisma.mailBulkSend.updateMany({ where: { id: sendId, status: 'SENDING' }, data: { status: 'DONE', doneAt: new Date(), pausedReason: null } });
+    return out.count > 0;
+  },
+};

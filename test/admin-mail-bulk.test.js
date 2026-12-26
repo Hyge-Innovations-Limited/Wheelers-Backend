@@ -1,0 +1,240 @@
+/**
+ * Admin Mail to many people (Timi, 26 Dec 2026): the CSV, who is picked, {name}, the background sender against a fake
+ * Resend, and the database side on the local database.
+ *
+ *   npm run build && node scripts/run-with-env.cjs node --test --test-concurrency=1 --test-force-exit test/admin-mail-bulk.test.js
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('crypto');
+const bulk = require('../apps/api-gateway/dist/mail/bulk.js');
+const { prisma, mailBulkClient } = require('../packages/db/dist/index.js');
+
+// ---- the CSV ----
+
+test('CSV: a header row says which column is which; BOM, quotes, blank lines and mailto: are fine', () => {
+  const csv = '\uFEFFName,Email\r\n"Obi, Ada",ADA@Example.com\r\n\r\nTayo,mailto:tayo@example.com\nNo Email,\n,not-an-email\n';
+  const out = bulk.parseCsv(csv);
+  assert.deepEqual(out.rows.map((r) => [r.email, r.name]), [['ada@example.com', 'Obi, Ada'], ['tayo@example.com', 'Tayo']]);
+  assert.deepEqual(out.skipped.map((s) => s.reason), ['No email on this line.', 'Not an email address.']);
+  assert.equal(out.skipped[0].line, 5);
+});
+
+test('CSV: no header, semicolons or tabs, email in any column, name optional', () => {
+  assert.deepEqual(bulk.parseCsv('bola@example.org;Bola Ade\nkemi@example.org').rows.map((r) => [r.email, r.name]), [['bola@example.org', 'Bola Ade'], ['kemi@example.org', null]]);
+  assert.deepEqual(bulk.parseCsv('Femi\tfemi@example.org').rows.map((r) => [r.email, r.name]), [['femi@example.org', 'Femi']]);
+  assert.deepEqual(bulk.parseCsv('one@example.org\ntwo@example.org').rows.map((r) => r.email), ['one@example.org', 'two@example.org']);
+});
+
+// ---- the page's choices ----
+
+test('the selection is checked, never trusted', () => {
+  assert.equal(bulk.readSelection({}), 'Pick who it goes to: a group, people, or a CSV.');
+  assert.equal(bulk.readSelection({ filter: { role: 'admins' } }), 'Pick drivers, riders or everyone.');
+  assert.equal(bulk.readSelection({ filter: { role: 'all', joinedFrom: '26/12/2026' } }), 'The "joined from" date is not a date.');
+  assert.equal(bulk.readSelection({ filter: { role: 'all', joinedFrom: '2026-12-20', joinedTo: '2026-12-01' } }), 'The "joined from" date is after the "joined to" date.');
+  assert.equal(bulk.readSelection({ csv: 'x'.repeat(1_000_001) }), 'That file is over 1 MB. Split it in two.');
+  // Papers only mean something for drivers; an unknown device is dropped.
+  assert.deepEqual(bulk.readSelection({ filter: { role: 'rider', papers: 'verified', device: 'fridge' } }), { filter: { role: 'rider' }, picked: [], csv: null });
+  assert.deepEqual(bulk.readSelection({ filter: { role: 'driver', papers: 'none', device: 'ios', joinedFrom: '2026-12-01' }, picked: [' A@B.co ', 3] }),
+    { filter: { role: 'driver', papers: 'none', device: 'ios', joinedFrom: '2026-12-01' }, picked: ['a@b.co'], csv: null });
+});
+
+test('who it goes to: each address once; group, then ticked, then CSV; a user in the CSV gets their own name', async () => {
+  const users = [
+    { userId: 'u1', email: 'ada@example.com', name: 'Ada Obi', isDriver: true },
+    { userId: 'u2', email: 'tayo@example.com', name: 'Tayo', isDriver: false },
+    { userId: 'u3', email: 'broken@', name: 'Broken', isDriver: false },
+  ];
+  const store = {
+    peopleFor: async (f) => users.filter((u) => f.role === 'all' || (f.role === 'driver') === u.isDriver),
+    peopleByEmail: async (emails) => new Map(users.filter((u) => emails.includes(u.email)).map((u) => [u.email, u])),
+  };
+  const sel = { filter: { role: 'driver' }, picked: ['tayo@example.com', 'gone@example.com'], csv: 'email,name\nada@example.com,Someone Else\ntayo@example.com,\nnew@example.org,New Person\nbad' };
+  const out = await bulk.resolvePeople(sel, store);
+  assert.deepEqual(out.people.map((p) => [p.email, p.name, p.userId]), [['ada@example.com', 'Ada Obi', 'u1'], ['tayo@example.com', 'Tayo', 'u2'], ['new@example.org', 'New Person', null]]);
+  assert.deepEqual(out.skipped.map((s) => [s.value, s.reason]), [['bad', 'Not an email address.'], ['gone@example.com', 'Not a user any more.'], ['ada@example.com', 'Already in the list.'], ['tayo@example.com', 'Already in the list.']]);
+  assert.equal(out.tooMany, false);
+  const all = await bulk.resolvePeople({ filter: { role: 'all' }, picked: [], csv: null }, store);
+  assert.deepEqual(all.skipped.map((s) => s.reason), ["Broken's email is not a real address."]);
+  const many = await bulk.resolvePeople({ filter: null, picked: [], csv: Array.from({ length: 5001 }, (_, i) => `p${i}@example.org`).join('\n') }, { peopleFor: async () => [], peopleByEmail: async () => new Map() });
+  assert.equal(many.tooMany, true);
+});
+
+test('{name} is the first name, or "there"', () => {
+  assert.equal(bulk.personalize('Hi {name}, welcome. { NAME }!', 'Ada  Obi'), 'Hi Ada, welcome. Ada!');
+  assert.equal(bulk.personalize('Hi {name},', null), 'Hi there,');
+  assert.equal(bulk.personalize('No name here', 'Ada'), 'No name here');
+});
+
+// ---- the background sender, on a store in memory ----
+
+function memoryStore(people, sendOver = {}) {
+  const send = { id: 'send-1', box: 'support', subject: 'Hi {name}', text: 'Hello {name},\n\nNews.', status: 'SENDING', nextAt: new Date(0), sent: 0, failed: 0, pausedReason: null, ...sendOver };
+  const rows = people.map((email, i) => ({ id: `r${i}`, email, name: i % 2 ? `Person ${i}` : null, status: 'WAITING', batchKey: null, claimedAt: null, attempts: 0 }));
+  let clock = Date.now();
+  const store = {
+    send, rows, tick: (ms) => { clock += ms; },
+    nextSend: async () => (send.status === 'SENDING' && send.nextAt.getTime() <= clock ? send : null),
+    claimBatch: async (_id, size, staleMs) => {
+      const stale = rows.find((r) => r.status === 'SENDING' && r.claimedAt < clock - staleMs);
+      if (stale) {
+        const mine = rows.filter((r) => r.status === 'SENDING' && r.batchKey === stale.batchKey);
+        mine.forEach((r) => { r.claimedAt = clock; r.attempts += 1; });
+        return { key: stale.batchKey, rows: mine.map((r) => ({ ...r })) };
+      }
+      const take = rows.filter((r) => r.status === 'WAITING').sort((a, b) => a.email.localeCompare(b.email)).slice(0, size);
+      if (!take.length) return null;
+      const key = randomUUID();
+      take.forEach((r) => { r.status = 'SENDING'; r.batchKey = key; r.claimedAt = clock; r.attempts += 1; });
+      return { key, rows: take.map((r) => ({ ...r })) };
+    },
+    markSent: async (_id, list) => { for (const s of list) { const r = rows.find((x) => x.id === s.id); if (r.status === 'SENDING') { r.status = 'SENT'; r.resendId = s.resendId; send.sent += 1; } } },
+    markFailed: async (_id, list) => { for (const f of list) { const r = rows.find((x) => x.id === f.id); if (r.status === 'SENDING') { r.status = 'FAILED'; r.error = f.error; send.failed += 1; } } },
+    putBack: async (_id, ids, until, reason) => { rows.filter((r) => ids.includes(r.id) && r.status === 'SENDING').forEach((r) => { r.status = 'WAITING'; r.batchKey = null; }); send.nextAt = until; send.pausedReason = reason; },
+    later: async (_id, until) => { send.nextAt = until; },
+    finishIfDone: async () => { if (rows.some((r) => r.status === 'WAITING' || r.status === 'SENDING')) return false; send.status = 'DONE'; return true; },
+  };
+  return { store, now: () => new Date(clock) };
+}
+
+function fakeResend(answer) {
+  const calls = [];
+  const fetchFn = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ path: new URL(url).pathname, key: init.headers['Idempotency-Key'], body });
+    const out = answer(new URL(url).pathname, body, calls.length);
+    return new Response(JSON.stringify(out.json ?? {}), { status: out.status ?? 200 });
+  };
+  return { calls, fetchFn };
+}
+
+test('sender: 150 people go in two batches, each their own email with their own name, then DONE', async () => {
+  const people = Array.from({ length: 150 }, (_, i) => `p${String(i).padStart(3, '0')}@example.org`);
+  const { store, now } = memoryStore(people);
+  const resend = fakeResend((path, body) => ({ json: { data: body.map((_, i) => ({ id: `re_${i}` })) } }));
+  const deps = { store, resendApiKey: 'k', fetchFn: resend.fetchFn, now };
+  assert.equal(await bulk.runBulkOnce(deps), 'sent');
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(await bulk.runBulkOnce(deps), 'idle');
+  assert.deepEqual(resend.calls.map((c) => [c.path, c.body.length]), [['/emails/batch', 100], ['/emails/batch', 50]]);
+  const first = resend.calls[0].body[1];
+  assert.deepEqual(first.to, ['"Person 1" <p001@example.org>']);
+  assert.equal(first.from, '"Wheelers Support" <support@wheelersng.com>');
+  assert.equal(first.reply_to, 'support@wheelersng.com');
+  assert.equal(first.subject, 'Hi Person');
+  assert.match(first.text, /^Hello Person,/);
+  assert.equal(resend.calls[0].body[0].subject, 'Hi there');
+  assert.ok(resend.calls.every((c) => c.body.every((e) => e.to.length === 1)), 'one person in To, always');
+  assert.equal(store.send.sent, 150);
+  assert.equal(store.send.status, 'DONE');
+});
+
+test('sender: Resend\'s limit puts the batch back and waits an hour, then carries on', async () => {
+  const { store, now } = memoryStore(['a@example.org', 'b@example.org']);
+  let limited = true;
+  const resend = fakeResend((path, body) => (limited ? { status: 429, json: { name: 'daily_quota_exceeded', message: 'You have reached your daily email sending quota.' } } : { json: { data: body.map(() => ({ id: 're' })) } }));
+  const deps = { store, resendApiKey: 'k', fetchFn: resend.fetchFn, now };
+  assert.equal(await bulk.runBulkOnce(deps), 'paused');
+  assert.match(store.send.pausedReason, /limit/);
+  assert.ok(store.rows.every((r) => r.status === 'WAITING'));
+  assert.equal(await bulk.runBulkOnce(deps), 'idle', 'it waits');
+  store.tick(60 * 60_000 + 1); limited = false;
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(store.send.sent, 2);
+});
+
+test('sender: no answer from Resend sends the same batch again under the same key, so nobody gets two', async () => {
+  const { store, now } = memoryStore(['a@example.org', 'b@example.org']);
+  let down = true;
+  const resend = fakeResend((path, body) => (down ? { status: 503, json: { message: 'down' } } : { json: { data: body.map(() => ({ id: 're' })) } }));
+  const deps = { store, resendApiKey: 'k', fetchFn: resend.fetchFn, now };
+  assert.equal(await bulk.runBulkOnce(deps), 'later');
+  assert.ok(store.rows.every((r) => r.status === 'SENDING'));
+  store.tick(61_000); down = false;
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(resend.calls[0].key, resend.calls[1].key);
+  assert.deepEqual(resend.calls[0].body, resend.calls[1].body);
+});
+
+test('sender: a batch Resend refuses goes one by one, so only the bad address fails; 5 tries with no answer is a failure', async () => {
+  const { store, now } = memoryStore(['bad@example.org', 'good@example.org']);
+  const resend = fakeResend((path, body) => (path === '/emails/batch' ? { status: 422, json: { name: 'validation_error', message: 'Invalid `to` field.' } } : body.to[0].includes('bad@') ? { status: 422, json: { message: 'Invalid `to` field.' } } : { json: { id: 're_good' } }));
+  assert.equal(await bulk.runBulkOnce({ store, resendApiKey: 'k', fetchFn: resend.fetchFn, now }), 'done');
+  assert.deepEqual(store.rows.map((r) => [r.email, r.status, r.error ?? null]), [['bad@example.org', 'FAILED', 'Invalid `to` field.'], ['good@example.org', 'SENT', null]]);
+  assert.equal(new Set(resend.calls.filter((c) => c.path === '/emails').map((c) => c.key)).size, 2, 'a key per person');
+
+  const tired = memoryStore(['x@example.org']);
+  const never = fakeResend(() => ({ status: 500, json: {} }));
+  const deps = { store: tired.store, resendApiKey: 'k', fetchFn: never.fetchFn, now: tired.now };
+  for (let i = 0; i < 5; i += 1) { assert.equal(await bulk.runBulkOnce(deps), 'later'); tired.store.tick(61_000); }
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(tired.store.rows[0].status, 'FAILED');
+  assert.equal(never.calls.length, 5);
+});
+
+test('sender: no Resend key, nothing happens', async () => {
+  const { store, now } = memoryStore(['a@example.org']);
+  assert.equal(await bulk.runBulkOnce({ store, resendApiKey: undefined, now }), 'idle');
+});
+
+// ---- the database side, on the local database ----
+
+test('database: filters pick the right people, hidden accounts never; claims never overlap; DONE at the end', async () => {
+  const tag = randomUUID().slice(0, 8);
+  const mk = (n, extra = {}) => prisma.user.create({ data: { privyDid: `bulk-${tag}-${n}`, phone: `+2349${String(Date.now()).slice(-8)}${n}`, name: `Bulk ${n} ${tag}`, ...extra } });
+  const rider = await mk(1, { email: `rider-${tag}@example.org` });
+  const typed = await mk(2, { contactEmail: `Typed-${tag}@Example.org ` });
+  const hidden = await mk(3, { email: `hidden-${tag}@example.org`, hiddenFromAdmin: true });
+  const driverUser = await mk(4, { email: `driver-${tag}@example.org`, role: 'DRIVER' });
+  const driver = await prisma.driver.create({ data: { userId: driverUser.id, kycStatus: 'APPROVED' } });
+  const ids = [rider.id, typed.id, hidden.id, driverUser.id];
+  let sendId = null;
+  try {
+    const mine = (list) => list.filter((p) => p.email.includes(tag)).map((p) => p.email).sort();
+    const everyone = await mailBulkClient.peopleFor({ role: 'all', joinedFrom: '2000-01-01' }, 10_000);
+    assert.deepEqual(mine(everyone), [`driver-${tag}@example.org`, `rider-${tag}@example.org`, `typed-${tag}@example.org`].sort());
+    assert.deepEqual(mine(await mailBulkClient.peopleFor({ role: 'driver' }, 10_000)), [`driver-${tag}@example.org`]);
+    assert.deepEqual(mine(await mailBulkClient.peopleFor({ role: 'driver', papers: 'verified' }, 10_000)), [`driver-${tag}@example.org`]);
+    assert.deepEqual(mine(await mailBulkClient.peopleFor({ role: 'driver', papers: 'none' }, 10_000)), []);
+    assert.deepEqual(mine(await mailBulkClient.peopleFor({ role: 'rider' }, 10_000)), [`rider-${tag}@example.org`, `typed-${tag}@example.org`].sort());
+    assert.deepEqual(mine(await mailBulkClient.peopleFor({ role: 'all', joinedTo: '2000-01-01' }, 10_000)), []);
+    const found = await mailBulkClient.peopleByEmail([`TYPED-${tag}@example.org`, `hidden-${tag}@example.org`]);
+    assert.deepEqual([...found.keys()], [`typed-${tag}@example.org`]);
+    assert.equal(found.get(`typed-${tag}@example.org`).userId, typed.id);
+    assert.deepEqual(mine(await mailBulkClient.searchPeople(tag)), [`driver-${tag}@example.org`, `rider-${tag}@example.org`, `typed-${tag}@example.org`].sort());
+
+    const people = Array.from({ length: 250 }, (_, i) => ({ email: `p${i}-${tag}@example.org`, name: null, userId: null }));
+    const send = await mailBulkClient.createSend({ box: 'support', subject: 's', text: 't', byName: 'Test', byId: null, people: [...people, people[0]] });
+    sendId = send.id;
+    assert.equal(await prisma.mailBulkRecipient.count({ where: { sendId } }), 250, 'a repeated address is kept once');
+    const [a, b] = await Promise.all([mailBulkClient.claimBatch(sendId, 100, 60_000), mailBulkClient.claimBatch(sendId, 100, 60_000)]);
+    assert.equal(a.rows.length + b.rows.length, 200);
+    assert.equal(new Set([...a.rows, ...b.rows].map((r) => r.id)).size, 200, 'two processes never take the same person');
+    await mailBulkClient.markSent(sendId, a.rows.map((r) => ({ id: r.id, resendId: 're' })));
+    await mailBulkClient.markFailed(sendId, b.rows.map((r) => ({ id: r.id, error: 'bad' })));
+    assert.equal(await mailBulkClient.finishIfDone(sendId), false);
+    const c = await mailBulkClient.claimBatch(sendId, 100, 60_000);
+    assert.equal(c.rows.length, 50);
+    // Cut off: claimed long ago, never marked. The same batch comes back under the same key.
+    await prisma.mailBulkRecipient.updateMany({ where: { sendId, batchKey: c.key }, data: { claimedAt: new Date(Date.now() - 120_000) } });
+    const again = await mailBulkClient.claimBatch(sendId, 100, 60_000);
+    assert.equal(again.key, c.key);
+    assert.equal(again.rows.length, 50);
+    assert.equal(again.rows[0].attempts, 2);
+    await mailBulkClient.markSent(sendId, again.rows.map((r) => ({ id: r.id, resendId: 're' })));
+    assert.equal(await mailBulkClient.claimBatch(sendId, 100, 60_000), null);
+    assert.equal(await mailBulkClient.finishIfDone(sendId), true);
+    const [row] = await mailBulkClient.listSends('support', 1);
+    assert.deepEqual([row.status, row.sent, row.failed, row.total], ['DONE', 150, 100, 250]);
+    assert.equal((await mailBulkClient.failedOf('support', sendId)).length, 100);
+    assert.equal((await mailBulkClient.failedOf('hello', sendId)).length, 0, 'another box sees none of it');
+    assert.equal(await mailBulkClient.stop('support', sendId), false, 'a finished send cannot be stopped');
+  } finally {
+    if (sendId) await prisma.mailBulkSend.delete({ where: { id: sendId } }).catch(() => undefined);
+    await prisma.driver.delete({ where: { id: driver.id } }).catch(() => undefined);
+    await prisma.user.deleteMany({ where: { id: { in: ids } } }).catch(() => undefined);
+  }
+});
+
+test.after(async () => { await prisma.$disconnect(); });

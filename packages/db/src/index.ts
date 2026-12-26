@@ -166,3 +166,5 @@ export {
 } from '@prisma/client';
 export { userDeviceClient, deviceKey, type DeviceReport } from './clients/user-device.client';
 export { groupTripClient, NOT_GROUP_TRIP, type SeatToBook, type BookSeatsResult } from './clients/group-trip.client';
+export { mailBulkClient } from './clients/mail-bulk.client';
+export type { MailPeopleFilter, MailPerson } from './clients/mail-bulk.client';
