@@ -108,6 +108,7 @@ import { premblyConfigFromEnv } from "./verification/prembly";
 import { handleDriverPhoneRoute } from "./http/driver-phone.route";
 import { handleSupportChatRoute } from "./http/support-chat.route";
 import { startPaperReminderJob } from "./drivers/paper-notify";
+import { startLifecycleJob } from "./lifecycle/job";
 import { ridePageCsp } from "./http/ride-page-csp";
 import { eventsPageCsp } from "./events/page-csp";
 import { createDriverPhotoResolver, setDriverPhotoResolver } from "./drivers/driver-photo";
@@ -3393,6 +3394,8 @@ async function bootstrap(): Promise<void> {
   // Rain at each zone every 15 minutes, for pricing (needs the Weather API enabled on the Google key).
   const stopWeatherJob = startWeatherJob(redisCommandClient, gatewayEnv.GOOGLE_MAPS_API_KEY, leader.isLeader);
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());
+  // Mr James's in-app messages (26 Dec 2026): LIFECYCLE_MESSAGES off (default) | preview | on; every 5 minutes, one process.
+  const stopLifecycleJob = startLifecycleJob({ publisher }, leader.isLeader);
   // Face checks past their 2 minutes end (the ride goes back to the search); frames older than 30 days are deleted.
   const faceSweep = setInterval(() => {
     void leader.isLeader().then((lead) => (lead ? sweepFaceChecks(faceChecks) : null)).catch((error) => console.warn('[face-check] sweep failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -3513,6 +3516,7 @@ async function bootstrap(): Promise<void> {
     stopMailBulkJob();
     stopWeatherJob();
     stopPaperReminders();
+    stopLifecycleJob();
     stopPricingSync();
     stopHealthJobs();
     await leader.release();

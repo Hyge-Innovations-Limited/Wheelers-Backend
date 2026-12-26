@@ -3239,3 +3239,16 @@ model MailBulkRecipient {
   @@unique([sendId, email])
   @@index([sendId, status])
 }
+
+/// One row per in-app message from Mr James's library (Timi, 26 Dec 2026: "do mr james msg"), sent to a driver or
+/// rider when their moment comes: approved but never online, back after a few days, first ride done… The key says
+/// which; the rows say what was already sent, so nothing is sent twice too soon.
+model LifecycleMessage {
+  id     String   @id @default(uuid())
+  userId String
+  key    String
+  sentAt DateTime @default(now())
+
+  @@index([userId, sentAt])
+  @@index([key, sentAt])
+}

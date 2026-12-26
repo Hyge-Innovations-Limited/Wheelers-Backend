@@ -3,6 +3,7 @@ import { driverClient } from '@wheleers/db';
 import type { NotificationEvent } from '@wheleers/kafka-schemas';
 import { textDriver } from '../sms/driver-sms';
 import { KYC_FIELD_LABELS, type KycField } from './kyc-fields';
+import { APPROVED_MESSAGE } from '../lifecycle/messages';
 
 export type KycNotifyDeps = {
   publisher?: { publishNotificationEvent(event: NotificationEvent): Promise<void> };
@@ -24,9 +25,10 @@ export async function notifyKycDecision(deps: KycNotifyDeps, driverId: string, d
   if (!driver) return;
   const timestamp = new Date().toISOString();
 
-  const title = decision.outcome === 'APPROVED' ? "You're approved" : 'Your verification needs a fix';
+  // The approval words are Mr James's (lifecycle/messages.ts, 26 Dec 2026).
+  const title = decision.outcome === 'APPROVED' ? APPROVED_MESSAGE.title : 'Your verification needs a fix';
   const body = decision.outcome === 'APPROVED'
-    ? 'Welcome to Wheelers. Go online and start taking rides.'
+    ? APPROVED_MESSAGE.body
     : decision.fields.length === 1
       ? `Please send your ${KYC_FIELD_LABELS[decision.fields[0]!].toLowerCase()} again. Everything else is approved.`
       : `Please fix ${decision.fields.length} items. Open the app to see what to send again.`;
