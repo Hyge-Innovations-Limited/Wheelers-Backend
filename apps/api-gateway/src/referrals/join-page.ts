@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { createHash, randomBytes } from "crypto";
-import { referralClient } from "@wheleers/db";
+import { campaignCodeClient, referralClient } from "@wheleers/db";
 import { clientIp } from "../utils/client-ip";
 
 /**
@@ -104,15 +104,16 @@ const escapeHtml = (text: string) =>
 /**
  * The page a friend sees: the code, Open Wheelers, and the two stores. On a
  * phone it moves on by itself (Android: the app or Google Play; iPhone: the
- * App Store app); the buttons stay for when it cannot.
+ * App Store app); the buttons stay for when it cannot. A code Wheelers owns
+ * (GENZFEST, on a poster) is "Your code": no friend gave it (Timi, 26 Dec 2026).
  */
-export function joinPageHtml(code: string, phone: Phone, nonce: string): string {
+export function joinPageHtml(code: string, phone: Phone, nonce: string, wheelersCode = false): string {
   const android = phone === "android";
   const shown = escapeHtml(code);
   const open = escapeHtml(openAppHref(code, android));
   const next = android ? openAppHref(code, true) : phone === "ios" ? APP_STORE_APP_URL : "";
   const codeBlock = code
-    ? `<div class="box"><small>Your friend's code</small><b id="code">${shown}</b><button id="copy" type="button">Copy code</button></div>`
+    ? `<div class="box"><small>${wheelersCode ? "Your code" : "Your friend's code"}</small><b id="code">${shown}</b><button id="copy" type="button">Copy code</button></div>`
     : "";
   const after = code ? `<p class="sm">After you install, enter ${shown} when you sign up.</p>` : "";
   return `<!doctype html>
@@ -165,6 +166,8 @@ export async function handleReferralJoinRoute(
     // Not kept: they can still be counted by typing the code.
     await keepInviteTap(deps.redisClient, inviteTapKey(ip, deps.secret), code).catch(() => undefined);
   }
+  // One of Wheelers' own codes? Only the label differs; a lookup that fails leaves the page as it was.
+  const wheelersCode = code ? await campaignCodeClient.isOne(code).catch(() => false) : false;
   const nonce = randomBytes(16).toString("base64");
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -175,7 +178,7 @@ export async function handleReferralJoinRoute(
     "Content-Security-Policy",
     `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   );
-  res.end(joinPageHtml(code, phone, nonce));
+  res.end(joinPageHtml(code, phone, nonce, wheelersCode));
 }
 
 /**

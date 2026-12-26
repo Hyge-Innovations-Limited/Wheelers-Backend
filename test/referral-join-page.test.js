@@ -9,7 +9,7 @@ const test = require('node:test');
 const http = require('node:http');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { prisma, referralClient } = require('@wheleers/db');
+const { prisma, referralClient, campaignCodeClient } = require('@wheleers/db');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 const {
   referralAppLink, joinCodeOf, openAppHref, handleReferralJoinRoute, handleInviteMatchRoute, playStoreUrl,
@@ -105,6 +105,32 @@ test('the page shows the code, opens the app for each phone, and names both stor
     assert.ok(none.includes('href="wheelersdriver://"'));
   } finally {
     server.close();
+  }
+});
+
+test("a code Wheelers owns (GENZFEST on a poster) is \"Your code\", on or off; a friend's code and no code read as before", async () => {
+  const ours = `GZ${randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  await campaignCodeClient.mint(ours, 'join page test');
+  const server = await serve((req, res) => handleReferralJoinRoute(req, res, req.url.slice('/join/'.length)));
+  const page = async (code, ua = IPHONE) => (await fetch(`${server.url}/join/${code}`, { headers: { 'user-agent': ua } })).text();
+  try {
+    for (const ua of [IPHONE, ANDROID, '']) {
+      const html = await page(ours.toLowerCase(), ua);
+      assert.ok(html.includes(`<small>Your code</small><b id="code">${ours}</b>`), `Your code, for "${ua}"`);
+      assert.ok(!html.includes('friend'), 'no friend on it');
+      assert.ok(html.includes(`enter ${ours} when you sign up`), 'the rest of the page is the same');
+    }
+    await campaignCodeClient.setActive(ours, false);
+    assert.ok((await page(ours)).includes('<small>Your code</small>'), 'switched off: still ours');
+
+    const friends = await page('TIMI');
+    assert.ok(friends.includes('<small>Your friend&#39;s code</small><b id="code">TIMI</b>') || friends.includes(`<small>Your friend's code</small><b id="code">TIMI</b>`));
+    assert.ok(!friends.includes('<small>Your code</small>'));
+    const none = await page('%3Cb%3E');
+    assert.ok(!none.includes('<small>'), 'no code, no label');
+  } finally {
+    server.close();
+    await prisma.campaignCode.deleteMany({ where: { code: ours } });
   }
 });
 
