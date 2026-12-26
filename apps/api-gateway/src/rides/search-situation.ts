@@ -9,7 +9,7 @@ import type { RedisClient } from '../redis/client';
  * The same facts on the app, the ride page and WhatsApp:
  *
  *   looking    the first seconds: nothing known yet (screens keep "Finding drivers")
- *   none_near  the request reached no driver: "No drivers near you right now"
+ *   none_near  the request reached no driver: "Our drivers are busy at the moment" (Timi, 26 Dec 2026: was "No drivers near you right now")
  *   on_trips   it reached only drivers finishing a trip close by
  *   waiting    drivers have it, no answer yet
  *   passed     most drivers who answered said no, and the price is under the usual one
@@ -94,13 +94,13 @@ export function searchSituationFor(f: SituationFacts): SearchSituation {
   }
 
   if (f.driversNotified <= 0) {
-    if (f.runningMs !== null && f.runningMs < LOOKING_MS) return { ...base, kind: 'looking', title: '', line: '', endTitle: 'No drivers came online near you.' };
+    if (f.runningMs !== null && f.runningMs < LOOKING_MS) return { ...base, kind: 'looking', title: '', line: '', endTitle: 'Our drivers are busy at the moment.' };
     return {
       ...base,
       kind: 'none_near',
-      title: 'No drivers near you right now',
+      title: 'Our drivers are busy at the moment',
       line: 'We’ll keep looking and send it to the first driver who comes online near you.',
-      endTitle: 'No drivers came online near you.',
+      endTitle: 'Our drivers are busy at the moment.',
     };
   }
 

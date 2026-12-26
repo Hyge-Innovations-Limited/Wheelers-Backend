@@ -68,11 +68,11 @@ const facts = (over = {}) => ({ driversNotified: 0, finishing: 0, declined: 0, o
 test('nobody reached: "No drivers near you right now", never a price; the first seconds say nothing yet', () => {
   const none = searchSituationFor(facts());
   assert.equal(none.kind, 'none_near');
-  assert.equal(none.title, 'No drivers near you right now');
+  assert.equal(none.title, 'Our drivers are busy at the moment');
   assert.match(none.line, /keep looking/);
   assert.equal(none.suggestNgn, null);
   assert.deepEqual(none.retryNgn, []);
-  assert.equal(none.endTitle, 'No drivers came online near you.');
+  assert.equal(none.endTitle, 'Our drivers are busy at the moment.');
   const early = searchSituationFor(facts({ runningMs: LOOKING_MS - 1 }));
   assert.equal(early.kind, 'looking');
   assert.equal(early.title, '');
@@ -177,7 +177,7 @@ test('an app search that reached nobody ends with "No drivers came online near y
   const ended = toApp.find((m) => m.type === 'ride:bid_timeout' && m.userId === riderId);
   assert.ok(ended, 'the app is told');
   assert.equal(ended.payload.ended.kind, 'none_near');
-  assert.equal(ended.payload.ended.title, 'No drivers came online near you.');
+  assert.equal(ended.payload.ended.title, 'Our drivers are busy at the moment.');
   assert.deepEqual(ended.payload.ended.retryNgn, []);
 });
 

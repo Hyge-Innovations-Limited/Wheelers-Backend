@@ -247,7 +247,7 @@ test('2 · same, on the ride page: no chat message (the card was in the chat: un
   assert.equal(await holdOf(rr2.id), 'RELEASED');
   assert.equal(meta.messages().length, before + 1);
   // The timeout's message: this search reached no driver, so it says that (rides/search-situation.ts).
-  assert.match(JSON.stringify(meta.messages().at(-1)), /No drivers came online near you\. Nothing was charged\./);
+  assert.match(JSON.stringify(meta.messages().at(-1)), /Our drivers are busy at the moment\. Nothing was charged\./);
 });
 
 test('2 · an app rider hears ride:bid_timeout; another driver\'s booking in flight is left alone', async () => {
