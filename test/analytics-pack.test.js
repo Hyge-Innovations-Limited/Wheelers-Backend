@@ -145,3 +145,28 @@ test('the Studio\'s numbers come from the same rows as the download', async () =
   assert.ok(studio.table.some((r) => r.session_id === made.rides[0] && r.agreed_ngn === 3900));
   assert.equal(JSON.stringify(studio).includes('Adaeze'), false, 'no names');
 });
+
+// Timi, 26 Dec 2026: "dim driver doesn't bring full driver data under powerbi folder". The dimensions are everyone,
+// not only the people of the period; test and staff accounts are in none of them.
+test('the pack\'s dim_driver, dim_vehicle and dim_rider hold everyone, hidden accounts left out', async () => {
+  const idle = await person('DRIVER', 'Idle Pack-Test', null);
+  const idleDriver = await prisma.driver.create({ data: { userId: idle, kycStatus: 'PENDING', vehiclePlate: 'IDL-1' } });
+  const quiet = await person('RIDER', 'Quiet Pack-Test', null);
+  const hidden = await person('DRIVER', 'Hidden Pack-Test', null);
+  await prisma.user.update({ where: { id: hidden }, data: { hiddenFromAdmin: true } });
+  const hiddenDriver = await prisma.driver.create({ data: { userId: hidden, kycStatus: 'APPROVED' } });
+  const hiddenRider = await person('RIDER', 'Hidden Rider Pack-Test', null);
+  await prisma.user.update({ where: { id: hiddenRider }, data: { hiddenFromAdmin: true } });
+
+  // A day with none of their rides, bids or shifts.
+  const pack = await buildAnalyticsPack({ from: '2021-01-04', to: '2021-01-04' });
+  const ids = (name, col) => new Set(pack.tables.find((t) => t.name === name).rows.map((r) => r[col]));
+  const drivers = ids('dim_driver', 'driver_id');
+  const vehicles = ids('dim_vehicle', 'vehicle_id');
+  const riders = ids('dim_rider', 'rider_id');
+  assert.ok(drivers.has(idleDriver.id) && vehicles.has(idleDriver.id), 'a driver with nothing in the period is still in dim_driver and dim_vehicle');
+  assert.ok(riders.has(quiet), 'a rider with nothing in the period is still in dim_rider');
+  assert.ok(!drivers.has(hiddenDriver.id) && !vehicles.has(hiddenDriver.id) && !riders.has(hiddenRider), 'hidden accounts are in no dimension');
+  assert.ok(!riders.has(idle), 'a driver who never booked is not a rider');
+  await prisma.driver.deleteMany({ where: { id: { in: [idleDriver.id, hiddenDriver.id] } } });
+});

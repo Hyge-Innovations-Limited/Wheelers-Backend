@@ -57,14 +57,16 @@ export const userDeviceClient = {
 
   /** People's main system for the Users list (their most recent app or web device). */
   async platformsFor(userIds: string[]): Promise<Map<string, { platform: string | null; model: string | null; source: string }>> {
-    if (userIds.length === 0) return new Map();
-    const rows = await prisma.userDevice.findMany({
-      where: { userId: { in: userIds }, source: { in: ['app', 'web'] } },
-      orderBy: { lastSeenAt: 'desc' },
-      select: { userId: true, platform: true, model: true, source: true },
-    });
     const out = new Map<string, { platform: string | null; model: string | null; source: string }>();
-    for (const r of rows) if (!out.has(r.userId)) out.set(r.userId, { platform: r.platform, model: r.model, source: r.source });
+    // In pieces: a list of everyone (the Power BI pack) is past the database's limit on values in one query.
+    for (let i = 0; i < userIds.length; i += 10_000) {
+      const rows = await prisma.userDevice.findMany({
+        where: { userId: { in: userIds.slice(i, i + 10_000) }, source: { in: ['app', 'web'] } },
+        orderBy: { lastSeenAt: 'desc' },
+        select: { userId: true, platform: true, model: true, source: true },
+      });
+      for (const r of rows) if (!out.has(r.userId)) out.set(r.userId, { platform: r.platform, model: r.model, source: r.source });
+    }
     return out;
   },
 

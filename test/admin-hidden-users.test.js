@@ -104,3 +104,56 @@ test("hidden accounts are not counted in a period's new users and drivers, its s
     await prisma.driverShift.deleteMany({ where: { driverId: { in: shiftDrivers.map((d) => d.id) } } });
   }
 });
+
+// Timi, 26 Dec 2026: "the users we hide we shouldn't see them in dashboard as part of users", and the numbers must
+// agree: drivers are the people with a driver profile everywhere, riders everyone else, a replaced request is no ride.
+test('hidden accounts are in no active-people count, on-shift-now count or people table; drivers and riders split one way', async () => {
+  const { adminAnalyticsClient, lagosToday } = require('@wheleers/db');
+  const today = lagosToday();
+  const f = { from: today, to: today };
+  const rides = [];
+  const before = await adminAnalyticsClient.summary(f);
+  const overviewBefore = await adminMetricsClient.overview();
+  const realDriver = await driver('Active Real');
+  const fakeDriver = await driver('Active Fake', { hiddenFromAdmin: true });
+  // Signed up to drive, never made a driver profile: a rider on the Users page, so a rider here too.
+  const noProfile = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'DRIVER', name: `No Profile ${tag}` } });
+  made.push(noProfile.id);
+  const fakeRider = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: `Rider Fake ${tag}`, hiddenFromAdmin: true } });
+  made.push(fakeRider.id);
+  const [dReal, dFake] = await Promise.all([realDriver, fakeDriver].map((u) => prisma.driver.findUnique({ where: { userId: u.id } })));
+  await prisma.driver.updateMany({ where: { id: { in: [dReal.id, dFake.id] } }, data: { status: 'ONLINE', lastSeenAt: new Date() } });
+  const now = Date.now();
+  const ride = (riderId, driverId, extra = {}) => prisma.ride.create({ data: {
+    riderId, driverId, status: 'COMPLETED', paymentMethod: 'CASH', channel: 'WHATSAPP',
+    pickupLat: 6.5158, pickupLng: 3.3898, pickupAddress: 'Unilag', destLat: 6.5539, destLng: 3.388, destAddress: 'Onike',
+    fareEstimateNgn: 3000, agreedFareNgn: 3000, fareFinalNgn: 3000,
+    createdAt: new Date(now - 40 * 60_000), matchedAt: new Date(now - 38 * 60_000), completedAt: new Date(now - 5 * 60_000), ...extra,
+  } }).then((r) => { rides.push(r.id); return r; });
+  try {
+    await ride(noProfile.id, dReal.id);
+    await ride(fakeRider.id, dFake.id);
+    await ride(noProfile.id, null, { status: 'CANCELLED', cancelReason: 'Replaced by a newer request', cancelledAt: new Date(now - 39 * 60_000), matchedAt: null, completedAt: null });
+
+    const after = await adminAnalyticsClient.summary(f);
+    assert.equal(after.current.activeDrivers - before.current.activeDrivers, 1, 'the hidden driver drove, but is no active driver');
+    assert.equal(after.current.activeRiders - before.current.activeRiders, 1, 'the hidden rider rode, but is no active rider');
+    assert.equal(after.snapshot.driversOnShiftNow - before.snapshot.driversOnShiftNow, 1, 'on shift now');
+    assert.equal(after.current.newDrivers - before.current.newDrivers, 1, 'a driver profile makes a driver');
+    assert.equal(after.current.newRiders - before.current.newRiders, 1, 'no profile: a rider');
+    assert.equal(after.current.requests - before.current.requests, 2, 'the replaced request is not a second ride');
+
+    const overview = await adminMetricsClient.overview();
+    assert.equal(overview.users.riders - overviewBefore.users.riders, 1);
+    assert.equal(overview.drivers.total - overviewBefore.drivers.total, 1);
+    assert.equal(overview.rides.total - overviewBefore.rides.total, 2, 'the Overview counts the replaced request no more than the period does');
+    assert.equal(overview.users.riders + overview.drivers.total, overview.users.total, 'riders and drivers add up to the users');
+
+    const drivers = await adminAnalyticsClient.drivers(f, { q: tag, limit: 50 });
+    assert.deepEqual(drivers.items.map((d) => d.driverId), [dReal.id]);
+    const riders = await adminAnalyticsClient.riders(f, { q: tag, limit: 50 });
+    assert.deepEqual(riders.items.map((r) => r.riderId), [noProfile.id]);
+  } finally {
+    await prisma.ride.deleteMany({ where: { id: { in: rides } } });
+  }
+});

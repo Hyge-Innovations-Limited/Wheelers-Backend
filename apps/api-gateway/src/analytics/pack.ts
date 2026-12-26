@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { NOT_GROUP_TRIP, prisma, userDeviceClient } from '@wheleers/db';
+import { NOT_GROUP_TRIP, PLATFORM_USER_ID, prisma, userDeviceClient } from '@wheleers/db';
 import { PRICING_AREAS, holidayOn, pricingAreaOf, zoneFor } from '@wheleers/config';
 import type { AnalyticsFilters } from '@wheleers/db';
 
@@ -101,13 +101,17 @@ function parseCsv(text: string): { columns: string[]; rows: Row[] } {
   return { columns, rows: body.map((r) => Object.fromEntries(columns.map((c, i) => [c, value(r[i] ?? '')]))) };
 }
 
+/** A request replaced by a newer one is the same request: left out, as in every dashboard figure (ride_facts.superseded). */
+const NOT_SUPERSEDED = { OR: [{ cancelReason: null }, { cancelReason: { not: 'Replaced by a newer request' } }] };
+const REAL_RIDES = { AND: [NOT_GROUP_TRIP, NOT_SUPERSEDED] };
+
 export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'>, now = new Date()): Promise<AnalyticsPack> {
   const start = new Date(Date.parse(`${f.from}T00:00:00+01:00`));
   const end = new Date(Date.parse(`${f.to}T00:00:00+01:00`) + 86_400_000);
 
   const rides = await prisma.ride.findMany({
     // A group trip is the driver's job, not a ride: its riders' seats are the rides.
-    where: { createdAt: { gte: start, lt: end }, ...NOT_GROUP_TRIP },
+    where: { createdAt: { gte: start, lt: end }, ...REAL_RIDES },
     orderBy: { createdAt: 'asc' },
     select: {
       id: true, riderId: true, driverId: true, status: true, paymentMethod: true, channel: true, pricingVersion: true,
@@ -121,7 +125,7 @@ export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'
   });
   const rideIds = rides.map((r) => r.id);
   const rideById = new Map(rides.map((r) => [r.id, r]));
-  const riderIds = [...new Set(rides.map((r) => r.riderId))];
+  const periodRiderIds = [...new Set(rides.map((r) => r.riderId))];
 
   const [bids, feedback, calls, chats, weather, shifts, disputes, conversations] = await Promise.all([
     prisma.driverBid.findMany({ where: { rideId: { in: rideIds } }, orderBy: { createdAt: 'asc' } }),
@@ -133,18 +137,32 @@ export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'
     prisma.dispute.findMany({ where: { createdAt: { gte: start, lt: end } } }),
     prisma.supportConversation.findMany({ where: { createdAt: { gte: start, lt: end } }, select: { id: true, rideId: true, topic: true, status: true, createdAt: true, resolvedAt: true } }),
   ]);
-  const driverIds = [...new Set([...rides.map((r) => r.driverId), ...bids.map((b) => b.driverId), ...shifts.map((s) => s.driverId)].filter((x): x is string => Boolean(x)))];
-  const [drivers, riders] = await Promise.all([
-    prisma.driver.findMany({ where: { id: { in: driverIds } }, select: { id: true, kycStatus: true, rating: true, vehicleMake: true, vehicleModel: true, vehiclePlate: true, vehicleYear: true, userId: true, user: { select: { createdAt: true } } } }),
-    prisma.user.findMany({ where: { id: { in: riderIds } }, select: { id: true, createdAt: true } }),
+  // dim_driver, dim_vehicle and dim_rider hold everyone (Timi, 26 Dec 2026: "dim driver doesn't bring full driver
+  // data"), not only the people of these days, and their columns are over all time, not the period. Test and staff
+  // accounts (User.hiddenFromAdmin) are in no dimension; their rides and money stay in the facts, as on the dashboard.
+  const [allDrivers, bookings, firstBookings, riderGrades] = await Promise.all([
+    prisma.driver.findMany({ orderBy: { user: { createdAt: 'asc' } }, select: { id: true, kycStatus: true, rating: true, vehicleMake: true, vehicleModel: true, vehiclePlate: true, vehicleYear: true, userId: true, user: { select: { createdAt: true, hiddenFromAdmin: true } } } }),
+    prisma.ride.groupBy({ by: ['riderId', 'paymentMethod'], where: REAL_RIDES, _count: { _all: true } }),
+    prisma.ride.findMany({ where: REAL_RIDES, distinct: ['riderId'], orderBy: [{ riderId: 'asc' }, { createdAt: 'asc' }], select: { riderId: true, channel: true } }),
+    prisma.feedback.groupBy({ by: ['revieweeId'], where: { reviewerRole: 'DRIVER' }, _avg: { rating: true } }),
   ]);
-  const driverUserIds = drivers.map((d) => d.userId);
+  const drivers = allDrivers.filter((d) => !d.user.hiddenFromAdmin);
+  // Riders: everyone without a driver profile (as the Users page counts them), and every driver who has booked a ride.
+  const riders = await prisma.$queryRaw<Array<{ id: string; createdAt: Date }>>`
+    SELECT u.id, u."createdAt" FROM "User" u
+    WHERE u.id <> ${PLATFORM_USER_ID} AND u."hiddenFromAdmin" = false
+      AND (NOT EXISTS (SELECT 1 FROM "Driver" d WHERE d."userId" = u.id)
+           OR EXISTS (SELECT 1 FROM "Ride" r WHERE r."riderId" = u.id AND r."groupRole" IS DISTINCT FROM 'TRIP'
+                        AND r."cancelReason" IS DISTINCT FROM 'Replaced by a newer request'))
+    ORDER BY u."createdAt", u.id`;
+  const riderIds = riders.map((u) => u.id);
   // Each person's phone system from their latest app or web device (UserDevice): device_os / phone_os.
-  const osOf = await userDeviceClient.platformsFor([...riderIds, ...driverUserIds]).catch(() => new Map());
-  const driverByUser = new Map(drivers.map((d) => [d.userId, d.id]));
+  const osOf = await userDeviceClient.platformsFor([...new Set([...riderIds, ...drivers.map((d) => d.userId)])]).catch(() => new Map());
+  const driverByUser = new Map(allDrivers.map((d) => [d.userId, d.id]));
+  // The ledger is every driver wallet, test and staff ones included: money stays whole, as on the dashboard.
   const [ledger, riderMoney] = await Promise.all([
-    prisma.transaction.findMany({ where: { createdAt: { gte: start, lt: end }, wallet: { userId: { in: driverUserIds } } }, orderBy: { createdAt: 'asc' }, select: { id: true, type: true, direction: true, amountNgn: true, balanceAfterNgn: true, referenceId: true, createdAt: true, wallet: { select: { userId: true } } } }),
-    prisma.transaction.findMany({ where: { createdAt: { gte: start, lt: end }, type: { in: ['RIDE_PAYMENT', 'REFUND'] }, wallet: { userId: { in: riderIds } } }, orderBy: { createdAt: 'asc' }, select: { id: true, type: true, direction: true, amountNgn: true, referenceId: true, createdAt: true } }),
+    prisma.transaction.findMany({ where: { createdAt: { gte: start, lt: end }, wallet: { user: { driver: { isNot: null } } } }, orderBy: { createdAt: 'asc' }, select: { id: true, type: true, direction: true, amountNgn: true, balanceAfterNgn: true, referenceId: true, createdAt: true, wallet: { select: { userId: true } } } }),
+    prisma.transaction.findMany({ where: { createdAt: { gte: start, lt: end }, type: { in: ['RIDE_PAYMENT', 'REFUND'] }, wallet: { userId: { in: periodRiderIds } } }, orderBy: { createdAt: 'asc' }, select: { id: true, type: true, direction: true, amountNgn: true, referenceId: true, createdAt: true } }),
   ]);
 
   const bidsByRide = new Map<string, typeof bids>();
@@ -308,16 +326,20 @@ export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'
     side_of_lagos: ISLAND.has(a.key) ? 'Island' : 'Mainland', launch_zone: zoneFor(a.center[0], a.center[1]) ?? 'Outside launch zones',
   }));
 
-  const riderRatings = new Map<string, number[]>();
-  for (const x of feedback) if (x.reviewerRole === 'DRIVER') riderRatings.set(x.revieweeId, [...(riderRatings.get(x.revieweeId) ?? []), x.rating]);
+  const firstChannel = new Map(firstBookings.map((r) => [r.riderId, r.channel]));
+  const riderRating = new Map(riderGrades.map((g) => [g.revieweeId, g._avg.rating]));
+  // The payment method of most of their rides ever (the first in our list on a tie).
+  const preferredOf = new Map<string, { method: string; n: number }>();
+  for (const b of bookings) {
+    const method = PAYMENT[b.paymentMethod] ?? '';
+    const best = preferredOf.get(b.riderId);
+    if (method && (!best || b._count._all > best.n)) preferredOf.set(b.riderId, { method, n: b._count._all });
+  }
   const riderRows: Row[] = riders.map((u) => {
-    const theirs = rides.filter((r) => r.riderId === u.id);
-    const methods = theirs.map((r) => PAYMENT[r.paymentMethod] ?? '').filter(Boolean);
-    const preferred = methods.sort((a, b) => methods.filter((m) => m === b).length - methods.filter((m) => m === a).length)[0] ?? '';
-    const given = riderRatings.get(u.id);
+    const given = riderRating.get(u.id);
     return {
-      rider_id: u.id, signup_date: dayOf(u.createdAt), signup_channel: CHANNEL[theirs[0]?.channel ?? ''] ?? '', device_os: osOf.get(u.id)?.platform ?? '',
-      rider_rating: given ? round(given.reduce((a, b) => a + b, 0) / given.length, 2) : null, preferred_payment: preferred,
+      rider_id: u.id, signup_date: dayOf(u.createdAt), signup_channel: CHANNEL[firstChannel.get(u.id) ?? ''] ?? '', device_os: osOf.get(u.id)?.platform ?? '',
+      rider_rating: given == null ? null : round(given, 2), preferred_payment: preferredOf.get(u.id)?.method ?? '',
     };
   });
   const driverRows: Row[] = drivers.map((d) => ({
@@ -370,6 +392,7 @@ function notes(f: Pick<AnalyticsFilters, 'from' | 'to'>, counts: Record<string, 
 
 Real Wheelers data for the searches of these days (Lagos time), in the analyst's model: the same 30 files and columns as reference_powerbi.
 People are ids only: no names, phones or emails.
+dim_rider, dim_driver and dim_vehicle hold everyone, not only the people of these days, with columns over all time: riders are everyone without a driver profile and every driver who has booked. Test and staff accounts are left out. A search replaced by a newer one is not counted, as on the dashboard.
 
 ## Rows per file
 | File | Rows |

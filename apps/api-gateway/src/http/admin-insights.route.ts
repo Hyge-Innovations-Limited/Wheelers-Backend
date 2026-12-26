@@ -51,7 +51,8 @@ interface Deps {
 
 class BadRequest extends Error {}
 
-const MAX_PERIOD_DAYS = 800;
+// All time on the dashboard starts on the first day of data (21 Jul 2026), so room for years of it.
+const MAX_PERIOD_DAYS = 3660;
 const BUCKETS: Bucket[] = ['day', 'week', 'month'];
 const BREAKDOWNS: BreakdownBy[] = ['channel', 'zone', 'rideType', 'cancelReason'];
 const TRIP_STATUSES: TripStatusFilter[] = ['all', 'completed', 'cancelled', 'no_driver', 'disputed', 'active', 'open'];

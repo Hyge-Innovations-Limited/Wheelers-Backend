@@ -108,6 +108,13 @@ function shiftsInPeriod(q: Sql, f: AnalyticsFilters): string {
 }
 
 /**
+ * Test and staff accounts (User.hiddenFromAdmin, npm run users:hide) are in no people figure or list: the ids to
+ * leave out, for `x NOT IN (...)`. Their rides and money stay in the ride and money figures, to match the ledger.
+ */
+const HIDDEN_USER_IDS = `(SELECT hu.id FROM "User" hu WHERE hu."hiddenFromAdmin")`;
+const HIDDEN_DRIVER_IDS = `(SELECT hd.id FROM "Driver" hd JOIN "User" hu ON hu.id = hd."userId" WHERE hu."hiddenFromAdmin")`;
+
+/**
  * Shifts belong to no ride, so a zone, channel, ride type or rider filter
  * cannot narrow them. Under one of those the supply of drivers is not shown
  * beside the narrowed demand, which would compare two different things. A
@@ -236,8 +243,8 @@ async function kpis(f: AnalyticsFilters): Promise<Kpis> {
       sum(f.state_levy_ngn) FILTER (WHERE ${done})                                      AS state_levy,
       sum(f.vat_ngn) FILTER (WHERE ${done})                                             AS vat,
       sum(f.fare_ngn - f.platform_total_ngn) FILTER (WHERE ${done} AND f.platform_total_ngn IS NOT NULL) AS payouts,
-      count(DISTINCT f.driver_id) FILTER (WHERE ${done})                                AS active_drivers,
-      count(DISTINCT f.rider_id) FILTER (WHERE ${done})                                 AS active_riders
+      count(DISTINCT f.driver_id) FILTER (WHERE ${done} AND f.driver_id NOT IN ${HIDDEN_DRIVER_IDS}) AS active_drivers,
+      count(DISTINCT f.rider_id) FILTER (WHERE ${done} AND f.rider_id NOT IN ${HIDDEN_USER_IDS})     AS active_riders
     FROM ride_facts f
     ${where([...rideConditions(rq, f), `(${inCreated} OR ${inCompleted} OR ${inCancelled})`])}`);
 
@@ -278,9 +285,11 @@ async function kpis(f: AnalyticsFilters): Promise<Kpis> {
 
   const uq = new Sql();
   const [users] = await rows<Record<string, unknown>>(uq, `
+    -- Drivers are the people with a driver profile, riders everyone else: as the Users page splits them, so the two
+    -- add up to the users (a role of DRIVER with no profile yet was counted a driver here and a rider there).
     SELECT count(*) AS n,
-           count(*) FILTER (WHERE u.role IN ('RIDER', 'BOTH')) AS riders,
-           count(*) FILTER (WHERE u.role IN ('DRIVER', 'BOTH')) AS drivers
+           count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM "Driver" d WHERE d."userId" = u.id)) AS riders,
+           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "Driver" d WHERE d."userId" = u.id)) AS drivers
     FROM "User" u
     WHERE u.id <> ${uq.p(PLATFORM_USER_ID)} AND u."hiddenFromAdmin" = false AND ${between(uq, lagosDay('u."createdAt"'), f)}`);
 
@@ -360,8 +369,9 @@ async function snapshot(): Promise<Snapshot> {
   const q = new Sql();
   const [s] = await rows<Record<string, unknown>>(q, `
     SELECT
-      (SELECT count(*) FROM "Driver" WHERE status IN ('ONLINE', 'ON_RIDE')
-         AND "lastSeenAt" > (now() AT TIME ZONE 'UTC') - interval '5 minutes') AS on_shift,
+      (SELECT count(*) FROM "Driver" d JOIN "User" u ON u.id = d."userId" AND u."hiddenFromAdmin" = false
+         WHERE d.status IN ('ONLINE', 'ON_RIDE')
+         AND d."lastSeenAt" > (now() AT TIME ZONE 'UTC') - interval '5 minutes') AS on_shift,
       (SELECT min("startedAt") FROM "DriverShift") AS shifts_from,
       (SELECT count(*) FROM "Ride" WHERE status IN ('DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS') AND "groupRole" IS DISTINCT FROM 'TRIP') AS in_flight,
       (SELECT sum("balanceNgn") FROM "Wallet" WHERE "userId" <> ${q.p(PLATFORM_USER_ID)}) AS float,
@@ -772,7 +782,7 @@ async function drivers(f: AnalyticsFilters, t: TableQuery, maxLimit = 200): Prom
   // driver to look at. Not under a zone or channel filter, where every driver
   // who was online anywhere would appear with nothing beside their name.
   const shiftOnly = shiftsComparable(f) ? ' OR sh.driver_id IS NOT NULL' : '';
-  const outer: string[] = [`(r.driver_id IS NOT NULL OR b.driver_id IS NOT NULL${shiftOnly})`];
+  const outer: string[] = [`(r.driver_id IS NOT NULL OR b.driver_id IS NOT NULL${shiftOnly})`, `u."hiddenFromAdmin" = false`];
   if (t.q?.trim()) {
     const like = q.p(`%${t.q.trim()}%`);
     outer.push(`(u.name ILIKE ${like} OR u.phone ILIKE ${like} OR d.id ILIKE ${like})`);
@@ -876,7 +886,7 @@ async function riders(f: AnalyticsFilters, t: TableQuery, maxLimit = 200): Promi
   const done = `f.status = 'COMPLETED' AND ${between(q, 'f.completed_day', f)}`;
   const cancelled = `f.status = 'CANCELLED' AND ${between(q, 'f.cancelled_day', f)}`;
   const inner = [...rideConditions(q, f), `(${inCreated} OR ${done} OR ${cancelled})`];
-  const outer: string[] = [];
+  const outer: string[] = [`u."hiddenFromAdmin" = false`];
   if (t.q?.trim()) {
     const like = q.p(`%${t.q.trim()}%`);
     outer.push(`(u.name ILIKE ${like} OR u.phone ILIKE ${like} OR u.id ILIKE ${like})`);
@@ -1614,6 +1624,7 @@ async function rawLost(f: AnalyticsFilters, limit: number, offset: number) {
            (SELECT count(*) FROM "DriverBid" b WHERE b."rideId" = f.id)::int AS bids,
            CASE WHEN f.created_at < (SELECT min(s0."startedAt") FROM "DriverShift" s0) THEN NULL ELSE (
              SELECT count(DISTINCT s."driverId") FROM "DriverShift" s JOIN "Driver" d ON d.id = s."driverId"
+             JOIN "User" su ON su.id = d."userId" AND su."hiddenFromAdmin" = false
              WHERE s."startedAt" < date_trunc('hour', f.created_at) + interval '1 hour'
                AND ${SHIFT_END} > date_trunc('hour', f.created_at)
            )::int END AS drivers_on_shift,

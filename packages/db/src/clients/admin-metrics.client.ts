@@ -25,6 +25,8 @@ const ACTIVE_RIDE_STATUSES = [
 
 /** The synthetic account that collects platform fees — never a real customer. */
 const PLATFORM_USER_ID = '00000000-0000-0000-0000-000000000001';
+/** The cancel reason of a request replaced by a newer one (ride_facts.superseded): not a ride of its own. */
+const SUPERSEDED_REASON = 'Replaced by a newer request';
 
 function startOfToday(): Date {
   const d = new Date();
@@ -462,7 +464,8 @@ export const adminMetricsClient = {
             COUNT(*) FILTER (WHERE "createdAt" >= ${today})::int                   AS today,
             COUNT(*) FILTER (WHERE "createdAt" >= ${d7})::int                      AS last7d,
             COUNT(*) FILTER (WHERE "createdAt" >= ${d30})::int                     AS last30d,
-            COUNT(*) FILTER (WHERE role IN ('RIDER', 'BOTH'))::int                 AS riders,
+            -- Riders are everyone without a driver profile, as the Users page and the period figures split them.
+            COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM "Driver" d WHERE d."userId" = "User".id))::int AS riders,
             COUNT(*) FILTER (WHERE "riderKycStatus" = 'VERIFIED')::int             AS "kycVerified"
           FROM "User"
           WHERE id <> ${PLATFORM_USER_ID} AND "hiddenFromAdmin" = false
@@ -486,7 +489,8 @@ export const adminMetricsClient = {
             COUNT(*) FILTER (WHERE "createdAt" >= ${d7})::int       AS last7d,
             COUNT(*) FILTER (WHERE "createdAt" >= ${d30})::int      AS last30d
           FROM "Ride"
-          WHERE "groupRole" IS DISTINCT FROM 'TRIP'
+          -- A request replaced by a newer one is the same request, as in the period figures (ride_facts.superseded).
+          WHERE "groupRole" IS DISTINCT FROM 'TRIP' AND "cancelReason" IS DISTINCT FROM ${SUPERSEDED_REASON}
           GROUP BY status
         `,
         prisma.$queryRaw<Array<Record<string, string>>>`
@@ -545,6 +549,7 @@ export const adminMetricsClient = {
             COUNT(*) FILTER (WHERE "createdAt" >= ${d30})::int         AS last30d
           FROM "Ride"
           WHERE status = 'CANCELLED' AND "driverId" IS NULL AND "groupRole" IS DISTINCT FROM 'TRIP'
+            AND "cancelReason" IS DISTINCT FROM ${SUPERSEDED_REASON}
         `,
       ]);
 
