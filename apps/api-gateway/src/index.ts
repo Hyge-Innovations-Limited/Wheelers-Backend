@@ -93,6 +93,7 @@ import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
 import { handleAdminMailRoute } from "./http/admin-mail.route";
 import { startMailBulkJob } from "./mail/bulk";
+import { handleMailTrackRoute } from "./http/mail-track.route";
 import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
 import { handlePlacesRoute } from "./http/places.route";
@@ -1167,6 +1168,9 @@ async function bootstrap(): Promise<void> {
         });
         return;
       }
+
+      // Opens and button taps of a tracked email to many people (admin Mail): no sign-in.
+      if (url.pathname.startsWith("/m/") && await handleMailTrackRoute(req, res, url)) return;
 
       // The public status page's data (wheelersng.com/status): five parts, no sign-in.
       if (url.pathname === "/status" && await handlePublicStatusRoute(req, res, { redis: redisCommandClient }, url)) return;
@@ -3374,7 +3378,7 @@ async function bootstrap(): Promise<void> {
   const stopHourCurveJob = startHourCurveJob(leader.isLeader);
   const stopEventsJob = startEventsJob(redisCommandClient, leader.isLeader);
   // Admin Mail sends to many people: a batch of 100 every few seconds, one process.
-  const stopMailBulkJob = startMailBulkJob({ store: mailBulkClient, resendApiKey: gatewayEnv.RESEND_API_KEY }, leader.isLeader);
+  const stopMailBulkJob = startMailBulkJob({ store: mailBulkClient, resendApiKey: gatewayEnv.RESEND_API_KEY, baseUrl: gatewayEnv.APP_BASE_URL }, leader.isLeader);
   // Rain at each zone every 15 minutes, for pricing (needs the Weather API enabled on the Google key).
   const stopWeatherJob = startWeatherJob(redisCommandClient, gatewayEnv.GOOGLE_MAPS_API_KEY, leader.isLeader);
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());

@@ -95,6 +95,7 @@
     "names:split": "node scripts/run-with-env.cjs node scripts/split-email-names.mjs",
     "drivers:sms": "node scripts/run-with-env.cjs node scripts/drivers-sms.mjs",
     "users:hide": "node scripts/run-with-env.cjs node scripts/users-hide.mjs",
+    "mail:driver-signup": "node scripts/run-with-env.cjs node scripts/mail-driver-signup.mjs",
     "admin:add": "node scripts/run-with-env.cjs node scripts/admin-add.mjs",
     "admin:reset": "node scripts/run-with-env.cjs node scripts/admin-reset.mjs",
     "pricing:train": "python3 ml/pricing/train.py",

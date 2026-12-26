@@ -3182,9 +3182,18 @@ model MailBulkSend {
   byId         String?
   createdAt    DateTime            @default(now())
   doneAt       DateTime?
+  /// A button under the message (label and where it goes), or none.
+  ctaLabel     String?
+  ctaUrl       String?
+  /// Opens (a tiny picture in the email) and button taps are counted per person.
+  tracked      Boolean             @default(false)
+  /// What it was for, when a script sent it (driver-signup: drivers who have not finished sign-up), so the same
+  /// people are not sent the same thing twice.
+  kind         String?
   recipients   MailBulkRecipient[]
 
   @@index([status, nextAt])
+  @@index([kind])
 }
 
 /// One person of a MailBulkSend. WAITING, SENDING (in a batch handed to Resend under batchKey, its idempotency key, so a
@@ -3204,6 +3213,14 @@ model MailBulkRecipient {
   resendId  String?
   error     String?
   sentAt    DateTime?
+  /// More words for this person's copy: {step} and the like (a script's own).
+  vars       Json?
+  /// The first time the email's picture was loaded, and how often. A phone that loads pictures by itself (iPhone
+  /// Mail) counts as an open too, so this is a rough guide; a tap on the button is certain.
+  openedAt   DateTime?
+  openCount  Int       @default(0)
+  clickedAt  DateTime?
+  clickCount Int       @default(0)
 
   @@unique([sendId, email])
   @@index([sendId, status])

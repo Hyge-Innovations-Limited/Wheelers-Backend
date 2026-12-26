@@ -143,29 +143,66 @@ export async function resolvePeople(sel: Selection, store: PeopleStore): Promise
   return { people: [...people.values()], skipped, tooMany: people.size > BULK_MAX };
 }
 
-/** {name} as the person's first name ("there" when we don't know it), so "Hi {name}," reads right either way. */
-export function personalize(template: string, name: string | null): string {
-  const first = name?.trim().split(/\s+/)[0]?.replace(/[\r\n]/g, '') || 'there';
-  return template.replace(/\{\s*name\s*\}/gi, first);
+/**
+ * {name} as the person's first name ("there" when we don't know it), so "Hi {name}," reads right either way; a
+ * subject that opens with "{name}, " just drops it. Any other {word} is the person's own (`vars`, from a script);
+ * one they have none for is left as written.
+ */
+export function personalize(template: string, name: string | null, vars?: Record<string, unknown> | null, opts: { subject?: boolean } = {}): string {
+  const raw = name?.trim().split(/\s+/)[0]?.replace(/[\r\n{}]/g, '') ?? '';
+  const first = raw ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : '';
+  let out = template;
+  if (!first && opts.subject && /^\s*\{\s*name\s*\}\s*,\s*/i.test(out)) {
+    out = out.replace(/^\s*\{\s*name\s*\}\s*,\s*/i, '');
+    out = out.charAt(0).toUpperCase() + out.slice(1);
+  }
+  out = out.replace(/\{\s*name\s*\}/gi, first || 'there');
+  return out.replace(/\{\s*([a-z][a-z0-9_]*)\s*\}/gi, (whole, key: string) => {
+    const v = vars?.[key];
+    return typeof v === 'string' && v ? v.replace(/[\r\n]+/g, ' ') : whole;
+  });
 }
 
 // ---- the worker ----
 
 type SendStore = Pick<typeof mailBulkClient, 'nextSend' | 'claimBatch' | 'markSent' | 'markFailed' | 'putBack' | 'later' | 'finishIfDone'>;
-export interface BulkDeps { store: SendStore; resendApiKey: string | undefined; fetchFn?: typeof fetch; now?: () => Date }
+export interface BulkDeps {
+  store: SendStore; resendApiKey: string | undefined; fetchFn?: typeof fetch; now?: () => Date;
+  /** Our public address, for the open and tap links of a tracked send. */
+  baseUrl?: string;
+}
 
 const fmt = (name: string | null, email: string) => (name ? `"${name.replace(/["\\\r\n]/g, '').slice(0, 80)}" <${email}>` : email);
 
-function emailFor(send: { id: string; box: string; subject: string; text: string }, row: { email: string; name: string | null }) {
+const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const DEFAULT_BASE = 'https://app.wheelersng.com';
+type SendRow = { id: string; box: string; subject: string; text: string; ctaLabel?: string | null; ctaUrl?: string | null; tracked?: boolean };
+
+/**
+ * One person's copy. A button, when the send has one, goes under the message; a tracked send's button goes through
+ * our tap link (counted, then on to the send's own link) and the email carries a 1-pixel picture for opens.
+ */
+export function emailFor(send: SendRow, row: { id: string; email: string; name: string | null; vars?: unknown }, baseUrl = DEFAULT_BASE) {
   const from = BOX_FROM[send.box as MailBoxId] ?? BOX_FROM.support;
-  const text = personalize(send.text, row.name);
+  const vars = row.vars && typeof row.vars === 'object' && !Array.isArray(row.vars) ? (row.vars as Record<string, unknown>) : null;
+  const text = personalize(send.text, row.name, vars);
+  const base = baseUrl.replace(/\/+$/, '');
+  const link = send.ctaUrl ? (send.tracked ? `${base}/m/c/${row.id}` : send.ctaUrl) : null;
+  const button = link && send.ctaLabel
+    ? `<div style="margin:20px 0"><a href="${esc(link)}" style="display:inline-block;background:#FF6B2C;color:#fff;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:bold;padding:12px 22px;border-radius:10px">${esc(send.ctaLabel)}</a></div>`
+    : '';
+  const pixel = send.tracked ? `<img src="${esc(`${base}/m/o/${row.id}.gif`)}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px">` : '';
+  // The button goes where the text has [button] (on a line of its own), else at the end.
+  const parts = text.split(/\n?\[button\]\n?/);
+  const html = parts.length > 1 ? `${textToHtml(parts[0])}${button}${textToHtml(parts.slice(1).join('\n'))}${pixel}` : `${textToHtml(text)}${button}${pixel}`;
+  const plain = link && send.ctaLabel ? text.replace(/\[button\]/, `${send.ctaLabel}: ${link}`) + (parts.length > 1 ? '' : `\n\n${send.ctaLabel}: ${link}`) : text.replace(/\n?\[button\]\n?/g, '\n');
   return {
     from: fmt(from.name, from.address),
     to: [fmt(row.name, row.email)],
     reply_to: from.address,
-    subject: personalize(send.subject, row.name).replace(/[\r\n]+/g, ' '),
-    text,
-    html: textToHtml(text),
+    subject: personalize(send.subject, row.name, vars, { subject: true }).replace(/[\r\n]+/g, ' '),
+    text: plain,
+    html,
     headers: { 'X-Wheelers-Bulk': send.id },
   };
 }
@@ -203,7 +240,7 @@ export async function runBulkOnce(deps: BulkDeps): Promise<'idle' | 'sent' | 'pa
   const rows = batch.rows.filter((r) => r.attempts <= MAX_ATTEMPTS);
   if (!rows.length) return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
 
-  const answer = await post(deps, '/emails/batch', batch.key, rows.map((r) => emailFor(send, r)));
+  const answer = await post(deps, '/emails/batch', batch.key, rows.map((r) => emailFor(send, r, deps.baseUrl)));
   // 409 "invalid": this key was used for a different set of people (a batch that went one by one and was cut off): one by one again.
   const busyKey = answer?.status === 409 && !/invalid/i.test(`${answer.json?.name ?? ''} ${answer.json?.message ?? ''}`);
   if (!answer || answer.status >= 500 || busyKey) {
@@ -228,7 +265,7 @@ export async function runBulkOnce(deps: BulkDeps): Promise<'idle' | 'sent' | 'pa
   const sent: Array<{ id: string; resendId: string | null }> = [];
   const failed: Array<{ id: string; error: string }> = [];
   for (const r of rows) {
-    const one = await post(deps, '/emails', `mail-bulk-person:${r.id}`, emailFor(send, r));
+    const one = await post(deps, '/emails', `mail-bulk-person:${r.id}`, emailFor(send, r, deps.baseUrl));
     if (one?.ok) sent.push({ id: r.id, resendId: one.json?.id ?? null });
     else if (one && one.status >= 400 && one.status < 500 && one.status !== 429 && one.status !== 409) failed.push({ id: r.id, error: one.json?.message ?? `Resend refused it (${one.status}).` });
     else {

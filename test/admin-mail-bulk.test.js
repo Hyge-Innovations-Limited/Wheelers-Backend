@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('crypto');
 const bulk = require('../apps/api-gateway/dist/mail/bulk.js');
 const { prisma, mailBulkClient } = require('../packages/db/dist/index.js');
+const track = require('../apps/api-gateway/dist/http/mail-track.route.js');
 
 // ---- the CSV ----
 
@@ -65,6 +66,55 @@ test('{name} is the first name, or "there"', () => {
   assert.equal(bulk.personalize('Hi {name}, welcome. { NAME }!', 'Ada  Obi'), 'Hi Ada, welcome. Ada!');
   assert.equal(bulk.personalize('Hi {name},', null), 'Hi there,');
   assert.equal(bulk.personalize('No name here', 'Ada'), 'No name here');
+});
+
+test('{step} and other words come from the person; a subject opening with {name} drops it when there is no name', () => {
+  assert.equal(bulk.personalize('Finish {step}, {name}. {unknown}', 'ADA obi', { step: 'your car photos' }), 'Finish your car photos, Ada. {unknown}');
+  assert.equal(bulk.personalize('{name}, you\u2019re almost ready', null, null, { subject: true }), 'You\u2019re almost ready');
+  assert.equal(bulk.personalize('{name}, you\u2019re almost ready', 'tayo', null, { subject: true }), 'Tayo, you\u2019re almost ready');
+  assert.equal(bulk.personalize('Hi {name}', null, null, { subject: true }), 'Hi there');
+});
+
+test('a tracked email: the button goes through our tap link, a 1-pixel picture counts opens, the text has the link', () => {
+  const send = { id: 's1', box: 'support', subject: '{name}, hi', text: 'Hi {name},\n\nDo {step}.\n\n[button]\n\nThanks', ctaLabel: 'Complete my registration', ctaUrl: 'https://wheelersng.com/download', tracked: true };
+  const e = bulk.emailFor(send, { id: 'r-1', email: 'a@example.org', name: 'Ada', vars: { step: 'your licence' } }, 'https://app.wheelersng.com/');
+  assert.match(e.html, /href="https:\/\/app\.wheelersng\.com\/m\/c\/r-1"/);
+  assert.match(e.html, /<img src="https:\/\/app\.wheelersng\.com\/m\/o\/r-1\.gif" width="1" height="1"/);
+  assert.ok(e.html.indexOf('Do your licence') < e.html.indexOf('Complete my registration') && e.html.indexOf('Complete my registration') < e.html.indexOf('Thanks'), 'the button sits where [button] was');
+  assert.match(e.text, /Complete my registration: https:\/\/app\.wheelersng\.com\/m\/c\/r-1/);
+  assert.doesNotMatch(e.text, /\[button\]/);
+  assert.equal(e.subject, 'Ada, hi');
+  const plain = bulk.emailFor({ ...send, tracked: false }, { id: 'r-1', email: 'a@example.org', name: null, vars: null });
+  assert.match(plain.html, /href="https:\/\/wheelersng\.com\/download"/);
+  assert.doesNotMatch(plain.html, /<img/);
+  const none = bulk.emailFor({ id: 's', box: 'support', subject: 'x', text: 'Hello [button] there' }, { id: 'r', email: 'a@example.org', name: null });
+  assert.doesNotMatch(none.html, /<a |<img/);
+});
+
+test('open and tap links: counted, a picture back, the tap goes only to the send\'s own https link', async () => {
+  const calls = [];
+  const store = {
+    recordOpen: async (id) => { calls.push(['open', id]); },
+    recordClick: async (id) => { calls.push(['click', id]); return id.startsWith('11111111') ? 'https://wheelersng.com/download' : id.startsWith('22222222') ? 'javascript:alert(1)' : null; },
+  };
+  const run = async (method, path) => {
+    const res = { status: 0, headers: {}, body: null, writeHead(s, h) { this.status = s; this.headers = h; }, end(b) { this.body = b; } };
+    const handled = await track.handleMailTrackRoute({ method }, res, new URL(`https://app.wheelersng.com${path}`), store);
+    return { handled, ...res };
+  };
+  const id = '11111111-2222-3333-4444-555555555555';
+  const o = await run('GET', `/m/o/${id}.gif`);
+  assert.equal(o.status, 200);
+  assert.equal(o.headers['Content-Type'], 'image/gif');
+  assert.match(o.headers['Cache-Control'], /no-store/);
+  const c = await run('GET', `/m/c/${id}`);
+  assert.deepEqual([c.status, c.headers.Location], [302, 'https://wheelersng.com/download']);
+  assert.equal((await run('GET', '/m/c/22222222-2222-3333-4444-555555555555')).headers.Location, 'https://wheelersng.com', 'never a non-https link');
+  assert.equal((await run('GET', '/m/c/33333333-2222-3333-4444-555555555555')).headers.Location, 'https://wheelersng.com');
+  await run('HEAD', `/m/o/${id}.gif`);
+  assert.deepEqual(calls.filter((x) => x[1] === id), [['open', id], ['click', id]], 'a HEAD is not an open');
+  assert.equal((await run('GET', '/m/o/not-an-id.gif')).handled, false);
+  assert.equal((await run('POST', `/m/o/${id}.gif`)).handled, false);
 });
 
 // ---- the background sender, on a store in memory ----
@@ -190,6 +240,7 @@ test('database: filters pick the right people, hidden accounts never; claims nev
   const driver = await prisma.driver.create({ data: { userId: driverUser.id, kycStatus: 'APPROVED' } });
   const ids = [rider.id, typed.id, hidden.id, driverUser.id];
   let sendId = null;
+  let trackedId = null;
   try {
     const mine = (list) => list.filter((p) => p.email.includes(tag)).map((p) => p.email).sort();
     const everyone = await mailBulkClient.peopleFor({ role: 'all', joinedFrom: '2000-01-01' }, 10_000);
@@ -230,8 +281,33 @@ test('database: filters pick the right people, hidden accounts never; claims nev
     assert.equal((await mailBulkClient.failedOf('support', sendId)).length, 100);
     assert.equal((await mailBulkClient.failedOf('hello', sendId)).length, 0, 'another box sees none of it');
     assert.equal(await mailBulkClient.stop('support', sendId), false, 'a finished send cannot be stopped');
+
+    // Tracking: a tracked send counts opens and taps per person; only people it reached count.
+    const t = await mailBulkClient.createSend({ box: 'support', subject: 's', text: 't', byName: 'Test', byId: null, tracked: true, kind: `test-${tag}`, ctaLabel: 'Go', ctaUrl: 'https://wheelersng.com/download',
+      people: [{ email: `t1-${tag}@example.org`, name: 'T1', userId: null, vars: { step: 'x' } }, { email: `t2-${tag}@example.org`, name: null, userId: null }, { email: `t3-${tag}@example.org`, name: null, userId: null }] });
+    trackedId = t.id;
+    const tb = await mailBulkClient.claimBatch(t.id, 100, 60_000);
+    assert.deepEqual(tb.rows.find((r) => r.email.startsWith('t1-')).vars, { step: 'x' });
+    await mailBulkClient.markSent(t.id, tb.rows.filter((r) => !r.email.startsWith('t3-')).map((r) => ({ id: r.id, resendId: 're' })));
+    const byEmail = Object.fromEntries(tb.rows.map((r) => [r.email.slice(0, 2), r.id]));
+    await mailBulkClient.recordOpen(byEmail.t1); await mailBulkClient.recordOpen(byEmail.t1);
+    assert.equal(await mailBulkClient.recordClick(byEmail.t2), 'https://wheelersng.com/download');
+    await mailBulkClient.recordOpen(byEmail.t3);
+    assert.equal(await mailBulkClient.recordClick(byEmail.t3), null, 'not sent yet: nothing counted');
+    const [listed] = await mailBulkClient.listSends('support', 1);
+    assert.deepEqual([listed.id, listed.opened, listed.clicked], [t.id, 2, 1], 'a tap is an open too');
+    const opened = await mailBulkClient.peopleOf('support', t.id, 'opened');
+    assert.deepEqual(opened.map((p) => [p.email.slice(0, 2), p.openCount, p.clickCount]).sort(), [['t1', 2, 0], ['t2', 0, 1]]);
+    assert.deepEqual((await mailBulkClient.peopleOf('support', t.id, 'clicked')).map((p) => p.email.slice(0, 2)), ['t2']);
+    assert.deepEqual((await mailBulkClient.peopleOf('support', t.id, 'not_opened')).map((p) => p.email.slice(0, 2)), [], 't3 was never sent');
+    assert.equal((await mailBulkClient.peopleOf('support', t.id, 'all')).length, 3);
+    assert.equal((await mailBulkClient.peopleOf('hello', t.id, 'all')).length, 0);
+    const already = await mailBulkClient.alreadySent(`test-${tag}`, new Date(Date.now() - 86_400_000));
+    assert.deepEqual([...already].sort(), [`t1-${tag}@example.org`, `t2-${tag}@example.org`, `t3-${tag}@example.org`]);
+    assert.equal((await mailBulkClient.alreadySent(`test-${tag}`, new Date(Date.now() + 1000))).size, 0);
   } finally {
     if (sendId) await prisma.mailBulkSend.delete({ where: { id: sendId } }).catch(() => undefined);
+    if (trackedId) await prisma.mailBulkSend.delete({ where: { id: trackedId } }).catch(() => undefined);
     await prisma.driver.delete({ where: { id: driver.id } }).catch(() => undefined);
     await prisma.user.deleteMany({ where: { id: { in: ids } } }).catch(() => undefined);
   }

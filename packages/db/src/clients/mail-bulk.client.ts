@@ -88,19 +88,71 @@ export const mailBulkClient = {
     `;
   },
 
-  createSend: async (input: { box: string; subject: string; text: string; byName: string; byId: string | null; people: Array<{ email: string; name: string | null; userId: string | null }> }) => {
+  createSend: async (input: {
+    box: string; subject: string; text: string; byName: string; byId: string | null;
+    ctaLabel?: string | null; ctaUrl?: string | null; tracked?: boolean; kind?: string | null;
+    people: Array<{ email: string; name: string | null; userId: string | null; vars?: Record<string, string> | null }>;
+  }) => {
     const people = [...new Map(input.people.map((p) => [p.email.trim().toLowerCase(), { ...p, email: p.email.trim().toLowerCase() }])).values()];
     return prisma.$transaction(async (tx) => {
-      const send = await tx.mailBulkSend.create({ data: { box: input.box, subject: input.subject, text: input.text, total: people.length, byName: input.byName, byId: input.byId } });
+      const send = await tx.mailBulkSend.create({ data: { box: input.box, subject: input.subject, text: input.text, total: people.length, byName: input.byName, byId: input.byId, ctaLabel: input.ctaLabel ?? null, ctaUrl: input.ctaUrl ?? null, tracked: input.tracked ?? false, kind: input.kind ?? null } });
       for (let i = 0; i < people.length; i += 1000) {
-        await tx.mailBulkRecipient.createMany({ data: people.slice(i, i + 1000).map((p) => ({ sendId: send.id, email: p.email, name: p.name, userId: p.userId })), skipDuplicates: true });
+        await tx.mailBulkRecipient.createMany({ data: people.slice(i, i + 1000).map((p) => ({ sendId: send.id, email: p.email, name: p.name, userId: p.userId, vars: p.vars ?? undefined })), skipDuplicates: true });
       }
       return send;
     }, { timeout: 60_000 });
   },
 
-  listSends: (box: string, limit = 20) =>
-    prisma.mailBulkSend.findMany({ where: { box }, orderBy: { createdAt: 'desc' }, take: limit, select: { id: true, subject: true, total: true, sent: true, failed: true, status: true, pausedReason: true, nextAt: true, byName: true, createdAt: true, doneAt: true } }),
+  /** The sends, newest first; tracked ones with how many opened it and tapped the button. */
+  listSends: async (box: string, limit = 20) => {
+    const sends = await prisma.mailBulkSend.findMany({ where: { box }, orderBy: { createdAt: 'desc' }, take: limit, select: { id: true, subject: true, total: true, sent: true, failed: true, status: true, pausedReason: true, nextAt: true, byName: true, createdAt: true, doneAt: true, tracked: true, kind: true } });
+    const ids = sends.filter((x) => x.tracked).map((x) => x.id);
+    const counts = ids.length
+      ? await prisma.$queryRaw<Array<{ sendId: string; opened: number; clicked: number }>>`
+          SELECT "sendId", COUNT(*) FILTER (WHERE "openedAt" IS NOT NULL OR "clickedAt" IS NOT NULL)::int AS opened, COUNT(*) FILTER (WHERE "clickedAt" IS NOT NULL)::int AS clicked
+          FROM "MailBulkRecipient" WHERE "sendId" IN (${Prisma.join(ids)}) GROUP BY "sendId"`
+      : [];
+    const by = new Map(counts.map((c) => [c.sendId, c]));
+    return sends.map((x) => ({ ...x, opened: x.tracked ? by.get(x.id)?.opened ?? 0 : null, clicked: x.tracked ? by.get(x.id)?.clicked ?? 0 : null }));
+  },
+
+  /** Everyone a send went to, with whether it reached them and what they did with it: opened, tapped, or neither. */
+  peopleOf: (box: string, sendId: string, show: 'all' | 'opened' | 'clicked' | 'not_opened') =>
+    prisma.mailBulkRecipient.findMany({
+      where: {
+        sendId, send: { box },
+        ...(show === 'opened' ? { OR: [{ openedAt: { not: null } }, { clickedAt: { not: null } }] } : {}),
+        ...(show === 'clicked' ? { clickedAt: { not: null } } : {}),
+        ...(show === 'not_opened' ? { status: 'SENT', openedAt: null, clickedAt: null } : {}),
+      },
+      orderBy: [{ openedAt: { sort: 'desc', nulls: 'last' } }, { email: 'asc' }],
+      take: 1000,
+      select: { email: true, name: true, userId: true, status: true, error: true, sentAt: true, openedAt: true, openCount: true, clickedAt: true, clickCount: true },
+    }),
+
+  /** The email's picture was loaded. Unknown ids are ignored. */
+  recordOpen: async (recipientId: string): Promise<void> => {
+    await prisma.$executeRaw`
+      UPDATE "MailBulkRecipient" SET "openCount" = "openCount" + 1, "openedAt" = COALESCE("openedAt", NOW())
+      WHERE id = ${recipientId} AND status = 'SENT'`;
+  },
+
+  /** The button was tapped: counted (an open too), and where it goes, which is only ever the send's own link. */
+  recordClick: async (recipientId: string): Promise<string | null> => {
+    const rows = await prisma.$queryRaw<Array<{ ctaUrl: string | null }>>`
+      UPDATE "MailBulkRecipient" r SET "clickCount" = r."clickCount" + 1, "clickedAt" = COALESCE(r."clickedAt", NOW()), "openedAt" = COALESCE(r."openedAt", NOW())
+      FROM "MailBulkSend" s WHERE r.id = ${recipientId} AND s.id = r."sendId" AND r.status = 'SENT'
+      RETURNING s."ctaUrl" AS "ctaUrl"`;
+    return rows[0]?.ctaUrl ?? null;
+  },
+
+  /** Of these addresses, the ones a send of this kind already went to (or is going to) since then. */
+  alreadySent: async (kind: string, since: Date): Promise<Set<string>> => {
+    const rows = await prisma.$queryRaw<Array<{ email: string }>>`
+      SELECT DISTINCT r.email FROM "MailBulkRecipient" r JOIN "MailBulkSend" s ON s.id = r."sendId"
+      WHERE s.kind = ${kind} AND s."createdAt" >= ${since} AND r.status IN ('WAITING', 'SENDING', 'SENT')`;
+    return new Set(rows.map((r) => r.email));
+  },
 
   failedOf: (box: string, sendId: string) =>
     prisma.mailBulkRecipient.findMany({ where: { sendId, status: 'FAILED', send: { box } }, orderBy: { email: 'asc' }, take: 500, select: { email: true, name: true, error: true } }),
@@ -121,7 +173,7 @@ export const mailBulkClient = {
    * `size` waiting people are claimed under a new key. Rows are locked as they are claimed, so two processes never
    * take the same person.
    */
-  claimBatch: async (sendId: string, size: number, staleMs: number): Promise<{ key: string; rows: Array<{ id: string; email: string; name: string | null; attempts: number }> } | null> => {
+  claimBatch: async (sendId: string, size: number, staleMs: number): Promise<{ key: string; rows: Array<{ id: string; email: string; name: string | null; attempts: number; vars: unknown }> } | null> => {
     const stale = await prisma.$queryRaw<Array<{ batchKey: string }>>`
       SELECT "batchKey" FROM "MailBulkRecipient"
       WHERE "sendId" = ${sendId} AND status = 'SENDING' AND "claimedAt" < ${new Date(Date.now() - staleMs)}
@@ -129,21 +181,21 @@ export const mailBulkClient = {
     `;
     if (stale[0]?.batchKey) {
       const key = stale[0].batchKey;
-      const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number }>>`
+      const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number; vars: unknown }>>`
         UPDATE "MailBulkRecipient" SET "claimedAt" = NOW(), attempts = attempts + 1
         WHERE "sendId" = ${sendId} AND "batchKey" = ${key} AND status = 'SENDING'
-        RETURNING id, email, name, attempts
+        RETURNING id, email, name, attempts, vars
       `;
       return rows.length ? { key, rows: rows.sort((a, b) => a.email.localeCompare(b.email)) } : null;
     }
     const key = randomUUID();
-    const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number }>>`
+    const rows = await prisma.$queryRaw<Array<{ id: string; email: string; name: string | null; attempts: number; vars: unknown }>>`
       UPDATE "MailBulkRecipient" SET status = 'SENDING', "batchKey" = ${key}, "claimedAt" = NOW(), attempts = attempts + 1
       WHERE id IN (
         SELECT id FROM "MailBulkRecipient" WHERE "sendId" = ${sendId} AND status = 'WAITING'
         ORDER BY email LIMIT ${size} FOR UPDATE SKIP LOCKED
       )
-      RETURNING id, email, name, attempts
+      RETURNING id, email, name, attempts, vars
     `;
     return rows.length ? { key, rows: rows.sort((a, b) => a.email.localeCompare(b.email)) } : null;
   },

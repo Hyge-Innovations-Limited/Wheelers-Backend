@@ -27,6 +27,7 @@ import { readJsonBody, sendJson } from './utils';
  *   GET  /admin/mail/:box/bulk                    the sends, with how far each is
  *   GET  /admin/mail/:box/bulk/:id/failed         who it could not reach, and why
  *   POST /admin/mail/:box/bulk/:id/stop           nobody not sent yet gets it
+ *   GET  /admin/mail/:box/bulk/:id/people?show=all|opened|clicked|not_opened   who got it, who opened it, who tapped
  */
 export interface AdminMailDeps {
   adminApiKey: string;
@@ -36,7 +37,7 @@ export interface AdminMailDeps {
   resendApiKey: string | undefined;
   fetchFn?: typeof fetch;
   /** The database side of bulk sends and the account lookups (tests pass their own). */
-  bulk?: Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail' | 'searchPeople' | 'createSend' | 'listSends' | 'failedOf' | 'stop'>;
+  bulk?: Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail' | 'searchPeople' | 'createSend' | 'listSends' | 'failedOf' | 'stop' | 'peopleOf'>;
 }
 
 const PAGE = 30;
@@ -327,7 +328,15 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
       return true;
     }
 
-    const bs = rest.match(/^\/bulk\/([0-9a-f-]{36})\/(failed|stop)$/);
+    const bs = rest.match(/^\/bulk\/([0-9a-f-]{36})\/(failed|stop|people)$/);
+    if (bs && bs[2] === 'people' && req.method === 'GET') {
+      const raw = url.searchParams.get('show');
+      const show = raw === 'opened' || raw === 'clicked' || raw === 'not_opened' ? raw : 'all';
+      const showIds = adminMay(auth, 'user-details');
+      const people = await store.peopleOf(box.id, bs[1], show);
+      sendJson(res, 200, { show, people: people.map((p) => ({ ...p, userId: showIds ? p.userId : null })) });
+      return true;
+    }
     if (bs && bs[2] === 'failed' && req.method === 'GET') {
       sendJson(res, 200, { failed: await store.failedOf(box.id, bs[1]) });
       return true;
