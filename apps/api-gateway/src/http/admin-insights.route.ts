@@ -8,6 +8,7 @@ import { buildStudio } from '../analytics/studio';
 import { buildStudioDataset, studioDatasetWorkbook } from '../analytics/studio-dataset';
 import { gzipSync } from 'node:zlib';
 import { zipFiles } from '../analytics/zip';
+import { buildUsersExport } from '../analytics/users-export';
 import type { WorkbookScope } from '../analytics/workbook';
 import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { clientIp, recordAdminActivity } from '../admin/activity';
@@ -34,6 +35,8 @@ import { sendJson } from './utils';
  *   GET /admin/insights/riders?q=&sort=&dir=&limit=&offset=
  *   GET /admin/insights/reconcile                each headline total computed two ways
  *   GET /admin/insights/export?scope=overview|fees&bucket=&contacts=1&raw=0   the Excel workbook (raw=0 leaves out the raw sheets)
+ *   GET /admin/insights/users-export   the Users page download: a .zip of users.xlsx, drivers.xlsx and riders.xlsx, everyone
+ *       with phone numbers and emails, so owners only; takes no filters
  *   GET /admin/insights/studio?from=&to=   the admin Studio's charts, from the Power BI pack's rows (owners only)
  *       &format=zip   a .zip of that workbook and the Power BI pack (powerbi/: the analyst's 30 files, _relationships.csv, guide, NOTES.md)
  *   GET /admin/insights/studio-dataset?from=&to=   the Analytics Studio's rows (sessions, offers, pings, price changes,
@@ -127,6 +130,24 @@ export async function handleAdminInsightsRoute(req: IncomingMessage, res: Server
   try {
     if (path === '/admin/insights/options') {
       sendJson(res, 200, { ...adminAnalyticsClient.options(), today: lagosToday() });
+      return true;
+    }
+    if (path === '/admin/insights/users-export') {
+      // Every rider's and driver's phone number and email in one download: owners only, always, like contacts=1 below.
+      if (auth.role !== 'OWNER') {
+        recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'export-blocked', page: path, flagged: true, ip: clientIp(req), detail: { scope: 'users' } });
+        sendJson(res, 403, { error: 'This download is not available.' });
+        return true;
+      }
+      const made = await buildUsersExport();
+      recordAdminActivity({ adminId: auth.adminId, adminName: auth.adminName, kind: 'export', page: path, ip: clientIp(req), detail: { scope: 'users', users: made.users, drivers: made.drivers, riders: made.riders, contacts: true } });
+      res.statusCode = 200;
+      res.setHeader('content-type', 'application/zip');
+      res.setHeader('content-disposition', `attachment; filename="wheelers-users-${lagosToday()}.zip"`);
+      res.setHeader('access-control-expose-headers', 'content-disposition');
+      res.setHeader('cache-control', 'no-store');
+      res.setHeader('content-length', made.file.length);
+      res.end(made.file);
       return true;
     }
     const f = parseFilters(url);

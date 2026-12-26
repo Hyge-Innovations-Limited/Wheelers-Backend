@@ -25,7 +25,7 @@ const NAIRA = '"₦"#,##0.00';
 const WHOLE = '#,##0';
 const PERCENT = '0.0%';
 
-interface Column {
+export interface Column {
   header: string;
   key: string;
   width?: number;
@@ -34,7 +34,7 @@ interface Column {
   note?: string;
 }
 
-function addSheet(book: ExcelJS.Workbook, name: string, columns: Column[], rows: readonly object[], note?: string): ExcelJS.Worksheet {
+export function addSheet(book: ExcelJS.Workbook, name: string, columns: Column[], rows: readonly object[], note?: string): ExcelJS.Worksheet {
   const sheet = book.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
   sheet.columns = columns.map((c) => ({ header: c.header, key: c.key, width: c.width ?? Math.max(12, c.header.length + 4) }));
   const header = sheet.getRow(1);
