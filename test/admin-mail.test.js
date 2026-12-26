@@ -47,6 +47,13 @@ function fakeJmap() {
       if (name === 'Mailbox/get') {
         const ids = args.ids ?? Object.values(folders);
         result = { list: ids.map((id) => ({ id, role: Object.keys(folders).find((r) => folders[r] === id), unreadThreads: [...emails.values()].filter((e) => e.mailboxIds[id] && !e.keywords.$seen).length })) };
+      } else if (name === 'Email/query' && (args.filter.header || args.filter.from)) {
+        // A copy by its Message-ID, or what one person wrote us since a time.
+        const list = [...emails.values()].filter((e) => (args.filter.header
+          ? (e.messageId ?? []).some((m) => m.includes(args.filter.header[1]))
+          : (e.from ?? []).some((f) => f.email === args.filter.from) && Date.parse(e.receivedAt) > Date.parse(args.filter.after)));
+        list.sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+        result = { ids: list.slice(0, args.limit ?? 50).map((e) => e.id) };
       } else if (name === 'Email/query') {
         const inBox = args.filter.inMailbox ?? args.filter.conditions[0].inMailbox;
         const text = args.filter.conditions?.[1]?.text;
@@ -102,6 +109,11 @@ const fakeBulk = {
   createSend: async (input) => { const send = { id: '11111111-2222-3333-4444-555555555555', ...input, total: input.people.length, status: 'SENDING' }; fakeBulk.sends.push(send); return send; },
   listSends: async (box) => fakeBulk.sends.filter((x) => x.box === box).map(({ people, ...rest }) => rest),
   failedOf: async (box, id) => (fakeBulk.sends.some((x) => x.box === box && x.id === id) ? fakeBulk.failed : []),
+  peopleCalls: [],
+  peopleOf: async (box, id, show, q) => { fakeBulk.peopleCalls.push([box, id, show, q]); return [{ id: 'r-kemi', email: 'kemi@example.com', name: 'Kemi Driver', userId: 'user-kemi', status: 'SENT', error: null, openedAt: null, clickedAt: null, openCount: 0, clickCount: 0 }]; },
+  countsOf: async () => ({ all: 3, opened: 1, clicked: 0, notOpened: 1, failed: 1 }),
+  personOf: async (box, sendId, rid) => fakeBulk.persons.find((p) => box === 'support' && p.send.id === sendId && p.id === rid) ?? null,
+  persons: [],
   stop: async (box, id) => { const x = fakeBulk.sends.find((y) => y.box === box && y.id === id && y.status === 'SENDING'); if (!x) return false; x.status = 'STOPPED'; return true; },
 };
 const fakeFetch = async (url, init) => {
@@ -313,4 +325,64 @@ test('the typed text becomes safe HTML', () => {
   assert.equal(send.isEmail('a@b.co'), true);
   assert.equal(send.isEmail('a@b'), false);
   assert.equal(send.isEmail('a b@c.com'), false);
+});
+
+test('one person of a send: the copy they got (nothing counted), their conversation, and a reply that goes to them', async () => {
+  const SEND = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const KEMI = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const ADA = 'bbbbbbbb-0000-4000-8000-000000000003';
+  const NONE = 'bbbbbbbb-0000-4000-8000-000000000004';
+  const send = { id: SEND, box: 'support', subject: '{name}, you are almost ready', text: 'Hi {name},\n\nFinish {step}.\n\n[button]\n\nWheelers', ctaLabel: 'Complete my registration', ctaUrl: 'https://wheelersng.com/download', tracked: true, createdAt: new Date('2026-12-26T14:31:00Z') };
+  const row = (id, email, name, extra = {}) => ({ id, email, name, userId: `user-${name.split(' ')[0].toLowerCase()}`, status: 'SENT', error: null, sentAt: new Date(), openedAt: null, openCount: 0, clickedAt: null, clickCount: 0, vars: { step: 'your licence' }, send, ...extra });
+  fakeBulk.persons = [row(KEMI, 'kemi@example.com', 'Kemi Driver', { openedAt: new Date('2026-12-26T14:40:00Z'), openCount: 2 }), row(ADA, 'ada@example.com', 'Ada Rider'), row(NONE, 'none@example.org', 'No One')];
+  // Their copies as our own mail server filed them (in "Bulk sent", not Sent), and Kemi's answer threaded on hers.
+  const copy = (rid, email, name, thread) => jmap.add({ threadId: thread, subject: `${name.split(' ')[0]}, you are almost ready`, from: [{ name: 'Wheelers Support', email: 'support@wheelersng.com' }], to: [{ name, email }], receivedAt: '2026-12-26T14:31:10Z', mailboxIds: { 'f-bulk': true }, keywords: { $seen: true }, messageId: [`bulk-${rid}@wheelersng.com`], text: 'Hi', attachments: [] });
+  copy(KEMI, 'kemi@example.com', 'Kemi Driver', 't-kemi');
+  copy(ADA, 'ada@example.com', 'Ada Rider', 't-ada');
+  jmap.add({ threadId: 't-kemi', subject: 'Re: Kemi, you are almost ready', from: [{ name: 'Kemi Driver', email: 'kemi@example.com' }], to: [{ name: null, email: 'support@wheelersng.com' }], receivedAt: '2026-12-26T15:00:00Z', mailboxIds: { [jmap.folders.inbox]: true }, messageId: ['kemi-r1@example.com'], inReplyTo: [`bulk-${KEMI}@wheelersng.com`], text: 'Where do I upload the licence?', attachments: [] });
+
+  const kemi = await call('GET', `/admin/mail/support/bulk/${SEND}/people/${KEMI}`);
+  assert.equal(kemi.status, 200);
+  assert.equal(kemi.body.threadId, 't-kemi');
+  assert.equal(kemi.body.person.openCount, 2);
+  assert.equal(kemi.body.copy.subject, 'Kemi, you are almost ready');
+  assert.match(kemi.body.copy.text, /Finish your licence\./);
+  assert.match(kemi.body.copy.html, /href="https:\/\/wheelersng\.com\/download"/, 'the button goes straight to its link here');
+  assert.doesNotMatch(kemi.body.copy.html, /\/m\/(o|c)\//, 'no open picture, no tap link: looking at it counts nothing');
+
+  const conv = await call('GET', '/admin/mail/support/threads/t-kemi');
+  const [ours, theirs] = conv.body.messages;
+  assert.deepEqual([ours.mine, ours.bulk, ours.account], [true, true, null], 'our copy is ours even outside Sent');
+  assert.deepEqual([theirs.mine, theirs.bulk, theirs.account?.role], [false, false, 'driver']);
+
+  const back = await call('POST', '/admin/mail/support/threads/t-kemi/reply', { text: 'Open the app, then Documents.' });
+  assert.equal(back.status, 200);
+  assert.deepEqual(resendCalls.at(-1).to, ['"Kemi Driver" <kemi@example.com>']);
+  assert.equal(resendCalls.at(-1).headers['In-Reply-To'], '<kemi-r1@example.com>');
+
+  // Ada has not written back: the reply goes to her, on her copy.
+  const ada = await call('GET', `/admin/mail/support/bulk/${SEND}/people/${ADA}`);
+  assert.equal(ada.body.threadId, 't-ada');
+  const toAda = await call('POST', '/admin/mail/support/threads/t-ada/reply', { text: 'Need a hand?' });
+  assert.equal(toAda.status, 200);
+  assert.deepEqual(resendCalls.at(-1).to, ['"Ada Rider" <ada@example.com>']);
+  assert.equal(resendCalls.at(-1).subject, 'Re: Ada, you are almost ready');
+  assert.equal(resendCalls.at(-1).headers['In-Reply-To'], `<bulk-${ADA}@wheelersng.com>`);
+
+  // No copy on our server and nothing from them: no conversation yet. Someone not on the send: not found.
+  assert.equal((await call('GET', `/admin/mail/support/bulk/${SEND}/people/${NONE}`)).body.threadId, null);
+  assert.equal((await call('GET', `/admin/mail/support/bulk/${SEND}/people/bbbbbbbb-0000-4000-8000-000000000009`)).status, 404);
+  assert.equal((await call('GET', `/admin/mail/hello/bulk/${SEND}/people/${KEMI}`)).status, 404);
+});
+
+test('a send\'s people: filter (failed too), search, and the count behind every tab', async () => {
+  const SEND = 'aaaaaaaa-0000-4000-8000-000000000001';
+  fakeBulk.peopleCalls = [];
+  const r = await call('GET', `/admin/mail/support/bulk/${SEND}/people?show=failed&q=kemi`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(fakeBulk.peopleCalls[0], ['support', SEND, 'failed', 'kemi']);
+  assert.deepEqual(r.body.counts, { all: 3, opened: 1, clicked: 0, notOpened: 1, failed: 1 });
+  assert.equal(r.body.people[0].id, 'r-kemi');
+  await call('GET', `/admin/mail/support/bulk/${SEND}/people?show=whatever`);
+  assert.equal(fakeBulk.peopleCalls[1][2], 'all');
 });

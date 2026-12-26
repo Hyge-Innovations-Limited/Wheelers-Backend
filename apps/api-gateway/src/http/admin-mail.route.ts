@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { mailBulkClient } from '@wheleers/db';
 import { clientIp, recordAdminActivity } from '../admin/activity';
 import { JmapMailbox, MailServerError, mailBoxes, type MailBox, type MailBoxId, type MailFolder } from '../mail/jmap';
-import { BULK_MAX, readSelection, resolvePeople, type Selection } from '../mail/bulk';
+import { BULK_MAX, emailFor, readSelection, resolvePeople, type Selection } from '../mail/bulk';
 import { fileSentCopy, isEmail, sendMail, type Address } from '../mail/send';
 import { isRecord } from '../utils/object';
 import { adminMay, verifyAdminAuth } from './admin-auth.route';
@@ -27,7 +27,8 @@ import { readJsonBody, sendJson } from './utils';
  *   GET  /admin/mail/:box/bulk                    the sends, with how far each is
  *   GET  /admin/mail/:box/bulk/:id/failed         who it could not reach, and why
  *   POST /admin/mail/:box/bulk/:id/stop           nobody not sent yet gets it
- *   GET  /admin/mail/:box/bulk/:id/people?show=all|opened|clicked|not_opened   who got it, who opened it, who tapped
+ *   GET  /admin/mail/:box/bulk/:id/people?show=all|opened|clicked|not_opened|failed&q   who got it, who opened it, who tapped
+ *   GET  /admin/mail/:box/bulk/:id/people/:rid    one person: what they did, the copy they got, their conversation
  */
 export interface AdminMailDeps {
   adminApiKey: string;
@@ -37,7 +38,7 @@ export interface AdminMailDeps {
   resendApiKey: string | undefined;
   fetchFn?: typeof fetch;
   /** The database side of bulk sends and the account lookups (tests pass their own). */
-  bulk?: Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail' | 'searchPeople' | 'createSend' | 'listSends' | 'failedOf' | 'stop' | 'peopleOf'>;
+  bulk?: Pick<typeof mailBulkClient, 'peopleFor' | 'peopleByEmail' | 'searchPeople' | 'createSend' | 'listSends' | 'failedOf' | 'stop' | 'peopleOf' | 'countsOf' | 'personOf'>;
 }
 
 const PAGE = 30;
@@ -65,6 +66,13 @@ type JEmail = {
   'header:X-Wheelers-Sent-By:asText'?: string | null;
 };
 const addr = (list: Address[] | null | undefined) => (list ?? []).map((a) => ({ name: a.name ?? null, email: a.email }));
+/** Ours: filed in Sent, or from one of our mailboxes (a copy of a send to many sits in its own folder). */
+const oursOf = (boxes: MailBox[], sentId: string) => {
+  const own = new Set(boxes.map((b) => b.address.toLowerCase()));
+  return (e: JEmail) => Boolean(e.mailboxIds?.[sentId]) || addr(e.from).some((a) => own.has(a.email.toLowerCase()));
+};
+/** A person's copy of a send to many: its Message-ID comes from their row (mail/bulk.ts ownMailFor). */
+const isBulkCopy = (e: JEmail) => (e.messageId ?? []).some((id) => /^bulk-[0-9a-f-]{36}@wheelersng\.com$/i.test(id));
 const reSubject = (s: string) => (/^\s*re\s*:/i.test(s) ? s.trim() : `Re: ${s.trim()}`);
 
 export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResponse, deps: AdminMailDeps, url: URL): Promise<boolean> {
@@ -162,14 +170,15 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
         const list = await thread();
         if (!list || list.length === 0) { sendJson(res, 404, { error: 'This conversation is gone (moved or deleted).' }); return true; }
         const sentId = await m.folderId('sent');
+        const mine = oursOf(boxes, sentId);
         const junkId = await m.folderId('junk').catch(() => null);
         const trashId = await m.folderId('trash').catch(() => null);
         // Who wrote it, if they are one of our users (Timi: "let mails be interconnected"): Driver or Rider, and their page.
         const showIds = adminMay(auth, 'user-details');
-        const senders = [...new Set(list.filter((e) => !e.mailboxIds?.[sentId]).flatMap((e) => addr(e.from).map((a) => a.email.toLowerCase())))];
+        const senders = [...new Set(list.filter((e) => !mine(e)).flatMap((e) => addr(e.from).map((a) => a.email.toLowerCase())))];
         const accounts = senders.length ? await store.peopleByEmail(senders).catch(() => new Map()) : new Map();
         const accountOf = (e: JEmail) => {
-          if (e.mailboxIds?.[sentId]) return null;
+          if (mine(e)) return null;
           const p = addr(e.from).map((a) => accounts.get(a.email.toLowerCase())).find(Boolean);
           return p ? { name: p.name, role: p.isDriver ? 'driver' : 'rider', userId: showIds ? p.userId : null } : null;
         };
@@ -185,7 +194,8 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
             id: e.id,
             from: addr(e.from), to: addr(e.to), cc: addr(e.cc),
             date: e.receivedAt ?? e.sentAt ?? null,
-            mine: Boolean(e.mailboxIds?.[sentId]),
+            mine: mine(e),
+            bulk: isBulkCopy(e),
             sentBy: e['header:X-Wheelers-Sent-By:asText']?.trim() || null,
             account: accountOf(e),
             seen: Boolean(e.keywords?.$seen),
@@ -218,7 +228,7 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
         const list = await thread();
         if (!list) { sendJson(res, 404, { error: 'This conversation is gone (moved or deleted).' }); return true; }
         // Our own sent copies stay in Sent; everything else in the conversation goes.
-        const theirs = list.filter((e) => !e.mailboxIds?.[sentId]);
+        const theirs = list.filter((e) => !oursOf(boxes, sentId)(e));
         if (theirs.length) {
           await m.call([['Email/set', {
             update: Object.fromEntries(theirs.map((e) => [e.id, {
@@ -242,7 +252,7 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
         if (!list || list.length === 0) { sendJson(res, 404, { error: 'This conversation is gone (moved or deleted).' }); return true; }
         const sentId = await m.folderId('sent');
         const last = list[list.length - 1];
-        const lastTheirs = [...list].reverse().find((e) => !e.mailboxIds?.[sentId]);
+        const lastTheirs = [...list].reverse().find((e) => !oursOf(boxes, sentId)(e));
         // To whoever wrote last: their Reply-To, else From. A conversation that is only ours goes to our last mail's people.
         const to = lastTheirs ? addr(lastTheirs.replyTo?.length ? lastTheirs.replyTo : lastTheirs.from) : addr(last.to);
         const ours = new Set(boxes.map((x) => x.address.toLowerCase()));
@@ -328,13 +338,46 @@ export async function handleAdminMailRoute(req: IncomingMessage, res: ServerResp
       return true;
     }
 
+    const one = rest.match(/^\/bulk\/([0-9a-f-]{36})\/people\/([0-9a-f-]{36})$/);
+    if (one && req.method === 'GET') {
+      const p = await store.personOf(box.id, one[1], one[2]);
+      if (!p) { sendJson(res, 404, { error: 'That person is not on this send.' }); return true; }
+      // The copy as they got it, without the open picture and with the button's own link (looking here counts nothing).
+      const copy = emailFor({ ...p.send, tracked: false }, { id: p.id, email: p.email, name: p.name, vars: p.vars });
+      // Their conversation: the thread holding their copy (sent by our own mail server), else the last thing they wrote us since.
+      let threadId: string | null = null;
+      try {
+        const [[, byCopy]] = await m.call([['Email/query', { filter: { header: ['Message-ID', `bulk-${p.id}@wheelersng.com`] }, limit: 1 }, 'q']]);
+        let ids = (byCopy.ids as string[] | undefined) ?? [];
+        if (!ids.length) {
+          const [[, byThem]] = await m.call([['Email/query', { filter: { from: p.email, after: p.send.createdAt.toISOString() }, sort: [{ property: 'receivedAt', isAscending: false }], limit: 1 }, 'q']]);
+          ids = (byThem.ids as string[] | undefined) ?? [];
+        }
+        if (ids.length) {
+          const [[, got]] = await m.call([['Email/get', { ids: ids.slice(0, 1), properties: ['threadId'] }, 'g']]);
+          threadId = ((got.list as Array<{ threadId: string }> | undefined) ?? [])[0]?.threadId ?? null;
+        }
+      } catch (e) {
+        if (!(e instanceof MailServerError)) throw e;
+      }
+      const showIds = adminMay(auth, 'user-details');
+      sendJson(res, 200, {
+        person: { id: p.id, email: p.email, name: p.name, userId: showIds ? p.userId : null, status: p.status, error: p.error, sentAt: p.sentAt, openedAt: p.openedAt, openCount: p.openCount, clickedAt: p.clickedAt, clickCount: p.clickCount },
+        sendId: p.send.id, tracked: p.send.tracked,
+        copy: { subject: copy.subject, text: copy.text, html: copy.html },
+        threadId,
+      });
+      return true;
+    }
+
     const bs = rest.match(/^\/bulk\/([0-9a-f-]{36})\/(failed|stop|people)$/);
     if (bs && bs[2] === 'people' && req.method === 'GET') {
       const raw = url.searchParams.get('show');
-      const show = raw === 'opened' || raw === 'clicked' || raw === 'not_opened' ? raw : 'all';
+      const show = raw === 'opened' || raw === 'clicked' || raw === 'not_opened' || raw === 'failed' ? raw : 'all';
+      const q = (url.searchParams.get('q') ?? '').trim().slice(0, 100);
       const showIds = adminMay(auth, 'user-details');
-      const people = await store.peopleOf(box.id, bs[1], show);
-      sendJson(res, 200, { show, people: people.map((p) => ({ ...p, userId: showIds ? p.userId : null })) });
+      const [people, counts] = await Promise.all([store.peopleOf(box.id, bs[1], show, q), store.countsOf(box.id, bs[1])]);
+      sendJson(res, 200, { show, q, counts, people: people.map((p) => ({ ...p, userId: showIds ? p.userId : null })) });
       return true;
     }
     if (bs && bs[2] === 'failed' && req.method === 'GET') {

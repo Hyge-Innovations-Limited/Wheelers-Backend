@@ -414,6 +414,16 @@ test('database: filters pick the right people, hidden accounts never; claims nev
     const already = await mailBulkClient.alreadySent(`test-${tag}`, new Date(Date.now() - 86_400_000));
     assert.deepEqual([...already].sort(), [`t1-${tag}@example.org`, `t2-${tag}@example.org`, `t3-${tag}@example.org`]);
     assert.equal((await mailBulkClient.alreadySent(`test-${tag}`, new Date(Date.now() + 1000))).size, 0);
+    // The Many tab: search by name or address, the failed filter, the count behind every tab, one person.
+    assert.deepEqual((await mailBulkClient.peopleOf('support', t.id, 'all', 'T1')).map((p) => p.email.slice(0, 2)), ['t1'], 'by name, any case');
+    assert.deepEqual((await mailBulkClient.peopleOf('support', t.id, 'all', `t2-${tag}`)).map((p) => p.email.slice(0, 2)), ['t2'], 'by address');
+    await mailBulkClient.markFailed(t.id, [{ id: byEmail.t3, error: 'Bounced' }]);
+    assert.deepEqual((await mailBulkClient.peopleOf('support', t.id, 'failed')).map((p) => [p.email.slice(0, 2), p.error]), [['t3', 'Bounced']]);
+    assert.deepEqual(await mailBulkClient.countsOf('support', t.id), { all: 3, opened: 2, clicked: 1, notOpened: 0, failed: 1 });
+    assert.deepEqual(await mailBulkClient.countsOf('hello', t.id), { all: 0, opened: 0, clicked: 0, notOpened: 0, failed: 0 });
+    const one = await mailBulkClient.personOf('support', t.id, byEmail.t1);
+    assert.deepEqual([one.name, one.openCount, one.vars, one.send.ctaUrl, one.send.tracked], ['T1', 2, { step: 'x' }, 'https://wheelersng.com/download', true]);
+    assert.equal(await mailBulkClient.personOf('hello', t.id, byEmail.t1), null, 'another mailbox cannot read it');
   } finally {
     if (sendId) await prisma.mailBulkSend.delete({ where: { id: sendId } }).catch(() => undefined);
     if (trackedId) await prisma.mailBulkSend.delete({ where: { id: trackedId } }).catch(() => undefined);

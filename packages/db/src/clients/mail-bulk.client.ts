@@ -116,18 +116,48 @@ export const mailBulkClient = {
     return sends.map((x) => ({ ...x, opened: x.tracked ? by.get(x.id)?.opened ?? 0 : null, clicked: x.tracked ? by.get(x.id)?.clicked ?? 0 : null }));
   },
 
-  /** Everyone a send went to, with whether it reached them and what they did with it: opened, tapped, or neither. */
-  peopleOf: (box: string, sendId: string, show: 'all' | 'opened' | 'clicked' | 'not_opened') =>
-    prisma.mailBulkRecipient.findMany({
+  /**
+   * Everyone a send went to, with whether it reached them and what they did with it: opened, tapped, neither, or
+   * failed; `q` finds a name or address.
+   */
+  peopleOf: (box: string, sendId: string, show: 'all' | 'opened' | 'clicked' | 'not_opened' | 'failed', q = '') => {
+    const term = q.trim().slice(0, 100);
+    return prisma.mailBulkRecipient.findMany({
       where: {
         sendId, send: { box },
         ...(show === 'opened' ? { OR: [{ openedAt: { not: null } }, { clickedAt: { not: null } }] } : {}),
         ...(show === 'clicked' ? { clickedAt: { not: null } } : {}),
         ...(show === 'not_opened' ? { status: 'SENT', openedAt: null, clickedAt: null } : {}),
+        ...(show === 'failed' ? { status: 'FAILED' } : {}),
+        ...(term ? { AND: [{ OR: [{ email: { contains: term, mode: 'insensitive' as const } }, { name: { contains: term, mode: 'insensitive' as const } }] }] } : {}),
       },
-      orderBy: [{ openedAt: { sort: 'desc', nulls: 'last' } }, { email: 'asc' }],
+      orderBy: [{ clickedAt: { sort: 'desc', nulls: 'last' } }, { openedAt: { sort: 'desc', nulls: 'last' } }, { email: 'asc' }],
       take: 1000,
-      select: { email: true, name: true, userId: true, status: true, error: true, sentAt: true, openedAt: true, openCount: true, clickedAt: true, clickCount: true },
+      select: { id: true, email: true, name: true, userId: true, status: true, error: true, sentAt: true, openedAt: true, openCount: true, clickedAt: true, clickCount: true },
+    });
+  },
+
+  /** How many people each filter of a send holds (the page's tabs). */
+  countsOf: async (box: string, sendId: string): Promise<{ all: number; opened: number; clicked: number; notOpened: number; failed: number }> => {
+    const [row] = await prisma.$queryRaw<Array<{ all: number; opened: number; clicked: number; notOpened: number; failed: number }>>`
+      SELECT COUNT(*)::int AS "all",
+        COUNT(*) FILTER (WHERE r."openedAt" IS NOT NULL OR r."clickedAt" IS NOT NULL)::int AS opened,
+        COUNT(*) FILTER (WHERE r."clickedAt" IS NOT NULL)::int AS clicked,
+        COUNT(*) FILTER (WHERE r.status = 'SENT' AND r."openedAt" IS NULL AND r."clickedAt" IS NULL)::int AS "notOpened",
+        COUNT(*) FILTER (WHERE r.status = 'FAILED')::int AS failed
+      FROM "MailBulkRecipient" r JOIN "MailBulkSend" s ON s.id = r."sendId"
+      WHERE r."sendId" = ${sendId} AND s.box = ${box}`;
+    return row ?? { all: 0, opened: 0, clicked: 0, notOpened: 0, failed: 0 };
+  },
+
+  /** One person of a send, with what the send said (to show the copy they got). */
+  personOf: (box: string, sendId: string, recipientId: string) =>
+    prisma.mailBulkRecipient.findFirst({
+      where: { id: recipientId, sendId, send: { box } },
+      select: {
+        id: true, email: true, name: true, userId: true, status: true, error: true, sentAt: true, openedAt: true, openCount: true, clickedAt: true, clickCount: true, vars: true,
+        send: { select: { id: true, box: true, subject: true, text: true, ctaLabel: true, ctaUrl: true, tracked: true, createdAt: true } },
+      },
     }),
 
   /** The email's picture was loaded. Unknown ids are ignored. */
