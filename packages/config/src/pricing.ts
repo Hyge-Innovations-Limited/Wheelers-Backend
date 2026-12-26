@@ -685,6 +685,14 @@ export type PricingSettings = {
   longRaisePercent: number;
   longRaiseKm: number;
   longRaiseStartKm: number;
+  /**
+   * The long-trip taper (Timi, 26 Dec 2026: "don't cap", the ₦17,000 outer cap held 55 km trips at the price of
+   * 38 km ones, with no cap they showed about 40% over the other app): past taperKm, each further km costs only
+   * taperPercent% of what it would. The price at taperKm and under is untouched, a longer trip still costs more,
+   * and nothing is ever lifted. Last of all, after the inDrive band. Null: off.
+   */
+  taperKm: number | null;
+  taperPercent: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -780,6 +788,8 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   longRaisePercent: 0,
   longRaiseKm: 10,
   longRaiseStartKm: 10,
+  taperKm: null,
+  taperPercent: 40,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -1027,6 +1037,11 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
     raisePercent: Math.round(finite(v.raisePercent, d.raisePercent, 0, 50) * 10) / 10,
     ...shortRaiseFrom(v as Record<string, unknown>, d),
     ...longRaiseFrom(v as Record<string, unknown>, d),
+    // A saved value that is not a number leaves the taper off (never switched on at a guess).
+    taperKm: typeof v.taperKm !== 'number' || !Number.isFinite(v.taperKm)
+      ? null
+      : Math.round(finite(v.taperKm, 30, 5, 100) * 10) / 10,
+    taperPercent: Math.round(finite(v.taperPercent, d.taperPercent, 0, 100) * 10) / 10,
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1427,7 +1442,7 @@ export type SuggestedFare = {
   /** The suggested fare as the driver's rate per km. */
   ratePerKmNgn: number;
   /** What set the fare. "trial": a price near the model's, shown on a small share of trips so there is something to learn from. */
-  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band';
+  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band' | 'taper';
   /** The other app's fare for this trip, and the floor it gives (that + the premium). Null with the floor off. */
   marketFareNgn: number | null;
   floorFareNgn: number | null;
@@ -1521,6 +1536,9 @@ export function areaFactorOf(factors: Pick<RateFactors, 'origin' | 'destination'
   if (pickup <= 1 && dropoff <= 1) return { factor: 1, area: null };
   return pickup >= dropoff ? { factor: pickup, area: from!.key } : { factor: dropoff, area: to!.key };
 }
+
+/** True while the taper prices the trip cut short at taperKm, so that inner price is not tapered again. */
+let pricingTaperDepth = false;
 
 export function calculateSuggestedFare(distanceKm: number, factors: RateFactors = {}): SuggestedFare {
   if (!Number.isFinite(distanceKm) || distanceKm < 0) {
@@ -1717,6 +1735,24 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
       : Infinity;
     const held = Math.min(Math.min(highNgn, Math.max(lowNgn, suggestedFareNgn)), Math.max(suggestedFareNgn, outerTopNgn));
     if (held !== suggestedFareNgn) { suggestedFareNgn = held; setBy = 'indrive-band'; }
+  }
+  // The long-trip taper, last of all (Timi, 26 Dec 2026): past taperKm, only taperPercent% of each further km's price.
+  // The price at taperKm is this same trip cut short there (same ends, same hour, minutes in proportion), so the
+  // taper starts from what that shorter trip really shows. It only ever lowers a price.
+  if (settings.taperKm !== null && distanceKm > settings.taperKm && !pricingTaperDepth) {
+    const share = settings.taperPercent / 100;
+    let atTaperNgn: number;
+    pricingTaperDepth = true;
+    try {
+      atTaperNgn = calculateSuggestedFare(settings.taperKm, {
+        ...factors,
+        durationSeconds: factors.durationSeconds === undefined ? undefined : Math.round(factors.durationSeconds * (settings.taperKm / distanceKm)),
+      }).suggestedFareNgn;
+    } finally {
+      pricingTaperDepth = false;
+    }
+    const taperedNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(atTaperNgn + share * (suggestedFareNgn - atTaperNgn)), FARE_ROUNDING_INCREMENT));
+    if (taperedNgn < suggestedFareNgn) { suggestedFareNgn = taperedNgn; setBy = 'taper'; }
   }
   const limits = offerLimitsNgn(suggestedFareNgn);
 
