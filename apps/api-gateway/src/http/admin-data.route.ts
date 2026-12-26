@@ -36,7 +36,8 @@ export const DATASETS: readonly Dataset[] = [
 
 /** The most rows one download carries: beyond this, download a shorter period. */
 const MAX_ROWS = 300_000;
-const MAX_PERIOD_DAYS = 800;
+// Room for All time (from 21 Jul 2026, the first day of data) for years.
+const MAX_PERIOD_DAYS = 3660;
 
 class BadRequest extends Error {}
 
