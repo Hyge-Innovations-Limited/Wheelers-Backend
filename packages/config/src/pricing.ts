@@ -693,6 +693,15 @@ export type PricingSettings = {
    */
   taperKm: number | null;
   taperPercent: number;
+  /**
+   * Medium, long and very long trips down by this share of the price shown today (Timi, 26 Dec 2026: "25% under
+   * what we have currently, not inDrive", "not all, median and long with very long"): nothing under
+   * longCutStartKm, the full share from longCutKm, a straight line between. The very last rule, after the inDrive
+   * band, so nothing lifts it back. 0: off.
+   */
+  longCutPercent: number;
+  longCutKm: number;
+  longCutStartKm: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -790,6 +799,9 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   longRaiseStartKm: 10,
   taperKm: null,
   taperPercent: 40,
+  longCutPercent: 0,
+  longCutKm: 10,
+  longCutStartKm: 6,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -1042,6 +1054,7 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       ? null
       : Math.round(finite(v.taperKm, 30, 5, 100) * 10) / 10,
     taperPercent: Math.round(finite(v.taperPercent, d.taperPercent, 0, 100) * 10) / 10,
+    ...longCutFrom(v as Record<string, unknown>, d),
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1442,7 +1455,7 @@ export type SuggestedFare = {
   /** The suggested fare as the driver's rate per km. */
   ratePerKmNgn: number;
   /** What set the fare. "trial": a price near the model's, shown on a small share of trips so there is something to learn from. */
-  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band' | 'taper';
+  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band' | 'taper' | 'long-cut';
   /** The other app's fare for this trip, and the floor it gives (that + the premium). Null with the floor off. */
   marketFareNgn: number | null;
   floorFareNgn: number | null;
@@ -1754,6 +1767,12 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
     const taperedNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(atTaperNgn + share * (suggestedFareNgn - atTaperNgn)), FARE_ROUNDING_INCREMENT));
     if (taperedNgn < suggestedFareNgn) { suggestedFareNgn = taperedNgn; setBy = 'taper'; }
   }
+  // Medium and long trips down by longCutPercent of what they come to, the very last rule (Timi, 26 Dec 2026).
+  const longCut = longCutShare(distanceKm, settings);
+  if (longCut > 0 && !pricingTaperDepth) {
+    const cutNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(suggestedFareNgn * (1 - longCut)), FARE_ROUNDING_INCREMENT));
+    if (cutNgn < suggestedFareNgn) { suggestedFareNgn = cutNgn; setBy = 'long-cut'; }
+  }
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1882,6 +1901,25 @@ export function longRaiseFactor(distanceKm: number, settings: Pick<PricingSettin
   if (distanceKm >= full) return 1 + share;
   if (distanceKm <= start) return 1;
   return 1 + share * ((distanceKm - start) / (full - start));
+}
+
+/** The long-trip cut from saved settings: 0–90%, full from 1–60 km, fading in from 0 km up to that. */
+function longCutFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm'> {
+  const longCutPercent = Math.round(finite(v.longCutPercent, d.longCutPercent, 0, 90) * 10) / 10;
+  const longCutKm = Math.round(finite(v.longCutKm, d.longCutKm, 1, 60) * 10) / 10;
+  const longCutStartKm = Math.round(finite(v.longCutStartKm, Math.min(d.longCutStartKm, longCutKm), 0, longCutKm) * 10) / 10;
+  return { longCutPercent, longCutKm, longCutStartKm };
+}
+
+/** The share taken off a trip of this length: 0 under longCutStartKm, the full share from longCutKm, a line between. */
+export function longCutShare(distanceKm: number, settings: Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm'> = pricingSettings): number {
+  const share = (settings.longCutPercent ?? 0) / 100;
+  if (!(share > 0) || !Number.isFinite(distanceKm) || distanceKm < 0) return 0;
+  const full = settings.longCutKm;
+  const start = Math.min(settings.longCutStartKm ?? full, full);
+  if (distanceKm >= full) return share;
+  if (distanceKm <= start) return 0;
+  return share * ((distanceKm - start) / (full - start));
 }
 
 /** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
