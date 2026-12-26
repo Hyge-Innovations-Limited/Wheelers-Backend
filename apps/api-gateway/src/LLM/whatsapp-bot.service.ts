@@ -1,9 +1,9 @@
 import { userClient, virtualAccountClient, walletClient } from '@wheleers/db';
-import { DEPOSIT_FEE_NOTICE } from '@wheleers/config';
+import { DEPOSIT_FEE_NOTICE, groupRidesOpen } from '@wheleers/config';
 import { createLocalAccessToken } from '../auth/local';
 import type { GroqClientConfig } from './groq.client';
 import { createLlm, type LlmClient } from './llm';
-import { WHATSAPP_SYSTEM_PROMPT } from './whatsapp-system-prompt';
+import { WHATSAPP_SYSTEM_PROMPT, WHATSAPP_SYSTEM_PROMPT_NO_GROUP } from './whatsapp-system-prompt';
 import { loadRiderMemory, rememberExchange, renderRiderMemory } from './rider-memory';
 import type {
   LlmChatMessage,
@@ -144,7 +144,7 @@ export class WhatsappBotService {
     // The durable transcript is longer than the Redis window; prefer it.
     const history = memory?.transcript?.length ? memory.transcript : request.recentMessages;
     const messages: LlmChatMessage[] = [
-      { role: 'system', content: WHATSAPP_SYSTEM_PROMPT },
+      { role: 'system', content: groupRidesOpen() ? WHATSAPP_SYSTEM_PROMPT : WHATSAPP_SYSTEM_PROMPT_NO_GROUP },
       { role: 'system', content: buildContextMessage(context) },
       ...(memory ? [{ role: 'system' as const, content: renderRiderMemory(memory) }] : []),
       ...history.map((message) => ({

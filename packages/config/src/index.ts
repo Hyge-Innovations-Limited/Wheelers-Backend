@@ -121,4 +121,4 @@ export { waitingPriceOn, waitingCharge, waitingTerms, waitingDealTerms, isWaitin
 export { LAGOS_CNG_STATIONS, nearestCngStations, straightKm, type CngStation, type NearbyCngStation } from './cng-stations';
 export { SAFETY_TIPS, safetyTipsFor, TRIP_RECORDED_LINE, type SafetyMoment } from './safety-tips';
 export { SAFETY_GROUPS, STAGE_TIP, safetyCard, safetyCardLine, safetyCardsFor, safetyStageFor, type SafetyCard, type SafetyStage, type SafetyTone, type SafetyTrip } from './safety-cards';
-export { GROUP_RIDE_LIVE, groupRideLiveMode, groupSeatFloorNgn, groupSeatPriceNgn, type GroupRideLiveMode } from './group-ride-live';
+export { GROUP_RIDE_LIVE, groupRideLiveMode, groupRidesOpen, groupSeatFloorNgn, groupSeatPriceNgn, type GroupRideLiveMode } from './group-ride-live';

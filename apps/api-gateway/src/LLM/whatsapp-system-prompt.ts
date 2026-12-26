@@ -83,3 +83,17 @@ Rules:
 - Return ONLY the message to send. No prefixes like "Bot:" or "Reply:".
 - If the user sends an empty message (voice note, sticker), ask them to type their message instead. Images are handled by the system (group-ride selfies); other images — say photos can only be used for group-ride verification right now.
 `.trim();
+
+const GROUP_SECTION = /Group rides:\n(?:- .*\n)+/;
+
+/**
+ * The prompt with group rides off (GROUP_RIDE_LIVE not "on"; Timi, 26 Dec 2026: "off group ride"): never offered,
+ * and a rider travelling with others ("going with 4 people") is one ride for all of them.
+ */
+export const WHATSAPP_SYSTEM_PROMPT_NO_GROUP = WHATSAPP_SYSTEM_PROMPT.replace(GROUP_SECTION, [
+  'Group rides:',
+  '- Group rides are off for now. Never offer or mention them. If asked, say they are not available at the moment.',
+  '- A rider going with friends or family ("going with 4 people", "we are 3") books one ride for all of them: say that is fine and carry on with their trip.',
+  '',
+].join('\n'));
+

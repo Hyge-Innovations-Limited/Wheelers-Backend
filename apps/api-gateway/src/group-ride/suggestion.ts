@@ -1,3 +1,4 @@
+import { groupRidesOpen } from '@wheleers/config';
 import { groupRideClient } from '@wheleers/db';
 import { haversineKm } from '../utils/geo';
 
@@ -46,6 +47,7 @@ export async function findGroupRideSuggestion(
   pickup: { lat: number; lng: number },
   destination: { lat: number; lng: number },
 ): Promise<GroupRideSuggestion | null> {
+  if (!groupRidesOpen()) return null;
   try {
     const nearby = await groupRideClient.findNearbyOpenMatchRequests(
       pickup.lat,

@@ -287,8 +287,6 @@ export interface GeocodeOptions {
    * ₦97,100 for it. A lean, never a filter: a rider really going to Benin still can.
    */
   near?: GeoPoint;
-  /** Already the venue of an event named (events/venue.ts): look these words up as they are. */
-  asWritten?: boolean;
 }
 
 export interface GeoPoint { lat: number; lng: number }
@@ -334,17 +332,11 @@ function boundsAround(near: GeoPoint): string {
   return `${near.lat - d},${near.lng - d}|${near.lat + d},${near.lng + d}`;
 }
 
-export async function geocodeAddress(
+async function geocodeAsSaid(
   apiKey: string,
   address: string,
   options: GeocodeOptions = {},
 ): Promise<GeocodeResult | null> {
-  // An event named ("The Captain BNXN"): where it is held. Not found there, the words as said, as before.
-  const venue = options.asWritten ? null : await eventVenueFor(address);
-  if (venue) {
-    const there = await geocodeAddress(apiKey, venue, { near: options.near, asWritten: true });
-    if (there) return there;
-  }
   const direct = await geocodeAsWritten(apiKey, address, options.near);
   if (direct) return preferNearby(apiKey, address, direct, options.near);
 
@@ -907,16 +899,11 @@ const ADDRESS_LIKE = /^\s*(?:no\.?\s*)?\d+[a-z]?\b|\b(street|str|road|rd|avenue|
  * One option means "just use it". Several means "ask". With `near`, options in
  * the same city as the other end of the trip push out far-away ones.
  */
-export async function findPlaceOptions(
+async function findPlaceOptionsAsSaid(
   apiKey: string,
   query: string,
-  options: Pick<GeocodeOptions, 'near' | 'spokenText' | 'asWritten'> & { limit?: number } = {},
+  options: Pick<GeocodeOptions, 'near' | 'spokenText'> & { limit?: number } = {},
 ): Promise<GeocodeResult[]> {
-  const venue = options.asWritten ? null : await eventVenueFor(query);
-  if (venue) {
-    const there = await findPlaceOptions(apiKey, venue, { near: options.near, limit: options.limit, asWritten: true });
-    if (there.length > 0) return there;
-  }
   const limit = options.limit ?? 5;
   const near = options.near;
   // The rider's own words first; the model's tidied-up version second.
@@ -1199,3 +1186,59 @@ async function geocodeOnceFromGoogle(
     return null;
   }
 }
+
+/**
+ * The name before a description the rider added: "Nautica Beach Resort — around the Elegushi", "Nautica Beach Resort -
+ * Eti-Osa, Lekki", "Eko Hotel (the main gate)". Null when there is none. Seen 26 Dec 2026: three messages like that
+ * found nothing while the name alone was found.
+ */
+export function nameBeforeDescription(said: string): string | null {
+  const name = said.split(/\s+[\u2014\u2013-]+\s+|\s*[\u2014\u2013]\s*|\s*\(/)[0]!.trim().replace(/[\s,.;:]+$/, '');
+  return name.length >= 3 && name !== said.trim() ? name : null;
+}
+
+/**
+ * Where a place said in the chat, a Flow or the ride page is. In turn: an event on the list named by what was said goes
+ * to its venue (events/venue.ts; Timi, 26 Dec 2026: "get events and get places of events"); then the words as said;
+ * found nothing, the name before a description they added.
+ */
+export async function geocodeAddress(apiKey: string, address: string, options: GeocodeOptions = {}): Promise<GeocodeResult | null> {
+  const venue = await eventVenueFor(address);
+  if (venue) {
+    const there = await geocodeAsSaid(apiKey, venue, { near: options.near });
+    if (there) return there;
+  }
+  const found = await geocodeAsSaid(apiKey, address, options);
+  if (found) return found;
+  const name = nameBeforeDescription(address);
+  return name ? geocodeAsSaid(apiKey, name, { near: options.near }) : null;
+}
+
+/** The which-one list for a place said, in the same turn as geocodeAddress. */
+export async function findPlaceOptions(
+  apiKey: string,
+  query: string,
+  options: Pick<GeocodeOptions, 'near' | 'spokenText'> & { limit?: number } = {},
+): Promise<GeocodeResult[]> {
+  const venue = await eventVenueFor(query);
+  if (venue) {
+    const there = await findPlaceOptionsAsSaid(apiKey, venue, { near: options.near, limit: options.limit });
+    if (there.length > 0) return there;
+  }
+  const found = onePerPin(await findPlaceOptionsAsSaid(apiKey, query, options));
+  if (found.length > 0) return found;
+  const name = nameBeforeDescription(query);
+  return name ? onePerPin(await findPlaceOptionsAsSaid(apiKey, name, { near: options.near, limit: options.limit })) : found;
+}
+
+/** One option per pin: "Nautica Beach Resort" and "Gen Z Fest (Nautica Beach Resort)" are one place to choose. */
+function onePerPin<T extends { lat: number; lng: number }>(options: T[]): T[] {
+  const seen = new Set<string>();
+  return options.filter((option) => {
+    const pin = `${option.lat.toFixed(5)},${option.lng.toFixed(5)}`;
+    if (seen.has(pin)) return false;
+    seen.add(pin);
+    return true;
+  });
+}
+

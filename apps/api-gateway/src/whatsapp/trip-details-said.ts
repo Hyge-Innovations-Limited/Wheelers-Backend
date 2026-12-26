@@ -45,7 +45,8 @@ const RULES: Rule[] = [
 ];
 
 /** Words that are left when a message was only about the details. */
-const FILLER = /^(?:and|also|pls|please|abeg|oh|o|sir|ma|too|then|so|just|[,.!?&+-])*$/i;
+// "I'm going with 4 people", "we will be travelling with luggage": the words around the details say nothing more.
+const FILLER = /^(?:and|also|pls|please|abeg|oh|o|sir|ma|too|then|so|just|i|i['’]m|im|am|we|we['’]re|were|will|would|be|going|gonna|go|travel(?:l)?ing|coming|riding|us|there|today|tonight|now|[,.!?&+-])*$/i;
 
 /**
  * The details a message gives, and the message without those words. Nothing

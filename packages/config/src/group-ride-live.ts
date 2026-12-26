@@ -15,6 +15,15 @@ export function groupRideLiveMode(env: Record<string, string | undefined> = type
   return raw === 'on' || raw === 'dryrun' ? raw : 'off';
 }
 
+/**
+ * Whether a NEW group ride can start anywhere: the chat's "group ride", the app's, the share-a-ride suggestion and the
+ * live offers (Timi, 26 Dec 2026: "off group ride"). Follows GROUP_RIDE_LIVE: only "on" opens them. A group already
+ * under way finishes as it started.
+ */
+export function groupRidesOpen(env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}): boolean {
+  return groupRideLiveMode(env) === 'on';
+}
+
 export const GROUP_RIDE_LIVE = {
   /** Off each rider's own price when they ride together. */
   SEAT_DISCOUNT: 0.25,

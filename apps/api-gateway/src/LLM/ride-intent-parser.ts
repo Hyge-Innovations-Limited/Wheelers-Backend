@@ -37,6 +37,8 @@ Return ONLY a JSON object with these fields:
 Rules:
 - If the user wants a GROUP ride / shared ride / to share a ride and split the fare with other riders → "group_ride_request"
   (e.g. "group ride", "shared ride", "I wanna book a group ride", "share a ride"). Fill pickup/destination like ride_request if mentioned.
+- Travelling WITH their own people ("I'm going with 4 people", "we are 3", "me and my wife") is NOT a group ride: one car for them.
+  It is "ride_request" when the message gives a trip, otherwise "other".
 - If the message is about booking a normal ride, going somewhere, or requesting a trip → "ride_request"
 - If the user wants to CHANGE/EDIT/UPDATE only the pickup location → "edit_pickup"
   Set "pickup" to the NEW pickup location. Set "destination" to null (do NOT fill destination from history).

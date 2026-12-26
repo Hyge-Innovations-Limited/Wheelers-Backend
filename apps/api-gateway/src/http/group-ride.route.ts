@@ -1,3 +1,4 @@
+import { groupRidesOpen } from '@wheleers/config';
 import { saveGroupSelfie } from '../rides/group-selfie';
 import { answerOf, offerForRide, selfieTaken } from '../rides/group-live';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -280,6 +281,10 @@ export async function handleCreateGroupRideMatchRequestRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
+    if (!groupRidesOpen()) {
+      sendJson(res, 409, { error: 'Group rides are off for now.' });
+      return;
+    }
     // Each request starts a route plan: a few a minute per rider.
     if (await overLimit(deps.redisClient, `group-ride-create:${user.id}`, 10, 60)) {
       sendJson(res, 429, { error: 'Too many requests. Try again in a minute.' });

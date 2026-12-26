@@ -28,6 +28,7 @@ import { SCHEDULED_TEMPLATE_REPLY_ID } from '../whatsapp/scheduled-template';
 import { sendFlowOffersMessage } from '../whatsapp-flows/whatsapp-notifier';
 import { CHANGE_PRICE_REPLY_ID, parseOfferReplyId } from '../whatsapp-flows/whatsapp-notifier';
 import { readRawBody, sendJson } from './utils';
+import { groupRidesOpen } from '@wheleers/config';
 import { MetaWhatsappRouteDeps } from '../whatsapp/deps';
 import { applyReferralFromChat, countCampaignCodeFromChat, referralCodeIn } from '../whatsapp/referral';
 import type { StageContext } from '../whatsapp/stage-context';
@@ -41,7 +42,7 @@ import { awaitingTripConfirm } from '../whatsapp/stages/awaiting-trip-confirm';
 import { awaitingPrice } from '../whatsapp/stages/awaiting-price';
 import { rememberLastInbound } from '../whatsapp-flows/ride-reactions';
 import { recordInboundWhatsapp } from '../whatsapp/transcript';
-import { getHeaderValue, isValidMetaSignature, replyAndLog, sendMetaFlowMessage, sendMetaReply, sendTypingIndicator, sendWhatsappText } from '../whatsapp/send';
+import { getHeaderValue, isValidMetaSignature, replyAndLog, sendMetaFlowMessage, sendMetaLinkButton, sendMetaReply, sendTypingIndicator, sendWhatsappText } from '../whatsapp/send';
 import { TRIP_STARTED_MESSAGE, tripHasStarted } from '../rides/trip-started';
 import { CANCELLATION_REASON_PROMPT, MetaMessageInfo, NONE_OF_THESE, extractMetaFailures, extractMetaMessages, extractMetaStatuses, isAffirmativeReply, isBookingOpener, isCancelCommand, isWholeNewTrip, isGroupCancelCommand, isGroupStatusCommand, isWithdrawalStage, isWithdrawalStatusCommand, parseCancellationReason, stripDirectionPrefix } from '../whatsapp/parse';
 import { askIfFarPlaceIsMeant, bookingIntentGroq, sendPlaceChoices, takePickedPlace } from '../whatsapp/places';
@@ -366,17 +367,31 @@ export async function handleIncomingMetaMessage(
       const details = readSaidTripDetails(incomingMessage);
       if (details) {
         const kept = await rememberSaidTripDetails(deps.redisClient, user.id, details.said);
+        // The question the booking is waiting on, again.
+        const trip = details.onlyDetails ? await getPendingRoute(deps.redisClient, user.id).catch(() => null) : null;
+        const next = stageNow === 'awaiting_pickup' || stageNow === 'editing_pickup' ? 'Where should your driver pick you up?'
+          : stageNow === 'awaiting_destination' || stageNow === 'editing_destination' ? 'Where are you going?'
+          : stageNow === 'awaiting_price' ? "What's your price for this ride?"
+          : stageNow === 'awaiting_trip_confirm' ? 'Reply *yes* to confirm the trip.'
+          : stageNow === 'awaiting_route_confirmation' ? 'Reply *yes* to find drivers.'
+          : trip ? 'Drivers see it when you book.'
+          : null;
+        if (details.onlyDetails && next) {
+          await replyAndLog(deps, phone, incomingMessage, `No problem, noted: ${saidLine(kept)}. ${next}`);
+          return;
+        }
+        // Only the details and no booking waiting on a question ("I'm going with 4 people"): kept for the trip they
+        // book, and the way to book it, never a group ride and never silence (Timi, 26 Dec 2026: "if they say going
+        // with 4 … tell them to book", "don't let our bot be dumb or lack EQ").
         if (details.onlyDetails) {
-          // The question the booking is waiting on, again.
-          const trip = await getPendingRoute(deps.redisClient, user.id).catch(() => null);
-          const next = stageNow === 'awaiting_pickup' || stageNow === 'editing_pickup' ? 'Where should your driver pick you up?'
-            : stageNow === 'awaiting_destination' || stageNow === 'editing_destination' ? 'Where are you going?'
-            : stageNow === 'awaiting_price' ? "What's your price for this ride?"
-            : stageNow === 'awaiting_trip_confirm' ? 'Reply *yes* to confirm the trip.'
-            : stageNow === 'awaiting_route_confirmation' ? 'Reply *yes* to find drivers.'
-            : trip ? 'Drivers see it when you book.'
-            : 'Where are you going?';
-          await replyAndLog(deps, phone, incomingMessage, `Got it: ${saidLine(kept)}. ${next}`);
+          const noted = `No problem, noted: ${saidLine(kept)}.`;
+          const url = ridePageUrl(deps, user.id);
+          const sentButton = url ? await sendMetaLinkButton(deps, phone, `${noted} Tap *Book a ride* to set your trip.`, 'Book a ride', url).catch(() => false) : false;
+          if (sentButton) {
+            await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: incomingMessage }, { role: 'assistant', content: `${noted} [sent the Book a ride button: the ride page]` }]);
+          } else {
+            await replyAndLog(deps, phone, incomingMessage, `${noted} Where are you going?`);
+          }
           return;
         }
         incomingMessage = details.rest;
@@ -555,6 +570,7 @@ export async function handleIncomingMetaMessage(
     // phrasings ("group ride from Yaba to Lekki") fall through to the intent
     // parser, which extracts the locations as prefills.
     if (
+      groupRidesOpen() &&
       !isLocation &&
       !activeRideId &&
       /^(?:i\s+(?:wanna|want\s+to)\s+)?(?:book\s+(?:a\s+)?)?(?:group|shared)\s*ride[\s!.]*$/i.test(incomingMessage.trim())
@@ -940,6 +956,8 @@ export async function handleIncomingMetaMessage(
       return;
     }
 
+    // Group rides off: the trip is booked as one ride, the places kept.
+    if (rideIntent?.intent === 'group_ride_request' && !groupRidesOpen()) rideIntent.intent = 'ride_request';
     if (rideIntent?.intent === 'group_ride_request') {
       const pickupGeo = rideIntent.pickup?.specific && rideIntent.pickup.address.trim()
         ? await geocodeAddress(deps.googleMapsApiKey, rideIntent.pickup.address, { spokenText: incomingMessage })

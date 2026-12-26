@@ -1,3 +1,4 @@
+import { groupRidesOpen } from '@wheleers/config';
 import { clearBookingMisses, clearBookingStage, clearPendingFarPlace, clearPendingRoute, getPendingFarPlace, getPendingRoute, setBookingStage } from '../../whatsapp-flows/bid-state';
 import { startGroupRideFlow } from '../../whatsapp/group';
 import { CANCELLATION_REASON_PROMPT, extractEditAddress, isAffirmativeReply, isCancelCommand, isEditDestinationCommand, isEditPickupCommand, parseCounterOffer } from '../../whatsapp/parse';
@@ -16,7 +17,7 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
     const pendingRoute = await getPendingRoute(deps.redisClient, user.id);
     if (pendingRoute) {
       // ── "group" — switch this quote into the group-ride flow ──
-      if (/^group(\s*ride)?$/i.test(incomingMessage.trim())) {
+      if (groupRidesOpen() && /^group(\s*ride)?$/i.test(incomingMessage.trim())) {
         await clearPendingRoute(deps.redisClient, user.id);
         await startGroupRideFlow(deps, user, phone, incomingMessage, {
           pickup: {

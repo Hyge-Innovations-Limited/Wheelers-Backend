@@ -3486,7 +3486,7 @@ test('"3 of us", "with my dog", "with luggage" typed in the chat: kept for the s
 
     // Only the details: the question the booking waits on, again.
     await say(deps, who, 'we are 3 with my dog');
-    assert.equal(textOf(last(sent)), 'Got it: 3 people · a pet. Where are you going?');
+    assert.equal(textOf(last(sent)), 'No problem, noted: 3 people · a pet. Where are you going?');
     // The destination with more details: read without them.
     await say(deps, who, 'Osaro Isokpan street with luggage');
     assert.ok(heard.every((m) => !/luggage/i.test(m)), 'the model never sees "with luggage" as part of a place');
@@ -3494,10 +3494,10 @@ test('"3 of us", "with my dog", "with luggage" typed in the chat: kept for the s
     // At the trip's confirmation, then at the price: a details-only message asks that question again.
     assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm');
     await say(deps, who, 'we are 2');
-    assert.equal(textOf(last(sent)), 'Got it: 2 people · luggage · a pet. Reply *yes* to confirm the trip.');
+    assert.equal(textOf(last(sent)), 'No problem, noted: 2 people · luggage · a pet. Reply *yes* to confirm the trip.');
     await bidState.setBookingStage(redis, user.id, 'awaiting_price');
     await say(deps, who, 'no pets');
-    assert.equal(textOf(last(sent)), "Got it: 2 people · luggage · no pet. What's your price for this ride?");
+    assert.equal(textOf(last(sent)), "No problem, noted: 2 people · luggage · no pet. What's your price for this ride?");
     await say(deps, who, '2,000');
     const request = published.find((p) => p.event?.eventType === 'RIDE_REQUESTED')?.event;
     assert.ok(request, 'the ride was published');
@@ -3620,4 +3620,79 @@ test('EVENTS · chosen in a form over a day old: the form completes, and the but
   await sendPageAfterReply(at.deps, at.user.id, at.who.phone);
   assert.equal(linkButton(last(at.sent)).display_text, 'See events');
   assert.match(linkButton(last(at.sent)).url, EVENTS_PAGE);
+});
+
+// ── Group rides off (Timi, 26 Dec 2026: "off group ride") and "going with 4 people" ──
+
+/** A rider past the privacy question with no booking under way. */
+async function riderReady(deps, redis, who) {
+  await say(deps, who, 'hi');
+  const found = await prisma.user.findFirstOrThrow({ where: { phone: { contains: who.phone.slice(-10) } } });
+  return agree(redis, found);
+}
+const isIntentPrompt = (system) => /"group_ride_request"/.test(system);
+
+test('GROUP RIDES OFF · a trip the model calls a group ride is booked as one ride; "group ride" never starts one', async () => {
+  const before = process.env.GROUP_RIDE_LIVE;
+  delete process.env.GROUP_RIDE_LIVE;
+  try {
+    const redis = memoryRedis();
+    const { deps } = makeDeps(redis);
+    const asGroup = (message, system) => (/part-way through booking/.test(system) ? { intent: 'other' }
+      : isIntentPrompt(system) ? { ...rideRequestModel(message, system), intent: 'group_ride_request' } : 'ok');
+    const { sent } = installWorld({ geocode: (q) => (/emily|akoka/i.test(q) ? AKOKA : YABA), places: () => null, intent: asGroup });
+    const who = rider();
+    await riderReady(deps, redis, who);
+
+    await say(deps, who, 'group ride from 31 emily akinola akoka to 7 osaro isokpan yaba');
+    assert.ok(sent.every((m) => !/Group ride!/.test(textOf(m))), 'no group flow');
+    assert.match(textOf(last(sent)), /Destination: \*7 Osaro Isokpan St, Yaba/, 'the trip, as one ride');
+
+    const count = sent.length;
+    await say(deps, who, 'group ride');
+    assert.ok(sent.slice(count).every((m) => !/Group ride!/.test(textOf(m))), 'the words alone start nothing');
+  } finally {
+    if (before === undefined) delete process.env.GROUP_RIDE_LIVE; else process.env.GROUP_RIDE_LIVE = before;
+  }
+});
+
+test('GROUP RIDES ON · "group ride" starts the group flow as before', async () => {
+  const before = process.env.GROUP_RIDE_LIVE;
+  process.env.GROUP_RIDE_LIVE = 'on';
+  try {
+    const redis = memoryRedis();
+    const { deps } = makeDeps(redis);
+    const { sent } = installWorld({ geocode: () => YABA, places: () => null, intent: () => ({ intent: 'other' }) });
+    const who = rider();
+    await riderReady(deps, redis, who);
+    await say(deps, who, 'group ride');
+    assert.match(textOf(last(sent)), /Group ride!/);
+  } finally {
+    if (before === undefined) delete process.env.GROUP_RIDE_LIVE; else process.env.GROUP_RIDE_LIVE = before;
+  }
+});
+
+test('"I\'m going with 4 people" with no booking waiting: "No problem", kept for the driver, and the Book a ride button; never a group ride', async () => {
+  const { saidTripDetails } = require('../apps/api-gateway/dist/whatsapp/trip-details-said.js');
+  const before = { details: process.env.WHATSAPP_TRIP_DETAILS_CHAT, group: process.env.GROUP_RIDE_LIVE };
+  process.env.WHATSAPP_TRIP_DETAILS_CHAT = 'on';
+  delete process.env.GROUP_RIDE_LIVE;
+  try {
+    const redis = memoryRedis();
+    const { deps } = makeDeps(redis);
+    const { sent } = installWorld({ geocode: () => YABA, places: () => null, intent: () => ({ intent: 'group_ride_request', pickup: null, destination: null, offerNgn: null, paymentMethod: null }) });
+    const who = rider();
+    const user = await riderReady(deps, redis, who);
+    await say(deps, who, 'I’m going with 4 people.');
+    assert.equal((await saidTripDetails(redis, user.id))?.passengers, 4);
+    const reply = last(sent);
+    assert.ok(sent.every((m) => !/Group ride!/.test(textOf(m))));
+    assert.match(textOf(reply), /^No problem, noted: 4 people\./);
+    if (deps.appBaseUrl) assert.equal(reply.interactive?.action?.parameters?.display_text, 'Book a ride');
+    else assert.match(textOf(reply), /Where are you going\?$/);
+  } finally {
+    for (const [key, value] of [['WHATSAPP_TRIP_DETAILS_CHAT', before.details], ['GROUP_RIDE_LIVE', before.group]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
 });
