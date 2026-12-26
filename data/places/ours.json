@@ -1,0 +1,6 @@
+[
+  { "name": "Nautica Beach Resort", "sub": "resort", "area": "Lekki", "addr": "Elegushi, Lekki", "lat": 6.4224857, "lng": 3.48117, "why": "Gen Z Fest venue, 27 Dec 2026 (EventListing, nairabox); riders were sent to Nautical beach lounge, Igbo-Efon, 5 km away" },
+  { "name": "Gen Z Fest (Nautica Beach Resort)", "sub": "event_venue", "area": "Lekki", "addr": "Nautica Beach Resort, Elegushi, Lekki", "lat": 6.4224857, "lng": 3.48117, "why": "what riders type: Gen Z fest, gen z, Gen-Z Fest" },
+  { "name": "GenZ Fest (Nautica Beach Resort)", "sub": "event_venue", "area": "Lekki", "addr": "Nautica Beach Resort, Elegushi, Lekki", "lat": 6.4224857, "lng": 3.48117, "why": "what riders type: genz fest, genz" },
+  { "name": "Genzfest (Nautica Beach Resort)", "sub": "event_venue", "area": "Lekki", "addr": "Nautica Beach Resort, Elegushi, Lekki", "lat": 6.4224857, "lng": 3.48117, "why": "what riders type: genzfest, GENZFEST (the poster code)" }
+]

@@ -67,6 +67,8 @@
     "test:wallet-intent": "npm -w @wheleers/api-gateway run build && node --test test/wallet-intent.test.js",
     "places:check": "node scripts/check-places.mjs",
     "places:load": "node scripts/run-with-env.cjs node scripts/places-load.mjs",
+    "places:ours": "node scripts/run-with-env.cjs node scripts/places-ours.mjs",
+    "chats:backfill": "node scripts/run-with-env.cjs node scripts/chats-backfill.mjs",
     "osrm:build": "bash scripts/osrm/build.sh",
     "osrm:start": "bash scripts/osrm/start.sh",
     "routes:compare": "node scripts/run-with-env.cjs node scripts/routes-compare.mjs",
