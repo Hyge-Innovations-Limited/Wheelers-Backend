@@ -1,16 +1,20 @@
 import type { MailPeopleFilter, MailPerson, mailBulkClient } from '@wheleers/db';
 import type { MailBoxId } from './jmap';
 import { isEmail, textToHtml } from './send';
+import type { OwnMail, OwnSender } from './own-send';
 
 /**
  * Email to many people (Timi, 26 Dec 2026: "select from users ... or upload csv ... to send the mails"): who it goes
- * to, each person's own copy ({name} is their first name), and the worker that hands them to Resend 100 at a time.
+ * to, each person's own copy ({name} is their first name), and the worker that hands them to Resend 100 at a time,
+ * or (MAIL_BULK_VIA=own) to our own mail server 10 at a time.
  * Nobody sees anyone else's address: every email has one person in To.
  */
 
 export const BULK_MAX = 5_000;
 export const CSV_MAX_BYTES = 1_000_000;
 const BATCH = 100;
+/** Our own mail server, one person per request: 10 every 3 seconds (about 200 a minute), gentle on a new address. */
+const OWN_BATCH = 10;
 /** A plain yes or no (isEmail narrows its argument, which reads wrong in the no branch). */
 const valid = (v: string): boolean => isEmail(v);
 /** A batch handed over this long ago and never marked was cut off (a restart): it goes again under the same key. */
@@ -168,6 +172,9 @@ export function personalize(template: string, name: string | null, vars?: Record
 type SendStore = Pick<typeof mailBulkClient, 'nextSend' | 'claimBatch' | 'markSent' | 'markFailed' | 'putBack' | 'later' | 'finishIfDone'>;
 export interface BulkDeps {
   store: SendStore; resendApiKey: string | undefined; fetchFn?: typeof fetch; now?: () => Date;
+  /** Who sends: Resend (the default) or our own mail server, through the mailbox's sender. */
+  via?: 'resend' | 'own';
+  own?: (box: MailBoxId) => Pick<OwnSender, 'send' | 'alreadySent'> | null;
   /** Our public address, for the open and tap links of a tracked send. */
   baseUrl?: string;
 }
@@ -207,6 +214,22 @@ export function emailFor(send: SendRow, row: { id: string; email: string; name: 
   };
 }
 
+/** The same copy, in the shape our own mail server takes. Its Message-ID comes from the person's row. */
+export function ownMailFor(send: SendRow, row: { id: string; email: string; name: string | null; vars?: unknown }, baseUrl = DEFAULT_BASE): OwnMail {
+  const e = emailFor(send, row, baseUrl);
+  const from = BOX_FROM[send.box as MailBoxId] ?? BOX_FROM.support;
+  return {
+    messageId: `bulk-${row.id}@wheelersng.com`,
+    from: { name: from.name, email: from.address },
+    to: { name: row.name ? row.name.replace(/[\r\n"\\]/g, '').slice(0, 80) || null : null, email: row.email },
+    replyTo: from.address,
+    subject: e.subject,
+    text: e.text,
+    html: e.html,
+    headers: e.headers,
+  };
+}
+
 type ResendAnswer = { ok: boolean; status: number; json: { data?: Array<{ id?: string }>; id?: string; name?: string; message?: string } | null };
 
 async function post(deps: BulkDeps, path: string, key: string, body: unknown): Promise<ResendAnswer | null> {
@@ -227,18 +250,27 @@ const quota = (a: ResendAnswer) => a.status === 429 && /quota/i.test(`${a.json?.
 
 /** One batch of the oldest send whose turn it is. Returns what it did, for the log and the tests. */
 export async function runBulkOnce(deps: BulkDeps): Promise<'idle' | 'sent' | 'paused' | 'later' | 'done'> {
-  if (!deps.resendApiKey) return 'idle';
+  const own = deps.via === 'own';
+  if (own ? !deps.own : !deps.resendApiKey) return 'idle';
   const now = deps.now ?? (() => new Date());
   const send = await deps.store.nextSend();
   if (!send) return 'idle';
-  const batch = await deps.store.claimBatch(send.id, BATCH, STALE_MS);
+  const sender = own ? deps.own!(send.box as MailBoxId) : null;
+  if (own && !sender) {
+    // This mailbox has no key on this server: nothing is claimed, it waits (the page says why).
+    const waiting = await deps.store.claimBatch(send.id, OWN_BATCH, STALE_MS);
+    if (waiting) await deps.store.putBack(send.id, waiting.rows.map((r) => r.id), new Date(now().getTime() + 10 * 60_000), 'This mailbox has no key for our mail server on this server.');
+    return 'paused';
+  }
+  const batch = await deps.store.claimBatch(send.id, own ? OWN_BATCH : BATCH, STALE_MS);
   if (!batch) return (await deps.store.finishIfDone(send.id)) ? 'done' : 'idle';
 
   // Tried too often with no answer: those people are marked failed, the rest go on.
   const tired = batch.rows.filter((r) => r.attempts > MAX_ATTEMPTS);
-  if (tired.length) await deps.store.markFailed(send.id, tired.map((r) => ({ id: r.id, error: 'Resend did not answer after 5 tries.' })));
+  if (tired.length) await deps.store.markFailed(send.id, tired.map((r) => ({ id: r.id, error: `${own ? 'Our mail server' : 'Resend'} did not answer after 5 tries.` })));
   const rows = batch.rows.filter((r) => r.attempts <= MAX_ATTEMPTS);
   if (!rows.length) return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
+  if (sender) return sendOwn(deps, sender, send, rows, now);
 
   const answer = await post(deps, '/emails/batch', batch.key, rows.map((r) => emailFor(send, r, deps.baseUrl)));
   // 409 "invalid": this key was used for a different set of people (a batch that went one by one and was cut off): one by one again.
@@ -270,6 +302,39 @@ export async function runBulkOnce(deps: BulkDeps): Promise<'idle' | 'sent' | 'pa
     else if (one && one.status >= 400 && one.status < 500 && one.status !== 429 && one.status !== 409) failed.push({ id: r.id, error: one.json?.message ?? `Resend refused it (${one.status}).` });
     else {
       // No answer or a limit on this one: it and the rest wait for the next turn (same key, so a repeat is not sent twice).
+      await deps.store.markSent(send.id, sent);
+      await deps.store.markFailed(send.id, failed);
+      await deps.store.later(send.id, new Date(now().getTime() + STALE_MS));
+      return 'later';
+    }
+  }
+  await deps.store.markSent(send.id, sent);
+  await deps.store.markFailed(send.id, failed);
+  return (await deps.store.finishIfDone(send.id)) ? 'done' : 'sent';
+}
+
+/**
+ * Through our own mail server: one person at a time. A copy tried before (a cut-off) is looked up first, so it is
+ * never sent twice; no answer puts the rest back for the next turn under the same batch.
+ */
+async function sendOwn(
+  deps: BulkDeps,
+  sender: Pick<OwnSender, 'send' | 'alreadySent'>,
+  send: SendRow,
+  rows: Array<{ id: string; email: string; name: string | null; attempts: number; vars: unknown }>,
+  now: () => Date,
+): Promise<'sent' | 'later' | 'done'> {
+  const sent: Array<{ id: string; resendId: string | null }> = [];
+  const failed: Array<{ id: string; error: string }> = [];
+  for (const r of rows) {
+    const mail = ownMailFor(send, r, deps.baseUrl);
+    try {
+      if (r.attempts > 1 && (await sender.alreadySent(mail.messageId))) { sent.push({ id: r.id, resendId: null }); continue; }
+      const result = await sender.send(mail);
+      if (result.ok) sent.push({ id: r.id, resendId: null });
+      else failed.push({ id: r.id, error: result.refused });
+    } catch (error) {
+      console.warn('[admin-mail] our mail server did not answer', { error: error instanceof Error ? error.message : String(error) });
       await deps.store.markSent(send.id, sent);
       await deps.store.markFailed(send.id, failed);
       await deps.store.later(send.id, new Date(now().getTime() + STALE_MS));

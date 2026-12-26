@@ -159,6 +159,9 @@ const GatewayEnvSchema = z.object({
   MAIL_JMAP_URL:      z.string().url().default('https://mail.wheelersng.com'),
   MAIL_SUPPORT_TOKEN: z.string().optional().transform(v => v?.trim() || undefined),
   MAIL_HELLO_TOKEN:   z.string().optional().transform(v => v?.trim() || undefined),
+  // Who sends the mail to many people (26 Dec 2026): resend, or own (our mail server on Quill, no daily limit;
+  // needs its DKIM records in DNS). Anything else reads as resend.
+  MAIL_BULK_VIA:      z.string().optional().transform(v => (v?.trim().toLowerCase() === 'own' ? 'own' as const : 'resend' as const)),
   // The day from which a driver needs their papers in to go online (YYYY-MM-DD). Not set: papers block nobody.
   DRIVER_PAPERS_REQUIRED_FROM: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   // Cloudflare R2 Storage

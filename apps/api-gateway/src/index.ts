@@ -93,6 +93,8 @@ import { handleAdminFeedRoute } from "./http/admin-feed.route";
 import { handleAdminBlogRoute } from "./http/admin-blog.route";
 import { handleAdminMailRoute } from "./http/admin-mail.route";
 import { startMailBulkJob } from "./mail/bulk";
+import { JmapMailbox, mailBoxes } from "./mail/jmap";
+import { OwnSender } from "./mail/own-send";
 import { handleMailTrackRoute } from "./http/mail-track.route";
 import { handleBlogRoute } from "./http/blog.route";
 import { handleEventsRoute } from "./http/events.route";
@@ -3378,7 +3380,16 @@ async function bootstrap(): Promise<void> {
   const stopHourCurveJob = startHourCurveJob(leader.isLeader);
   const stopEventsJob = startEventsJob(redisCommandClient, leader.isLeader);
   // Admin Mail sends to many people: a batch of 100 every few seconds, one process.
-  const stopMailBulkJob = startMailBulkJob({ store: mailBulkClient, resendApiKey: gatewayEnv.RESEND_API_KEY, baseUrl: gatewayEnv.APP_BASE_URL }, leader.isLeader);
+  // MAIL_BULK_VIA=own: mail to many people leaves through our own mail server (one sender per mailbox with a key).
+  const ownSenders = new Map(mailBoxes(gatewayEnv).map((b) => [b.id, new OwnSender(new JmapMailbox(b, gatewayEnv.MAIL_JMAP_URL))] as const));
+  const stopMailBulkJob = startMailBulkJob({
+    store: mailBulkClient,
+    resendApiKey: gatewayEnv.RESEND_API_KEY,
+    baseUrl: gatewayEnv.APP_BASE_URL,
+    via: gatewayEnv.MAIL_BULK_VIA,
+    own: (box) => ownSenders.get(box) ?? null,
+  }, leader.isLeader);
+  if (gatewayEnv.MAIL_BULK_VIA === 'own') console.info('[admin-mail] mail to many people goes through our own mail server', { boxes: [...ownSenders.keys()] });
   // Rain at each zone every 15 minutes, for pricing (needs the Weather API enabled on the Google key).
   const stopWeatherJob = startWeatherJob(redisCommandClient, gatewayEnv.GOOGLE_MAPS_API_KEY, leader.isLeader);
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());

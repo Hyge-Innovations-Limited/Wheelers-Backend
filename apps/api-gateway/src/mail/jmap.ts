@@ -25,7 +25,7 @@ export class MailServerError extends Error {
   constructor(message: string, readonly status = 502) { super(message); }
 }
 
-const USING = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'];
+const USING = ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail', 'urn:ietf:params:jmap:submission'];
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 15_000;
 

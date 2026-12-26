@@ -228,6 +228,115 @@ test('sender: no Resend key, nothing happens', async () => {
   assert.equal(await bulk.runBulkOnce({ store, resendApiKey: undefined, now }), 'idle');
 });
 
+// ---- our own mail server (MAIL_BULK_VIA=own) ----
+
+const { JmapMailbox } = require('../apps/api-gateway/dist/mail/jmap.js');
+const { OwnSender } = require('../apps/api-gateway/dist/mail/own-send.js');
+
+/** A mail server in memory, enough of Stalwart's JMAP for sending. `loseNextSend()`: the next send is done, then 503. */
+function fakeStalwart() {
+  const boxes = [{ id: 'dr', name: 'Drafts', role: 'drafts' }, { id: 'in', name: 'Inbox', role: 'inbox' }, { id: 'se', name: 'Sent Items', role: 'sent' }];
+  const emails = new Map();
+  const submitted = [];
+  let n = 0; let posts = 0; let lose = false; let refuse = null;
+  const fetchFn = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === '/jmap/session') return Response.json({ primaryAccounts: { 'urn:ietf:params:jmap:mail': 'c' } });
+    posts += 1;
+    const body = JSON.parse(init.body);
+    assert.ok(body.using.includes('urn:ietf:params:jmap:submission'));
+    const out = [];
+    const created = {};
+    for (const [name, args, tag] of body.methodCalls) {
+      if (name === 'Identity/get') out.push([name, { list: [{ id: 'm', email: 'support@wheelersng.com' }, { id: 'x', email: 'info@wheelersng.com' }] }, tag]);
+      else if (name === 'Mailbox/get') out.push([name, { list: boxes.map((b) => ({ ...b })) }, tag]);
+      else if (name === 'Mailbox/set') { const b = { id: 'bk', name: args.create.b.name, role: null }; boxes.push(b); out.push([name, { created: { b: { id: b.id } } }, tag]); }
+      else if (name === 'Email/set' && args.create) {
+        const e = args.create.m;
+        if (refuse === 'email') { out.push([name, { notCreated: { m: { type: 'invalidProperties', description: 'bad' } } }, tag]); continue; }
+        const id = `e${(n += 1)}`; emails.set(id, { id, ...e }); created['#m'] = id;
+        out.push([name, { created: { m: { id } } }, tag]);
+      } else if (name === 'Email/set' && args.destroy) { args.destroy.forEach((id) => emails.delete(id)); out.push([name, { destroyed: args.destroy }, tag]); }
+      else if (name === 'EmailSubmission/set') {
+        const s = args.create.s;
+        if (refuse === 'submit') { out.push([name, { notCreated: { s: { type: 'invalidRecipients', description: 'No such domain' } } }, tag]); continue; }
+        const e = emails.get(created[s.emailId] ?? s.emailId);
+        submitted.push({ identityId: s.identityId, email: { ...e } });
+        const patch = args.onSuccessUpdateEmail['#s'];
+        e.mailboxIds = patch.mailboxIds; if (patch['keywords/$draft'] === null) delete e.keywords.$draft;
+        out.push([name, { created: { s: { id: `s${submitted.length}` } } }, tag]);
+      } else if (name === 'Email/query') {
+        const [, value] = args.filter.header;
+        out.push([name, { ids: [...emails.values()].filter((e) => e.messageId.some((m) => m.includes(value))).map((e) => e.id) }, tag]);
+      } else if (name === 'Email/get') out.push([name, { list: args.ids.map((id) => emails.get(id)).filter(Boolean).map((e) => ({ id: e.id, keywords: e.keywords, mailboxIds: e.mailboxIds })) }, tag]);
+      else throw new Error(`fake Stalwart: no ${name}`);
+    }
+    if (lose && body.methodCalls.some(([name]) => name === 'EmailSubmission/set')) { lose = false; return new Response('{}', { status: 503 }); }
+    return Response.json({ methodResponses: out });
+  };
+  const sender = new OwnSender(new JmapMailbox({ id: 'support', address: 'support@wheelersng.com', name: 'Wheelers Support', token: 't' }, 'https://mail.example', fetchFn));
+  return { sender, emails, submitted, boxes, loseNextSend: () => { lose = true; }, refuse: (what) => { refuse = what; }, posts: () => posts };
+}
+
+test('own mail server: each person their own email from support@, filed in "Bulk sent", the button and picture kept', async () => {
+  const { store, now } = memoryStore(['a@example.org', 'b@example.org', 'c@example.org'], { ctaLabel: 'Open', ctaUrl: 'https://wheelersng.com/download', tracked: true, text: 'Hello {name},\n\n[button]\n\nBye' });
+  const fake = fakeStalwart();
+  const deps = { store, resendApiKey: undefined, via: 'own', own: (box) => (box === 'support' ? fake.sender : null), now, baseUrl: 'https://app.example' };
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(fake.submitted.length, 3);
+  assert.ok(fake.submitted.every((s) => s.identityId === 'm'), 'sent as support@');
+  const b = fake.submitted.find((s) => s.email.to[0].email === 'b@example.org').email;
+  assert.deepEqual(b.to, [{ name: 'Person 1', email: 'b@example.org' }]);
+  assert.deepEqual(b.from, [{ name: 'Wheelers Support', email: 'support@wheelersng.com' }]);
+  assert.equal(b.subject, 'Hi Person');
+  assert.equal(b.messageId[0], 'bulk-r1@wheelersng.com');
+  assert.equal(b['header:X-Wheelers-Bulk:asText'], 'send-1');
+  assert.match(b.bodyValues.h.value, /https:\/\/app\.example\/m\/c\/r1/);
+  assert.match(b.bodyValues.h.value, /\/m\/o\/r1\.gif/);
+  assert.match(b.bodyValues.t.value, /Open: https:\/\/app\.example\/m\/c\/r1/);
+  assert.ok([...fake.emails.values()].every((e) => e.mailboxIds.bk && !e.keywords.$draft), 'every copy moved to Bulk sent');
+  assert.deepEqual(fake.boxes.filter((x) => x.name === 'Bulk sent').length, 1);
+  assert.equal(store.send.sent, 3);
+});
+
+test('own mail server: an answer lost after it was sent is looked up, so nobody gets two; a refusal fails only that person', async () => {
+  const { store, now } = memoryStore(['a@example.org', 'b@example.org']);
+  const fake = fakeStalwart();
+  const deps = { store, resendApiKey: undefined, via: 'own', own: () => fake.sender, now };
+  // The server sends a@, but its answer is lost.
+  fake.loseNextSend();
+  assert.equal(await bulk.runBulkOnce(deps), 'later');
+  assert.equal(fake.submitted.length, 1, 'the server took a@');
+  assert.ok(store.rows.every((r) => r.status === 'SENDING'));
+  store.tick(61_000);
+  assert.equal(await bulk.runBulkOnce(deps), 'done');
+  assert.equal(fake.submitted.length, 2, 'a@ was not sent again');
+  assert.deepEqual(fake.submitted.map((s) => s.email.to[0].email).sort(), ['a@example.org', 'b@example.org']);
+
+  const two = memoryStore(['bad@nowhere.invalid']);
+  const f2 = fakeStalwart(); f2.refuse('submit');
+  assert.equal(await bulk.runBulkOnce({ store: two.store, via: 'own', own: () => f2.sender, now: two.now }), 'done');
+  assert.equal(two.store.rows[0].status, 'FAILED');
+  assert.match(two.store.rows[0].error, /would not send it: No such domain/);
+  assert.equal(f2.emails.size, 0, 'the refused draft is removed');
+});
+
+test('own mail server: a draft left behind (never handed over) is made again; a mailbox with no key waits', async () => {
+  const fake = fakeStalwart();
+  await fake.sender.send({ messageId: 'bulk-r0@wheelersng.com', from: { name: 'W', email: 'support@wheelersng.com' }, to: { name: null, email: 'a@example.org' }, replyTo: 'support@wheelersng.com', subject: 's', text: 't', html: 'h', headers: {} });
+  const [only] = fake.emails.values();
+  only.keywords.$draft = true; only.mailboxIds = { dr: true }; // as if the hand-over never happened
+  assert.equal(await fake.sender.alreadySent('bulk-r0@wheelersng.com'), false);
+  assert.equal(fake.emails.size, 0, 'the stray draft is removed');
+  assert.equal(await fake.sender.alreadySent('bulk-r9@wheelersng.com'), false);
+
+  const { store, now } = memoryStore(['a@example.org'], { box: 'hello' });
+  assert.equal(await bulk.runBulkOnce({ store, via: 'own', own: () => null, now }), 'paused');
+  assert.equal(store.rows[0].status, 'WAITING');
+  assert.match(store.send.pausedReason, /no key/);
+  assert.equal(await bulk.runBulkOnce({ store, resendApiKey: 'k', via: 'own', now }), 'idle', 'own with no senders at all: nothing happens');
+});
+
 // ---- the database side, on the local database ----
 
 test('database: filters pick the right people, hidden accounts never; claims never overlap; DONE at the end', async () => {
