@@ -110,6 +110,20 @@ test('the bot: a list of places for a word, all inside the service area; a share
   assert.ok(nowhere, 'a pin nothing can name still comes back, as its coordinates or an area');
 });
 
+test('the bot: a name with many branches ("harvesters") lists up to eight of them, nearest first; a named place stays as it was', async () => {
+  const YABA = { lat: 6.5095, lng: 3.3711 };
+  const branches = await geocoding.findPlaceOptions('', 'harvesters', { near: YABA, limit: 5 });
+  assert.ok(branches.length > 5 && branches.length <= 8, `${branches.length} Harvesters: more than the usual five, at most eight`);
+  assert.ok(branches.every((p) => /harvesters/i.test(p.name ?? p.formattedAddress)), 'every one is a Harvesters');
+  const kms = branches.map((p) => p.distanceKm);
+  assert.deepEqual(kms, [...kms].sort((a, b) => a - b), `nearest first: ${kms.join(', ')}`);
+  assert.match(branches[0].name, /HarvestersYaba/, 'from Yaba, the Yaba branch leads');
+  // One called exactly that (the mall, then its shops): the list is the usual one, never widened.
+  const mall = await geocoding.findPlaceOptions('', 'Ikeja City Mall', { near: YABA, limit: 5 });
+  assert.ok(mall.length <= 5, `${mall.length} for Ikeja City Mall`);
+  assert.match(mall[0].formattedAddress, /^Ikeja City Mall, /);
+});
+
 function memoryRedis() {
   const store = new Map();
   return {

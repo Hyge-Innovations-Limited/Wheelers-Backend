@@ -1,6 +1,7 @@
 import { cachedMaps, mapsKey } from '../maps/shared-cache';
 import { addressOf, nameForSpot, placeById, searchPlaces as findOurPlaces, searchProvider, spotsIn, type FoundPlace } from '../places/lookup';
 import { isInServiceArea, OUTSIDE_SERVICE_AREA_LINE as ONLY_IN_LAGOS, SERVICE_AREA_NAME } from '@wheleers/config';
+import { eventVenueFor } from '../events/venue';
 
 export interface GeocodeResult {
   lat: number;
@@ -286,6 +287,8 @@ export interface GeocodeOptions {
    * ₦97,100 for it. A lean, never a filter: a rider really going to Benin still can.
    */
   near?: GeoPoint;
+  /** Already the venue of an event named (events/venue.ts): look these words up as they are. */
+  asWritten?: boolean;
 }
 
 export interface GeoPoint { lat: number; lng: number }
@@ -336,6 +339,12 @@ export async function geocodeAddress(
   address: string,
   options: GeocodeOptions = {},
 ): Promise<GeocodeResult | null> {
+  // An event named ("The Captain BNXN"): where it is held. Not found there, the words as said, as before.
+  const venue = options.asWritten ? null : await eventVenueFor(address);
+  if (venue) {
+    const there = await geocodeAddress(apiKey, venue, { near: options.near, asWritten: true });
+    if (there) return there;
+  }
   const direct = await geocodeAsWritten(apiKey, address, options.near);
   if (direct) return preferNearby(apiKey, address, direct, options.near);
 
@@ -880,6 +889,9 @@ export function rankByWordsSaid<T extends { name?: string; formattedAddress: str
     .map(({ option }) => option);
 }
 
+/** How many branches of one name the which-one list shows (the list holds nine). */
+const BRANCHES_SHOWN = 8;
+
 const STREET_WORD = /\b(street|str|st|road|rd|avenue|ave|close|crescent|lane|drive|way|estate)\b/i;
 const ADDRESS_LIKE = /^\s*(?:no\.?\s*)?\d+[a-z]?\b|\b(street|str|road|rd|avenue|ave|close|crescent|lane|drive|estate|way)\b/i;
 
@@ -898,19 +910,30 @@ const ADDRESS_LIKE = /^\s*(?:no\.?\s*)?\d+[a-z]?\b|\b(street|str|road|rd|avenue|
 export async function findPlaceOptions(
   apiKey: string,
   query: string,
-  options: Pick<GeocodeOptions, 'near' | 'spokenText'> & { limit?: number } = {},
+  options: Pick<GeocodeOptions, 'near' | 'spokenText' | 'asWritten'> & { limit?: number } = {},
 ): Promise<GeocodeResult[]> {
+  const venue = options.asWritten ? null : await eventVenueFor(query);
+  if (venue) {
+    const there = await findPlaceOptions(apiKey, venue, { near: options.near, limit: options.limit, asWritten: true });
+    if (there.length > 0) return there;
+  }
   const limit = options.limit ?? 5;
   const near = options.near;
   // The rider's own words first; the model's tidied-up version second.
   const queries = [...simplerQueries(query, options.spokenText).reverse(), query].filter((q, i, all) => q.trim() && all.indexOf(q) === i);
 
   let found: GeocodeResult[] = [];
+  let foundBy: { query: string; places: boolean } | null = null;
   for (const q of queries) {
     const viaPlaces = () => searchPlaces(apiKey, q, near, limit);
     const viaGeocoder = () => geocodeAddressCandidates(apiKey, q, Math.min(limit, 3), { near });
-    found = ADDRESS_LIKE.test(q) ? await viaGeocoder() : await viaPlaces();
-    if (found.length === 0) found = ADDRESS_LIKE.test(q) ? await viaPlaces() : await viaGeocoder();
+    const placesFirst = !ADDRESS_LIKE.test(q);
+    found = placesFirst ? await viaPlaces() : await viaGeocoder();
+    foundBy = { query: q, places: placesFirst };
+    if (found.length === 0) {
+      found = placesFirst ? await viaGeocoder() : await viaPlaces();
+      foundBy = { query: q, places: !placesFirst };
+    }
     if (found.length > 0) break;
   }
 
@@ -957,7 +980,26 @@ export async function findPlaceOptions(
   const [first, ...others] = found;
   if (first && others.length > 0 && others.every((option) => kmBetween(first, option) <= SAME_PLACE_KM)) return [first];
 
-  return found.slice(0, limit);
+  // Branches of one name: every option carries all the words said ("harvesters" → Harvesters Yaba, Harvesters
+  // Ikorodu, Harvesters Lekki…). The list is asked again for up to eight of them, nearest to the rider first (Timi,
+  // 26 Dec 2026: "they might say I am going to harvesters, we ask which"). Any other answer is exactly as before.
+  const carriesSaid = (option: GeocodeResult) => said.length > 0 && normalisePlaceName(option.name ?? option.formattedAddress).includes(said);
+  const shown = found.slice(0, limit);
+  // Not when one is called exactly that (the mall and its shops: that list is already settled above), and not for
+  // streets (Admiralty Way, Road, Close are different roads, not branches).
+  const isBranchList = shown.length > 1 && shown.every(carriesSaid) && foundBy?.places
+    && !shown.some((option) => normalisePlaceName(option.name ?? '') === said)
+    && !shown.some((option) => STREET_WORD.test(option.name ?? option.formattedAddress));
+  if (isBranchList) {
+    const wider = (await searchPlaces(apiKey, foundBy!.query, near, BRANCHES_SHOWN).catch(() => [] as GeocodeResult[]))
+      .map((option) => ({ ...option, formattedAddress: stripPlusCode(option.formattedAddress) || option.formattedAddress }))
+      .map((option) => (near ? { ...option, distanceKm: Math.round(kmBetween(near, option) * 10) / 10 } : option))
+      .filter((option) => carriesSaid(option) && (!near || (option.distanceKm ?? 0) <= SAME_CITY_KM));
+    const branches = wider.length > shown.length ? wider : shown;
+    return (near ? [...branches].sort((a, b) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0)) : branches).slice(0, BRANCHES_SHOWN);
+  }
+
+  return shown;
 }
 
 /** Test hook: forget that Places was ever refused. */
