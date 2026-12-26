@@ -155,7 +155,13 @@ export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'
            OR EXISTS (SELECT 1 FROM "Ride" r WHERE r."riderId" = u.id AND r."groupRole" IS DISTINCT FROM 'TRIP'
                         AND r."cancelReason" IS DISTINCT FROM 'Replaced by a newer request'))
     ORDER BY u."createdAt", u.id`;
-  const riderIds = riders.map((u) => u.id);
+  // A ride whose rider's account is gone from the database (1 on 26 Dec 2026) still gets a rider row, blank, so every
+  // ride in the facts links to dim_rider. Hidden accounts' ids stay out.
+  const known = new Set(riders.map((u) => u.id));
+  const unknown = periodRiderIds.filter((id) => !known.has(id));
+  const stillThere = unknown.length ? new Set((await prisma.user.findMany({ where: { id: { in: unknown } }, select: { id: true } })).map((u) => u.id)) : new Set<string>();
+  const goneRiders = unknown.filter((id) => !stillThere.has(id));
+  const riderIds = [...riders.map((u) => u.id), ...goneRiders];
   // Each person's phone system from their latest app or web device (UserDevice): device_os / phone_os.
   const osOf = await userDeviceClient.platformsFor([...new Set([...riderIds, ...drivers.map((d) => d.userId)])]).catch(() => new Map());
   const driverByUser = new Map(allDrivers.map((d) => [d.userId, d.id]));
@@ -342,6 +348,12 @@ export async function buildAnalyticsPack(f: Pick<AnalyticsFilters, 'from' | 'to'
       rider_rating: given == null ? null : round(given, 2), preferred_payment: preferredOf.get(u.id)?.method ?? '',
     };
   });
+  for (const id of goneRiders) {
+    riderRows.push({
+      rider_id: id, signup_date: '', signup_channel: CHANNEL[firstChannel.get(id) ?? ''] ?? '', device_os: '',
+      rider_rating: null, preferred_payment: preferredOf.get(id)?.method ?? '',
+    });
+  }
   const driverRows: Row[] = drivers.map((d) => ({
     driver_id: d.id, vehicle_id: d.id, joined_date: dayOf(d.user.createdAt), phone_os: osOf.get(d.userId)?.platform ?? '', verification_status: d.kycStatus.toLowerCase(), current_rating: d.rating,
   }));
@@ -392,7 +404,7 @@ function notes(f: Pick<AnalyticsFilters, 'from' | 'to'>, counts: Record<string, 
 
 Real Wheelers data for the searches of these days (Lagos time), in the analyst's model: the same 30 files and columns as reference_powerbi.
 People are ids only: no names, phones or emails.
-dim_rider, dim_driver and dim_vehicle hold everyone, not only the people of these days, with columns over all time: riders are everyone without a driver profile and every driver who has booked. Test and staff accounts are left out. A search replaced by a newer one is not counted, as on the dashboard.
+dim_rider, dim_driver and dim_vehicle hold everyone, not only the people of these days, with columns over all time: riders are everyone without a driver profile and every driver who has booked. Test and staff accounts are left out. A rider whose account was deleted keeps a blank row, so every ride links to one. A search replaced by a newer one is not counted, as on the dashboard.
 
 ## Rows per file
 | File | Rows |

@@ -158,6 +158,15 @@ test('the pack\'s dim_driver, dim_vehicle and dim_rider hold everyone, hidden ac
   const hiddenRider = await person('RIDER', 'Hidden Rider Pack-Test', null);
   await prisma.user.update({ where: { id: hiddenRider }, data: { hiddenFromAdmin: true } });
 
+  // A ride by an account since deleted from the database: the rider still gets a (blank) row.
+  const goneRider = randomUUID();
+  const gone = await prisma.ride.create({ data: {
+    riderId: goneRider, status: 'CANCELLED', paymentMethod: 'CASH', channel: 'WHATSAPP',
+    pickupLat: 6.5158, pickupLng: 3.3898, pickupAddress: 'Unilag', destLat: 6.5539, destLng: 3.388, destAddress: 'Onike',
+    fareEstimateNgn: 3300, createdAt: new Date('2021-01-04T09:00:00+01:00'), cancelledAt: new Date('2021-01-04T09:05:00+01:00'),
+  } });
+  made.rides.push(gone.id);
+
   // A day with none of their rides, bids or shifts.
   const pack = await buildAnalyticsPack({ from: '2021-01-04', to: '2021-01-04' });
   const ids = (name, col) => new Set(pack.tables.find((t) => t.name === name).rows.map((r) => r[col]));
@@ -168,5 +177,8 @@ test('the pack\'s dim_driver, dim_vehicle and dim_rider hold everyone, hidden ac
   assert.ok(riders.has(quiet), 'a rider with nothing in the period is still in dim_rider');
   assert.ok(!drivers.has(hiddenDriver.id) && !vehicles.has(hiddenDriver.id) && !riders.has(hiddenRider), 'hidden accounts are in no dimension');
   assert.ok(!riders.has(idle), 'a driver who never booked is not a rider');
+  assert.ok(riders.has(goneRider), 'a deleted account\'s ride still links to a rider row');
+  const intents = pack.tables.find((t) => t.name === 'fact_ride_intents').rows;
+  assert.ok(intents.every((i) => riders.has(i.rider_id)), 'every ride links to dim_rider');
   await prisma.driver.deleteMany({ where: { id: { in: [idleDriver.id, hiddenDriver.id] } } });
 });
