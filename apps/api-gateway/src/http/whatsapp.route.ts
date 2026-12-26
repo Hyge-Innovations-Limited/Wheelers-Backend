@@ -29,7 +29,7 @@ import { sendFlowOffersMessage } from '../whatsapp-flows/whatsapp-notifier';
 import { CHANGE_PRICE_REPLY_ID, parseOfferReplyId } from '../whatsapp-flows/whatsapp-notifier';
 import { readRawBody, sendJson } from './utils';
 import { MetaWhatsappRouteDeps } from '../whatsapp/deps';
-import { applyReferralFromChat, referralCodeIn } from '../whatsapp/referral';
+import { applyReferralFromChat, countCampaignCodeFromChat, referralCodeIn } from '../whatsapp/referral';
 import type { StageContext } from '../whatsapp/stage-context';
 import { inRide } from '../whatsapp/stages/in-ride';
 import { locationPin } from '../whatsapp/stages/location-pin';
@@ -262,6 +262,11 @@ export async function handleIncomingMetaMessage(
     // ── A referral code, as a referral link or QR code sends it ───────────
     const referralCode = !msgInfo.replyId && !isLocation ? referralCodeIn(incomingMessage) : null;
     if (referralCode) {
+      // One of Wheelers' own codes (a poster's QR code): counted with nothing said, and on as if they said Hi.
+      if (await countCampaignCodeFromChat(user, referralCode)) {
+        await handleIncomingMetaMessage(deps, { ...msgInfo, messageId: '', replyId: undefined, messageBody: 'Hi' });
+        return;
+      }
       await applyReferralFromChat(deps, user, phone, incomingMessage, referralCode);
       return;
     }

@@ -6,7 +6,7 @@ import {
   ReferralStatus,
 } from '@prisma/client';
 import { prisma } from '../prisma';
-import { ensurePlatformWalletId } from './platform-wallet';
+import { ensurePlatformWalletId, PLATFORM_USER_ID } from './platform-wallet';
 
 import { createHash } from 'node:crypto';
 import { bookReferralSpendIn, creditBalanceOf, FEE_CREDIT_ENDS_AT, payFeesWithFeeCreditIn, RIDE_CREDIT_DAYS } from './referral-credit';
@@ -17,7 +17,9 @@ import { bookReferralSpendIn, creditBalanceOf, FEE_CREDIT_ENDS_AT, payFeesWithFe
  *  - a rider who invited a rider: ₦500 ride credit (wallet rides only, ends 40 days after it is added);
  *  - a driver who invited a driver: ₦500 cash in the wallet (withdrawable);
  *  - a driver who invited a rider: ₦500 fee credit (pays their Wheelers fees first, never ends);
- *  - a rider who invited a driver: nothing.
+ *  - a rider who invited a driver: nothing;
+ *  - a code Wheelers owns (CampaignCode, e.g. GENZFEST on a poster; Timi, 26 Dec 2026): nothing, for anyone. The
+ *    person is a referral of the Wheelers platform account, so they are counted (joined, rode), and that is all.
  * A driver is paid for at most 25 a Lagos calendar month, both kinds together; the rest are recorded, not paid.
  * REFERRAL_REWARDS=on turns the paying on; off, a friend who rides is still marked as having ridden.
  * The old scheme (₦1,000 / ₦500 cashback, freezing and unlocking) is gone.
@@ -109,11 +111,15 @@ async function completeReferralIn(
     where: { id: input.referralId },
     select: { id: true, referrerId: true, referredUserId: true, referredUser: { select: { name: true } } },
   });
+  // A code Wheelers owns (the platform account is the referrer): it earns nothing, whoever rode.
+  const wheelersOwn = referral.referrerId === PLATFORM_USER_ID;
   // Someone who is both a rider and an approved driver is rewarded as a driver.
-  const referrerIsDriver = (await tx.driver.count({ where: { userId: referral.referrerId, kycStatus: 'APPROVED' } })) > 0;
-  let kind: ReferralRewardKindName = referrerIsDriver
-    ? (input.role === 'DRIVER' ? 'DRIVER_CASH' : 'FEE_CREDIT')
-    : (input.role === 'RIDER' ? 'RIDE_CREDIT' : 'NONE');
+  const referrerIsDriver = !wheelersOwn && (await tx.driver.count({ where: { userId: referral.referrerId, kycStatus: 'APPROVED' } })) > 0;
+  let kind: ReferralRewardKindName = wheelersOwn
+    ? 'NONE'
+    : referrerIsDriver
+      ? (input.role === 'DRIVER' ? 'DRIVER_CASH' : 'FEE_CREDIT')
+      : (input.role === 'RIDER' ? 'RIDE_CREDIT' : 'NONE');
   const monthKey = lagosMonthKey(input.endedAt);
   if (kind === 'DRIVER_CASH' || kind === 'FEE_CREDIT') {
     // One referrer at a time, so two first rides ending together can never both be the 25th.
@@ -284,6 +290,10 @@ export const referralClient = {
     if (code.length < CUSTOM_CODE_MIN || code.length > CUSTOM_CODE_MAX) {
       throw new Error(`A referral code is ${CUSTOM_CODE_MIN} to ${CUSTOM_CODE_MAX} letters or numbers.`);
     }
+    // A code Wheelers owns (GENZFEST), switched on or off, is nobody's to take.
+    if ((await prisma.campaignCode.count({ where: { code } })) > 0) {
+      throw new Error('That code is taken. Try another one.');
+    }
     try {
       return await prisma.referralCode.create({ data: { userId, code } });
     } catch (error) {
@@ -316,9 +326,12 @@ export const referralClient = {
     }
 
     return prisma.$transaction(async (tx) => {
-      const referralCode = await tx.referralCode.findFirst({
+      const personsCode = await tx.referralCode.findFirst({
         where: { code, isActive: true },
       });
+      // Not a person's: one Wheelers owns (GENZFEST)? Its referrer is the Wheelers platform account.
+      const wheelersCode = personsCode ? null : await tx.campaignCode.findFirst({ where: { code, isActive: true } });
+      const referralCode = personsCode ?? (wheelersCode ? { userId: PLATFORM_USER_ID, code: wheelersCode.code } : null);
 
       if (!referralCode) {
         throw new Error('Referral code was not found.');
@@ -352,6 +365,9 @@ export const referralClient = {
       if (phoneHash && (await tx.retiredPhone.count({ where: { phoneHash } })) > 0) {
         throw new Error('Referral codes are for numbers new to Wheelers.');
       }
+
+      // The platform account is made on first use (as its wallet is): a referral needs its referrer to exist.
+      if (wheelersCode) await ensurePlatformWalletId(tx);
 
       const referral = await tx.referral.create({
         data: {

@@ -33,6 +33,8 @@ export { complianceClient }     from './clients/compliance.client';
 export { referralClient, REFERRAL_RULES, REFERRAL_REWARD_NGN,
   REFERRAL_TERMS_URLS, DRIVER_MONTHLY_REFERRAL_LIMIT, lagosMonthKey, phoneHashOf } from './clients/referral.client';
 export type { GrantedReferralReward, ReferralRewardKindName } from './clients/referral.client';
+export { campaignCodeClient } from './clients/campaign-code.client';
+export type { CampaignCodeCount } from './clients/campaign-code.client';
 export { creditBalanceOf, RIDE_CREDIT_DAYS } from './clients/referral-credit';
 export { adminReferralsClient, REFERRAL_STATUSES } from './clients/admin-referrals.client';
 export type { ReferralFilters, ReferralStatusName } from './clients/admin-referrals.client';

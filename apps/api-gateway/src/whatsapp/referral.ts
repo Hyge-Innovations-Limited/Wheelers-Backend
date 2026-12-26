@@ -1,4 +1,4 @@
-import { referralClient } from '@wheleers/db';
+import { campaignCodeClient, referralClient } from '@wheleers/db';
 import { logActivity } from '../analytics/log-activity';
 import type { MetaWhatsappRouteDeps } from './deps';
 import { replyAndLog } from './send';
@@ -95,4 +95,25 @@ export async function applyReferralFromChat(deps: MetaWhatsappRouteDeps, user: {
   } catch (error) {
     await replyAndLog(deps, phone, incoming, referralRefusal(error instanceof Error ? error.message : ''));
   }
+}
+
+/**
+ * A code Wheelers owns (GENZFEST, in a poster's QR code; Timi, 26 Dec 2026: "bot stays quiet"): the person is
+ * counted when the rules allow (new to Wheelers, no code yet) and nothing is said about the code either way.
+ * Answers true when it was one of Wheelers' codes, so the chat goes on as if they had said Hi; false for any other
+ * code (a friend's, or none we know), which is answered as before.
+ */
+export async function countCampaignCodeFromChat(user: { id: string }, code: string): Promise<boolean> {
+  try {
+    if (!(await campaignCodeClient.isOne(code))) return false;
+  } catch {
+    return false;
+  }
+  try {
+    await referralClient.applyCode({ referredUserId: user.id, code });
+    logActivity({ userId: user.id, eventType: 'referral_code_applied', source: 'whatsapp', metadata: { code, campaign: true } });
+  } catch {
+    // Already ridden, a code already on the account, or the code switched off: not counted, and not said.
+  }
+  return true;
 }

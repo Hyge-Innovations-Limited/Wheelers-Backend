@@ -714,6 +714,20 @@ model ReferralCode {
   @@index([code, isActive])
 }
 
+/// A referral code Wheelers owns (Timi, 26 Dec 2026: GENZFEST, in the QR codes of the poster): as many as Wheelers
+/// mints (npm run codes). Someone who joins with one is a Referral whose referrer is the Wheelers platform account
+/// and whose code is this one. It only counts them: nobody earns anything from it. Never the same letters as a
+/// person's ReferralCode (each refuses a code the other has).
+model CampaignCode {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  /// What it is for ("Gen Z Fest poster"): ours to read, never shown to riders.
+  label     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model Referral {
   id                     String                   @id @default(uuid())
   referrerId             String

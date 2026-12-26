@@ -91,6 +91,7 @@
     "sms": "node scripts/run-with-env.cjs node scripts/sms.mjs",
     "alerts": "node scripts/run-with-env.cjs node scripts/alerts.mjs",
     "events": "node scripts/run-with-env.cjs node scripts/events.mjs",
+    "codes": "node scripts/run-with-env.cjs node scripts/codes.mjs",
     "pricing": "node scripts/run-with-env.cjs node scripts/pricing.mjs",
     "names:split": "node scripts/run-with-env.cjs node scripts/split-email-names.mjs",
     "drivers:sms": "node scripts/run-with-env.cjs node scripts/drivers-sms.mjs",
