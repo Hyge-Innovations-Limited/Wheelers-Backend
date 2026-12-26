@@ -40,7 +40,7 @@ const ALLOWED: Array<[string, RegExp]> = [
   ['GET', /^\/admin\/rides\/[^/]+\/recordings$/],
   ['GET', /^\/admin\/trip-recordings$/],
   // Chat history: a person's whole chat with Wheelers, and a trip's.
-  ['GET', /^\/admin\/chats\/(people|trips)(\/[^/]+)?$/],
+  ['GET', /^\/admin\/chats\/((people|trips)(\/[^/]+)?|sent)$/],
   // Asking an owner for an area switched off (admin/access-requests).
   ['POST', /^\/admin\/access-requests$/],
 ];

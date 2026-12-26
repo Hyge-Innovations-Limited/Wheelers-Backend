@@ -9,6 +9,7 @@ import { sendJson } from './utils';
  *
  *   GET /admin/chats/people?q=&limit=&offset=        riders and drivers by latest activity
  *   GET /admin/chats/people/:userId?before=&limit=   one person's whole chat, a page at a time going back
+ *   GET /admin/chats/sent?q=&kind=&limit=&offset=    every message the bot sent, newest first, with counts by type
  *   GET /admin/chats/trips?q=&limit=&offset=         trips newest first
  *   GET /admin/chats/trips/:rideId                   one trip: the rider's chat around it, its driver chat and calls
  */
@@ -24,7 +25,7 @@ export async function handleAdminChatRoute(req: IncomingMessage, res: ServerResp
   const path = url.pathname;
   const person = /^\/admin\/chats\/people\/([^/]+)$/.exec(path);
   const trip = /^\/admin\/chats\/trips\/([^/]+)$/.exec(path);
-  if (path !== '/admin/chats/people' && path !== '/admin/chats/trips' && !person && !trip) return false;
+  if (path !== '/admin/chats/people' && path !== '/admin/chats/trips' && path !== '/admin/chats/sent' && !person && !trip) return false;
 
   try {
     if (req.method !== 'GET') { sendJson(res, 405, { error: 'Method not allowed' }); return true; }
@@ -37,6 +38,13 @@ export async function handleAdminChatRoute(req: IncomingMessage, res: ServerResp
     if (path === '/admin/chats/people') {
       await log({ q: q || null });
       sendJson(res, 200, await adminChatClient.listPeople({ q, limit: num(url, 'limit', 50), offset: num(url, 'offset', 0) }));
+      return true;
+    }
+    if (path === '/admin/chats/sent') {
+      const kind = (url.searchParams.get('kind') ?? '').slice(0, 20);
+      if (kind && !/^[a-z_]+$/.test(kind)) { sendJson(res, 400, { error: 'Bad kind.' }); return true; }
+      await log({ q: q || null, kind: kind || null });
+      sendJson(res, 200, await adminChatClient.listSent({ q, kind, limit: num(url, 'limit', 50), offset: num(url, 'offset', 0) }));
       return true;
     }
     if (path === '/admin/chats/trips') {

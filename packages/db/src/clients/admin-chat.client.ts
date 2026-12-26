@@ -140,6 +140,41 @@ export const adminChatClient = {
     };
   },
 
+  /**
+   * Every WhatsApp message the bot sent, newest first, with who got it (Timi, 26 Dec 2026: "list of messages
+   * we sending"). kind narrows to one type (text, buttons, list, form, link, template…); q matches the
+   * person's name or phone, or the words sent. counts: each type sent today (Lagos) and in the last 7 days.
+   */
+  async listSent(input: { q?: string | null; kind?: string | null; limit?: number; offset?: number }) {
+    const limit = Math.min(Math.max(1, Math.floor(input.limit ?? 50)), 200);
+    const offset = Math.max(0, Math.floor(input.offset ?? 0));
+    const q = (input.q ?? '').trim();
+    const like = `%${q}%`;
+    const kind = (input.kind ?? '').trim();
+    const rows = await prisma.$queryRaw<Array<{ id: string; user_id: string; name: string | null; phone: string | null; content: string; kind: string; created_at: Date; total: bigint | number }>>`
+      SELECT w.id, w."userId" AS user_id, u.name, u.phone, w.content, w.kind, w."createdAt" AS created_at, count(*) OVER () AS total
+      FROM "WhatsappMessage" w
+      LEFT JOIN "User" u ON u.id = w."userId"
+      WHERE w.role = 'assistant'
+        ${kind ? Prisma.sql`AND w.kind = ${kind}` : Prisma.empty}
+        ${q ? Prisma.sql`AND (u.name ILIKE ${like} OR u.phone ILIKE ${like} OR w.content ILIKE ${like})` : Prisma.empty}
+      ORDER BY w."createdAt" DESC, w.id
+      LIMIT ${limit} OFFSET ${offset}`;
+    const counts = await prisma.$queryRaw<Array<{ kind: string; today: number; week: number }>>`
+      SELECT kind,
+             count(*) FILTER (WHERE ("createdAt" AT TIME ZONE 'Africa/Lagos')::date = (now() AT TIME ZONE 'Africa/Lagos')::date)::int AS today,
+             count(*)::int AS week
+      FROM "WhatsappMessage"
+      WHERE role = 'assistant' AND "createdAt" > now() - interval '7 days'
+      GROUP BY kind
+      ORDER BY week DESC, kind`;
+    return {
+      total: rows.length ? Number(rows[0]!.total) : 0,
+      counts: counts.map((c) => ({ kind: c.kind, today: c.today, week: c.week })),
+      items: rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.name, phone: r.phone, content: r.content, kind: r.kind, at: r.created_at.toISOString() })),
+    };
+  },
+
   /** Trips newest first, with who was in them and how much was said. */
   async listTrips(input: { q?: string | null; limit?: number; offset?: number }) {
     const limit = Math.min(Math.max(1, Math.floor(input.limit ?? 50)), 200);

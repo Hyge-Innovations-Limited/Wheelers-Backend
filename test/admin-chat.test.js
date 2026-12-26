@@ -147,3 +147,33 @@ test('a trip: only around that trip (the old message is not in it), with the rid
   assert.equal((await call('/admin/chats/trips/00000000-0000-4000-8000-00000000dead', { key: ADMIN_KEY })).status, 404);
   assert.ok(await prisma.adminActivity.count({ where: { page: { startsWith: '/admin/chats/' }, kind: 'view' } }) > 0, 'views are logged');
 });
+
+test('bot sent: every message the bot sent, newest first, with who got it; by type, by name or words; counts by type; owners and support only', async () => {
+  assert.equal((await call('/admin/chats/sent')).status, 401);
+  assert.equal((await call('/admin/chats/sent', { token: await admin('STAFF') })).status, 403);
+  const { rider } = await seed();
+  const now = Date.now();
+  await prisma.whatsappMessage.createMany({ data: [
+    { userId: rider.id, role: 'assistant', content: 'Your driver is here', kind: 'text', createdAt: new Date(now - 60_000) },
+    { userId: rider.id, role: 'assistant', content: '[Template: ride_reminder]', kind: 'template', createdAt: new Date(now - 30_000) },
+    { userId: rider.id, role: 'user', content: 'thanks', kind: 'text', createdAt: new Date(now - 10_000) },
+  ] });
+  const mine = (body) => body.items.filter((m) => m.userId === rider.id);
+
+  const all = await call(`/admin/chats/sent?q=${encodeURIComponent(rider.name)}`, { token: await admin('SUPPORT') });
+  assert.equal(all.status, 200);
+  assert.deepEqual(mine(all.body).map((m) => m.content), ['[Template: ride_reminder]', 'Your driver is here', '🚗', 'Hi Chatrider, where are you headed?\n[Quick Actions]'], 'the bot\'s side only, newest first');
+  assert.equal(all.body.total, 4);
+  assert.equal(mine(all.body)[0].name, rider.name);
+  assert.equal(mine(all.body)[0].phone, rider.phone);
+
+  const templates = await call(`/admin/chats/sent?kind=template&q=${encodeURIComponent(rider.name)}`, { key: ADMIN_KEY });
+  assert.deepEqual(mine(templates.body).map((m) => m.kind), ['template']);
+  const words = await call('/admin/chats/sent?q=driver%20is%20here', { key: ADMIN_KEY });
+  assert.ok(mine(words.body).some((m) => m.content === 'Your driver is here'), 'found by the words sent');
+
+  const counts = Object.fromEntries(all.body.counts.map((c) => [c.kind, c]));
+  assert.ok(counts.template.today >= 1 && counts.template.week >= 1);
+  assert.ok(counts.text.today >= 1);
+  assert.equal((await call('/admin/chats/sent?kind=bad%20kind', { key: ADMIN_KEY })).status, 400);
+});
