@@ -121,13 +121,13 @@ test.before(async () => {
 test.beforeEach(() => { resendCalls = []; resendStatus = 200; });
 test.after(() => { jmap.server.close(); gateway.close(); });
 
-test('the Mail switch: owners have it, staff and support do not until an owner ticks it', () => {
+test('the Mail switch: every admin has it unless an owner unticks it on Team', () => {
   assert.equal(access.switchFor('GET', '/admin/mail'), 'mail');
   assert.equal(access.switchFor('POST', '/admin/mail/support/threads/t1/reply'), 'mail');
   assert.equal(access.effectiveAccess('OWNER', null).mail, true);
-  assert.equal(access.effectiveAccess('STAFF', null).mail, false);
-  assert.equal(access.effectiveAccess('SUPPORT', null).mail, false);
-  assert.equal(access.effectiveAccess('STAFF', { mail: true }).mail, true);
+  assert.equal(access.effectiveAccess('STAFF', null).mail, true);
+  assert.equal(access.effectiveAccess('SUPPORT', null).mail, true);
+  assert.equal(access.effectiveAccess('STAFF', { mail: false }).mail, false);
 });
 
 test('no login is refused; only connected mailboxes are listed, with unread', async () => {
