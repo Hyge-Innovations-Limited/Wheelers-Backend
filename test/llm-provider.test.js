@@ -20,7 +20,7 @@ const geminiFails = (status, retryDelay) => ({ ok: false, status, json: async ()
 function world(handlers) {
   const calls = [];
   global.fetch = async (url, init) => {
-    const provider = String(url).includes('generativelanguage') ? 'gemini' : 'groq';
+    const provider = String(url).includes('generativelanguage') ? 'gemini' : String(url).includes('openrouter.ai') ? 'openrouter' : 'groq';
     calls.push({ provider, url: String(url), init });
     return handlers[provider](calls.filter((c) => c.provider === provider).length);
   };
@@ -28,7 +28,7 @@ function world(handlers) {
 }
 
 test.beforeEach(() => { console.warn = () => {}; });
-test.afterEach(() => { global.fetch = realFetch; console.warn = realWarn; delete process.env.GEMINI_API_KEY; });
+test.afterEach(() => { global.fetch = realFetch; console.warn = realWarn; for (const k of ['GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_INTENT_MODEL', 'OPENROUTER_VISION_MODEL']) delete process.env[k]; });
 
 test('a chat history becomes what Gemini expects: one instruction, "model" turns, neighbours merged', () => {
   const { system, contents } = toGeminiRequest([
@@ -128,4 +128,70 @@ test('the bot knows who it is, whoever is answering', () => {
   assert.match(WHATSAPP_SYSTEM_PROMPT, /created by \*Hyge Innovations\*/);
   assert.match(WHATSAPP_SYSTEM_PROMPT, /Never say you are Gemini, Google, ChatGPT/);
   assert.doesNotMatch(WHATSAPP_SYSTEM_PROMPT, /Wheelers Bot/);
+});
+
+
+// OpenRouter first (Timi, 26 Dec 2026), Gemini and Groq behind it; its errors never reach a rider.
+const orSays = (text) => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: text } }] }) });
+
+test('with OPENROUTER_API_KEY, OpenRouter answers first and the others are left alone; the key is in a header, never the URL or the log', async () => {
+  process.env.OPENROUTER_API_KEY = 'or-key';
+  process.env.GEMINI_API_KEY = 'g-key';
+  process.env.OPENROUTER_MODEL = 'openai/gpt-6-luna';
+  process.env.OPENROUTER_INTENT_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
+  const calls = world({ openrouter: () => orSays('```json\n{"intent":"cancel"}\n```') });
+  assert.deepEqual(await createLlm(cfg, 'intent').completeJson([{ role: 'user', content: 'x' }]), { intent: 'cancel' }, 'fenced JSON is read');
+  assert.equal(await createLlm(cfg, 'main').complete([{ role: 'user', content: 'hi' }]), '```json\n{"intent":"cancel"}\n```');
+  assert.deepEqual(calls.map((c) => c.provider), ['openrouter', 'openrouter']);
+  const [intent, main] = calls.map((c) => JSON.parse(c.init.body));
+  assert.equal(intent.model, 'deepseek/deepseek-v4.1-flash-1214', 'the small model for intent');
+  assert.equal(main.model, 'openai/gpt-6-luna');
+  assert.deepEqual(intent.response_format, { type: 'json_object' });
+  assert.equal(main.response_format, undefined, 'plain words for a chat reply');
+  assert.deepEqual(intent.provider, { require_parameters: true }, 'only providers that keep JSON mode');
+  assert.deepEqual(intent.reasoning, { effort: 'low', exclude: true });
+  assert.equal(calls[0].init.headers.authorization, 'Bearer or-key');
+  assert.ok(!calls[0].url.includes('or-key'));
+  assert.match(describeLlm(cfg), /^OpenRouter \(openai\/gpt-6-luna \/ deepseek\/deepseek-v4\.1-flash-1214\), then Gemini .*Groq backup/);
+  assert.ok(!describeLlm(cfg).includes('or-key'));
+});
+
+test('OpenRouter out of credit, refusing with a 200, timing out, or silent → Gemini answers; with no Gemini, Groq', async () => {
+  process.env.OPENROUTER_API_KEY = 'or-key';
+  const failures = [
+    () => ({ ok: false, status: 402, json: async () => ({ error: { message: 'Insufficient credits' } }) }),
+    () => ({ ok: true, status: 200, json: async () => ({ error: { message: 'Provider returned error', code: 502 } }) }),
+    () => ({ ok: true, status: 200, json: async () => ({ choices: [{ error: { message: 'upstream failed' }, message: { content: null } }] }) }),
+    () => { throw new Error('This operation was aborted'); },
+    () => orSays(''),
+  ];
+  for (const fail of failures) {
+    process.env.GEMINI_API_KEY = 'g-key';
+    let calls = world({ openrouter: fail, gemini: () => geminiSays('{"intent":"deposit"}') });
+    assert.deepEqual(await createLlm(cfg, 'intent').completeJson([{ role: 'user', content: 'top up' }]), { intent: 'deposit' });
+    assert.deepEqual(calls.map((c) => c.provider), ['openrouter', 'gemini']);
+    delete process.env.GEMINI_API_KEY;
+    calls = world({ openrouter: fail, groq: () => groqSays('Hi! Where are you headed?') });
+    assert.equal(await createLlm(cfg, 'main').complete([{ role: 'user', content: 'hi' }]), 'Hi! Where are you headed?');
+    assert.deepEqual(calls.map((c) => c.provider), ['openrouter', 'groq']);
+  }
+});
+
+test('when every model fails, nothing of OpenRouter\'s error is answered: the call fails and the caller sends its own reply', async () => {
+  process.env.OPENROUTER_API_KEY = 'or-key';
+  world({ openrouter: () => ({ ok: false, status: 402, json: async () => ({ error: { message: 'Insufficient credits' } }) }), groq: () => ({ ok: false, status: 500, json: async () => ({ error: { message: 'groq down' } }) }) });
+  await assert.rejects(createLlm(cfg, 'main').complete([{ role: 'user', content: 'hi' }]));
+  const onlyOr = { ...cfg, groqApiKey: undefined };
+  world({ openrouter: () => ({ ok: false, status: 402, json: async () => ({ error: { message: 'Insufficient credits' } }) }) });
+  await assert.rejects(createLlm(onlyOr, 'main').complete([{ role: 'user', content: 'hi' }]), /OpenRouter 402/);
+});
+
+test('a photo goes to OpenRouter inline, to the vision model', async () => {
+  process.env.OPENROUTER_API_KEY = 'or-key';
+  process.env.OPENROUTER_VISION_MODEL = 'qwen/qwen4-35b-a3b';
+  const calls = world({ openrouter: () => orSays('{"match":true}') });
+  assert.deepEqual(await createLlm(cfg, 'main').completeVisionJson('Same person?', Buffer.from('img'), 'image/jpeg'), { match: true });
+  const sent = JSON.parse(calls[0].init.body);
+  assert.equal(sent.model, 'qwen/qwen4-35b-a3b');
+  assert.equal(sent.messages[0].content[1].image_url.url, 'data:image/jpeg;base64,aW1n');
 });

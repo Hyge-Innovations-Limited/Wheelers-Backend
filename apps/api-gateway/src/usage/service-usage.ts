@@ -34,6 +34,8 @@ export const SERVICES: ServiceSpec[] = [
     match: (u) => host(u, 'places.googleapis.com') },
   { key: 'google_routes', label: 'Google Routes', console: 'https://console.cloud.google.com/google/maps-apis/metrics', pricing: '$5 per 1,000 routes',
     match: (u) => host(u, 'routes.googleapis.com') || (host(u, 'maps.googleapis.com') && u.pathname.startsWith('/maps/api/directions')) },
+  { key: 'openrouter', label: 'OpenRouter (AI)', console: 'https://openrouter.ai/activity', pricing: 'Per token, from the credit we load; the model sets the price',
+    match: (u) => host(u, 'openrouter.ai') },
   { key: 'gemini', label: 'Gemini (Google AI)', console: 'https://aistudio.google.com/usage', pricing: 'Per token; flash-lite is the cheap tier',
     match: (u) => host(u, 'generativelanguage.googleapis.com') },
   { key: 'groq', label: 'Groq', console: 'https://console.groq.com/usage', pricing: 'Free tier: ~8,000 tokens/min',

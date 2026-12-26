@@ -69,6 +69,7 @@
     "places:load": "node scripts/run-with-env.cjs node scripts/places-load.mjs",
     "places:ours": "node scripts/run-with-env.cjs node scripts/places-ours.mjs",
     "chats:backfill": "node scripts/run-with-env.cjs node scripts/chats-backfill.mjs",
+    "llm:bench": "node scripts/run-with-env.cjs node scripts/llm-bench.mjs",
     "osrm:build": "bash scripts/osrm/build.sh",
     "osrm:start": "bash scripts/osrm/start.sh",
     "routes:compare": "node scripts/run-with-env.cjs node scripts/routes-compare.mjs",

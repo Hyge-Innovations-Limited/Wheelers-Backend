@@ -1,5 +1,6 @@
 import { GeminiClient } from './gemini.client';
 import { GroqClient } from './groq.client';
+import { OpenRouterClient } from './openrouter.client';
 import { walletIntentModel } from './wallet-intent';
 import type { LlmChatMessage } from './types';
 
@@ -35,7 +36,7 @@ const GEMINI_MODELS: Record<LlmPurpose, string> = {
   intent: (process.env['GEMINI_INTENT_MODEL'] ?? 'gemini-3.5-flash-lite').trim(),
 };
 
-/** Gemini first; Groq answers only when Gemini cannot. */
+/** The first answers; the second only when the first cannot (an error, or no answer). */
 class FallbackLlm implements LlmClient {
   constructor(
     private readonly primary: LlmClient,
@@ -82,9 +83,22 @@ class FallbackLlm implements LlmClient {
 }
 
 /**
- * The model for a job. With GEMINI_API_KEY set, Gemini is the primary and Groq
- * (when its key is set too) is the backup. Without it, this is exactly the
- * Groq-only behaviour from before — so a missing key degrades, never breaks.
+ * OpenRouter's models for each job (openrouter.client.ts), pinned; read when a model is made, so a restart with new
+ * values is all a change needs. Measured with `npm run llm:bench` before a change.
+ */
+export function openRouterModels(): { main: string; intent: string; vision: string } {
+  const main = (process.env['OPENROUTER_MODEL'] || 'openai/gpt-6-luna').trim();
+  return {
+    main,
+    intent: (process.env['OPENROUTER_INTENT_MODEL'] || main).trim(),
+    vision: (process.env['OPENROUTER_VISION_MODEL'] || main).trim(),
+  };
+}
+
+/**
+ * The model for a job, in order: OpenRouter (OPENROUTER_API_KEY), then Gemini (GEMINI_API_KEY), then Groq. Each one
+ * answers only when those before it cannot. With no OpenRouter key this is exactly Gemini then Groq, as before; with
+ * neither, Groq alone — so a missing key degrades, never breaks.
  */
 export function createLlm(config: LlmConfig, purpose: LlmPurpose = 'main'): LlmClient {
   const groq = new GroqClient({
@@ -93,16 +107,26 @@ export function createLlm(config: LlmConfig, purpose: LlmPurpose = 'main'): LlmC
     timeoutMs: config.timeoutMs,
   });
   const geminiKey = process.env['GEMINI_API_KEY']?.trim();
-  if (!geminiKey) return groq;
+  const behind: LlmClient = geminiKey
+    ? new FallbackLlm(new GeminiClient({ apiKey: geminiKey, model: GEMINI_MODELS[purpose], timeoutMs: config.timeoutMs }), groq, purpose)
+    : groq;
 
-  const gemini = new GeminiClient({ apiKey: geminiKey, model: GEMINI_MODELS[purpose], timeoutMs: config.timeoutMs });
-  return new FallbackLlm(gemini, groq, purpose);
+  const openRouterKey = process.env['OPENROUTER_API_KEY']?.trim();
+  if (!openRouterKey) return behind;
+  const models = openRouterModels();
+  const openRouter = new OpenRouterClient({ apiKey: openRouterKey, model: models[purpose], visionModel: models.vision, timeoutMs: config.timeoutMs });
+  return new FallbackLlm(openRouter, behind, `${purpose} (openrouter)`);
 }
 
 /** For the startup log: who is answering. Never the key. */
 export function describeLlm(config: LlmConfig): string {
+  const openRouter = Boolean(process.env['OPENROUTER_API_KEY']?.trim());
   const gemini = Boolean(process.env['GEMINI_API_KEY']?.trim());
   const groq = Boolean(config.groqApiKey);
-  if (gemini) return `Gemini (${GEMINI_MODELS.main} / ${GEMINI_MODELS.intent})${groq ? `, Groq backup (${config.groqModel})` : ', no backup'}`;
-  return groq ? `Groq only (${config.groqModel})` : 'NONE — the bot is running on keyword rules';
+  const before = gemini
+    ? `Gemini (${GEMINI_MODELS.main} / ${GEMINI_MODELS.intent})${groq ? `, Groq backup (${config.groqModel})` : ', no backup'}`
+    : groq ? `Groq only (${config.groqModel})` : null;
+  if (!openRouter) return before ?? 'NONE — the bot is running on keyword rules';
+  const models = openRouterModels();
+  return `OpenRouter (${models.main} / ${models.intent}), then ${before ?? 'no backup'}`;
 }
