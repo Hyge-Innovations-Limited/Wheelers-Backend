@@ -1,5 +1,5 @@
-// The Users page download (Timi, 27 Dec 2026): GET /admin/insights/users-export gives owners one .zip of three Excel
-// files (users, drivers, riders) with everyone on the Users page and their phone numbers; nobody else gets it, and
+// The Users page download (Timi, 27 Dec 2026): GET /admin/insights/users-export gives owners one .zip of three CSV
+// files (users, drivers, riders; CSV since "csv instead of excel format") with everyone on the Users page and their phone numbers; nobody else gets it, and
 // every try is written to Activity.
 //   node scripts/run-with-env.cjs node --test --test-force-exit test/admin-users-export.test.js
 
@@ -7,10 +7,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { inflateRawSync } = require('node:zlib');
-const ExcelJS = require('exceljs');
 const { prisma, adminClient } = require('@wheleers/db');
 const local = require('../apps/api-gateway/dist/auth/local.js');
 const { handleAdminInsightsRoute } = require('../apps/api-gateway/dist/http/admin-insights.route.js');
+const { csvPhone, csvText } = require('../apps/api-gateway/dist/analytics/users-export.js');
 
 const SECRET = 'users-export-test-secret-long-enough-for-jwt';
 const DEPS = { adminApiKey: 'users-export-test-key', jwtSecret: SECRET };
@@ -76,19 +76,28 @@ function unzip(zip) {
   return files;
 }
 
-/** A file's one sheet as { headers, rows }: each row an object by header. */
-async function sheetOf(data, name) {
-  const book = new ExcelJS.Workbook();
-  await book.xlsx.load(data);
-  assert.deepEqual(book.worksheets.map((s) => s.name), [name]);
-  const sheet = book.worksheets[0];
-  const headers = sheet.getRow(1).values.slice(1);
-  const rows = [];
-  sheet.eachRow((row, n) => { if (n > 1) rows.push(Object.fromEntries(headers.map((h, i) => [h, row.getCell(i + 1).value]))); });
-  // A database with more people than a file holds ends each sheet with a line saying so: not a person.
-  return { headers, rows: rows.filter((r) => r['User ID']) };
+/** A CSV file as { headers, rows }: each row an object by header. Reads quotes as any spreadsheet does. */
+function sheetOf(data) {
+  let text = data.toString('utf8');
+  assert.equal(text.charCodeAt(0), 0xfeff, 'starts with the byte-order mark Excel needs for ₦ and names');
+  text = text.slice(1);
+  assert.ok(text.endsWith('\r\n'), 'Windows line ends');
+  const records = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1; } else if (ch === '"') inQuotes = false; else cell += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ',') { row.push(cell); cell = ''; } else if (ch === '\r' && text[i + 1] === '\n') { row.push(cell); records.push(row); row = []; cell = ''; i += 1; } else cell += ch;
+  }
+  const [headers, ...rest] = records;
+  for (const r of rest) assert.equal(r.length, headers.length, 'every row has every column');
+  return { headers, rows: rest.map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i]]))) };
 }
-const byPhone = (sheet, number) => sheet.rows.filter((r) => r.Phone === number);
+const byPhone = (sheet, number) => sheet.rows.filter((r) => r.Phone === csvPhone(number));
 
 test.before(async () => {
   rider = await person('Rider', { email: `rider-${TAG}@example.com` });
@@ -124,10 +133,10 @@ test('an owner gets one zip: users, drivers and riders, each person in the right
   assert.equal(got.headers['cache-control'], 'no-store');
 
   const files = unzip(got.body);
-  assert.deepEqual([...files.keys()], ['users.xlsx', 'drivers.xlsx', 'riders.xlsx']);
-  const users = await sheetOf(files.get('users.xlsx'), 'Users');
-  const drivers = await sheetOf(files.get('drivers.xlsx'), 'Drivers');
-  const riders = await sheetOf(files.get('riders.xlsx'), 'Riders');
+  assert.deepEqual([...files.keys()], ['users.csv', 'drivers.csv', 'riders.csv']);
+  const users = sheetOf(files.get('users.csv'));
+  const drivers = sheetOf(files.get('drivers.csv'));
+  const riders = sheetOf(files.get('riders.csv'));
 
   // Everyone is in users; a driver only in drivers, a rider only in riders; the two add up to everyone.
   assert.equal(users.rows.length, drivers.rows.length + riders.rows.length);
@@ -146,8 +155,8 @@ test('an owner gets one zip: users, drivers and riders, each person in the right
   // The rider: who they are, when they joined (Lagos), their rides, money and code.
   const r = byPhone(riders, rider.phone)[0];
   assert.deepEqual(
-    [r.Name, r.Email, r['Rides requested'], r['Rides completed'], r['Rides cancelled'], r.Spent, r['Last ride'], r.Wallet, r['Referral code'], r['Verified rider'], r.Rating, r['User ID']],
-    [`Rider ${TAG}`, `rider-${TAG}@example.com`, 2, 1, 1, 2500, '2026-12-21 20:30', 1500, `R${TAG}`.toUpperCase(), 'No', null, rider.id],
+    [r.Name, r.Email, r['Rides requested'], r['Rides completed'], r['Rides cancelled'], r['Spent (₦)'], r['Last ride'], r['Wallet (₦)'], r['Referral code'], r['Verified rider'], r.Rating, r['User ID']],
+    [`Rider ${TAG}`, `rider-${TAG}@example.com`, '2', '1', '1', '2500', '2026-12-21 20:30', '1500', `R${TAG}`.toUpperCase(), 'No', '', rider.id],
   );
   assert.match(r['Joined (day)'], /^\d{4}-\d\d-\d\d$/);
   assert.match(r['Joined (time)'], /^\d\d:\d\d$/);
@@ -156,12 +165,12 @@ test('an owner gets one zip: users, drivers and riders, each person in the right
   // The driver: the car, the papers and what they earned.
   const d = byPhone(drivers, driverUser.phone)[0];
   assert.deepEqual(
-    [d.Name, d['Legal name'], d.Papers, d.Status, d['Car make'], d['Car model'], d['Car year'], d.Plate, d.Rating, d.Ratings, d['Rides driven'], d.Earned, d['User ID'], d['Driver ID']],
-    [`Driver ${TAG}`, `Legal ${TAG}`, 'Verified', 'Offline', 'Toyota', 'Corolla', 2012, 'LSD123XY', 4.5, 4, 7, 21000, driverUser.id, driver.id],
+    [d.Name, d['Legal name'], d.Papers, d.Status, d['Car make'], d['Car model'], d['Car year'], d.Plate, d.Rating, d.Ratings, d['Rides driven'], d['Earned (₦)'], d['User ID'], d['Driver ID']],
+    [`Driver ${TAG}`, `Legal ${TAG}`, 'Verified', 'Offline', 'Toyota', 'Corolla', '2012', 'LSD123XY', '4.5', '4', '7', '21000', driverUser.id, driver.id],
   );
   const inUsers = byPhone(users, driverUser.phone)[0];
-  assert.deepEqual([inUsers.Type, inUsers['Rides driven'], inUsers.Earned], ['Driver', 7, 21000]);
-  assert.deepEqual([byPhone(users, rider.phone)[0]['Rides driven'], byPhone(users, rider.phone)[0].Earned], [null, null]);
+  assert.deepEqual([inUsers.Type, inUsers['Rides driven'], inUsers['Earned (₦)']], ['Driver', '7', '21000']);
+  assert.deepEqual([byPhone(users, rider.phone)[0]['Rides driven'], byPhone(users, rider.phone)[0]['Earned (₦)']], ['', '']);
 
   // Never in any file: identity numbers and the licence number.
   for (const sheet of [users, drivers, riders]) {
@@ -199,4 +208,32 @@ test('staff are refused, even with the downloads tick, and the try is flagged', 
   }
   assert.ok(blocked, 'the refused try is in Activity');
   assert.deepEqual([blocked.flagged, blocked.detail.scope], [true, 'users']);
+});
+
+test('clean: a new sign-up is first, odd names and emails come out plain, nothing runs as a formula', async () => {
+  const fresh = await person('=HYPERLINK("http://x")', { email: `  NEW-${TAG}@Example.COM `, phone: '+2348031234567' });
+  await prisma.user.update({ where: { id: fresh.id }, data: { name: `ade\n  "Bayo"\u200b🌸 ${TAG}` } });
+  const owner = await admin('OWNER');
+  const got = await get({ authorization: `Bearer ${owner.token}` });
+  const users = sheetOf(unzip(got.body).get('users.csv'));
+  // Made at the moment of the download: the person who joined a second ago is there, first.
+  assert.equal(users.rows[0]['User ID'], fresh.id);
+  const row = users.rows[0];
+  assert.equal(row.Phone, '0803 123 4567');
+  assert.equal(row.Email, `new-${TAG}@example.com`);
+  assert.equal(/[\n\r\u200b🌸]/u.test(row.Name), false);
+  assert.match(row.Name, /^ade "Bayo" x/i);
+  await prisma.user.update({ where: { id: fresh.id }, data: { name: '=HYPERLINK("http://x")' } });
+  const again = sheetOf(unzip((await get({ authorization: `Bearer ${owner.token}` })).body).get('users.csv'));
+  assert.equal(again.rows[0].Name.startsWith('='), false);
+});
+
+test('phones and cells: written so a spreadsheet keeps them as text', () => {
+  assert.equal(csvPhone('+2348031234567'), '0803 123 4567');
+  assert.equal(csvPhone('08031234567'), '0803 123 4567');
+  assert.equal(csvPhone('+447911123456'), '0044 7911 1234 56');
+  assert.equal(csvPhone(null), '');
+  assert.equal(csvText('=1+1'), "'=1+1");
+  assert.equal(csvText('-5'), "'-5");
+  assert.equal(csvText('  two\nlines  '), 'two lines');
 });

@@ -1,16 +1,17 @@
-import ExcelJS from 'exceljs';
 import { prisma, userDeviceClient } from '@wheleers/db';
 import { cleanText } from './clean-text';
-import { addSheet, type Column } from './workbook';
+import type { Column } from './workbook';
 import { zipFiles } from './zip';
 
 /**
  * The Users page download (Timi, 27 Dec 2026: "download data of drivers and riders in Users, different files in
- * zip: users then drivers and riders, all their data, phone number"): one .zip with three Excel files.
+ * zip: users then drivers and riders, all their data, phone number"): one .zip with three CSV files (Timi, 27 Dec 2026:
+ * "csv instead of excel format … clean properly … populates new users"). Made fresh on every download, newest first,
+ * so whoever signed up a minute ago is in it.
  *
- *   users.xlsx     everyone, one row a person
- *   drivers.xlsx   people with a driver record, with the car, the papers and what they earned
- *   riders.xlsx    everyone else, with their rides and what they spent
+ *   users.csv     everyone, one row a person
+ *   drivers.csv   people with a driver record, with the car, the papers and what they earned
+ *   riders.csv    everyone else, with their rides and what they spent
  *
  * The people are the Users page's: the fees account and the hidden test and staff accounts (User.hiddenFromAdmin)
  * are left out, and a rider is a person with no driver record. Phone numbers and emails are whole, so the route
@@ -18,7 +19,7 @@ import { zipFiles } from './zip';
  */
 
 const PLATFORM_USER_ID = '00000000-0000-0000-0000-000000000001';
-/** Rows per file; past it the file says it was cut. Far above today's number of people. */
+/** Rows per file. Far above today's number of people. */
 const MAX_ROWS = 100_000;
 
 const NAIRA = '"₦"#,##0.00';
@@ -232,8 +233,8 @@ function cells(p: PersonRow, device: Device): Record<string, unknown> {
   return {
     name: cleanText(p.name),
     username: p.username ?? '',
-    phone: p.phone ?? '',
-    email: p.email ?? '',
+    phone: csvPhone(p.phone),
+    email: (p.email ?? '').trim().toLowerCase(),
     type: driver ? 'Driver' : 'Rider',
     joinedDay: day(p.createdAt),
     joinedTime: time(p.createdAt),
@@ -252,14 +253,14 @@ function cells(p: PersonRow, device: Device): Record<string, unknown> {
     riderRating: p.riderRatingCount > 0 ? p.riderRating : null,
     riderRatingCount: p.riderRatingCount,
     legalName: cleanText(p.legalName),
-    verifiedPhone: p.verifiedPhone ?? '',
+    verifiedPhone: csvPhone(p.verifiedPhone),
     status: words(p.driverStatus),
     papers: p.driverKycStatus ? PAPERS[p.driverKycStatus] ?? words(p.driverKycStatus) : '',
     papersSent: dayTime(p.papersSentAt),
     vehicleMake: p.vehicleMake ?? '',
     vehicleModel: p.vehicleModel ?? '',
     vehicleYear: p.vehicleYear,
-    vehiclePlate: p.vehiclePlate ?? '',
+    vehiclePlate: (p.vehiclePlate ?? '').replace(/\s+/g, '').toUpperCase(),
     licenceExpires: p.licenceExpiresOn ? p.licenceExpiresOn.toISOString().slice(0, 10) : '',
     driverRating: driver && (p.driverRatingCount ?? 0) > 0 ? p.driverRating : null,
     driverRatingCount: driver ? p.driverRatingCount ?? 0 : null,
@@ -270,16 +271,46 @@ function cells(p: PersonRow, device: Device): Record<string, unknown> {
   };
 }
 
-async function workbook(sheet: string, columns: Column[], rows: readonly object[], note: string | undefined): Promise<Buffer> {
-  const book = new ExcelJS.Workbook();
-  book.creator = 'Wheelers';
-  book.created = new Date();
-  addSheet(book, sheet, columns, rows, note);
-  return Buffer.from(await book.xlsx.writeBuffer());
+/** Phone numbers as 0803 123 4567: Excel and Google Sheets keep them as text (a bare +2348031234567 turns into a number). */
+export function csvPhone(raw: string | null): string {
+  const digits = (raw ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  const local = digits.startsWith('234') && digits.length === 13 ? `0${digits.slice(3)}` : digits.length === 11 && digits.startsWith('0') ? digits : null;
+  if (local) return `${local.slice(0, 4)} ${local.slice(4, 7)} ${local.slice(7)}`;
+  // Another country: 00 and the digits, in groups of four, never a leading + (a spreadsheet reads that as a sum).
+  return `00${digits}`.replace(/(\d{4})(?=\d)/g, '$1 ');
+}
+
+const INVISIBLE = /[\p{Cc}\p{Cf}]/gu;
+/** One cell as plain text: no line breaks or hidden characters, spaces collapsed, never read as a formula. */
+export function csvText(value: string): string {
+  const text = value.replace(/[\r\n\t]+/g, ' ').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+  return /^[=+\-@]/.test(text) ? `'${text}` : text;
+}
+
+function csvValue(value: unknown, format: string | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '';
+    if (format === RATING) return value.toFixed(1);
+    if (format === NAIRA) return Number.isInteger(value) ? String(value) : value.toFixed(2);
+    return String(Math.round(value));
+  }
+  return csvText(String(value));
+}
+
+const quoted = (cell: string) => (/[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell);
+
+/** A CSV file: a byte-order mark so Excel reads ₦ and names right, a header row, Windows line ends. */
+function csvFile(columns: Column[], rows: readonly Record<string, unknown>[]): Buffer {
+  const header = columns.map((c) => (c.format === NAIRA ? `${c.header} (₦)` : c.header));
+  const lines = [header.map((h) => quoted(csvText(h))).join(',')];
+  for (const row of rows) lines.push(columns.map((c) => quoted(csvValue(row[c.key], c.format))).join(','));
+  return Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8');
 }
 
 export interface UsersExport {
-  /** The .zip: users.xlsx, drivers.xlsx, riders.xlsx. */
+  /** The .zip: users.csv, drivers.csv, riders.csv. */
   file: Buffer;
   users: number;
   drivers: number;
@@ -289,15 +320,14 @@ export interface UsersExport {
 export async function buildUsersExport(now = new Date()): Promise<UsersExport> {
   const found = await people();
   const rows = found.slice(0, MAX_ROWS);
-  const note = found.length > MAX_ROWS ? `Showing the newest ${MAX_ROWS.toLocaleString()} people only.` : undefined;
   const devices = await userDeviceClient.platformsFor(rows.map((p) => p.id)).catch(() => new Map<string, NonNullable<Device>>());
   const all = rows.map((p) => ({ driver: p.driverId !== null, cells: cells(p, devices.get(p.id)) }));
   const drivers = all.filter((p) => p.driver).map((p) => p.cells);
   const riders = all.filter((p) => !p.driver).map((p) => p.cells);
   const file = zipFiles([
-    { name: 'users.xlsx', data: await workbook('Users', USERS, all.map((p) => p.cells), note) },
-    { name: 'drivers.xlsx', data: await workbook('Drivers', DRIVERS, drivers, note) },
-    { name: 'riders.xlsx', data: await workbook('Riders', RIDERS, riders, note) },
+    { name: 'users.csv', data: csvFile(USERS, all.map((p) => p.cells)) },
+    { name: 'drivers.csv', data: csvFile(DRIVERS, drivers) },
+    { name: 'riders.csv', data: csvFile(RIDERS, riders) },
   ], now);
   return { file, users: all.length, drivers: drivers.length, riders: riders.length };
 }
