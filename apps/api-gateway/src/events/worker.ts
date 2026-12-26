@@ -32,6 +32,7 @@ export const ALREADY_LISTED: ReadonlySet<string> = new Set([
   'https://www.nairabox.com/events/lagos-homecoming',
   'https://www.nairabox.com/events/the-og-thank-you-concert',
   'https://www.nairabox.com/events/the-big-performer-tickets',
+  'https://www.nairabox.com/events/gen-z-fest',
   'https://tivavo.com/events/party-like-lagos-with-dj-muziaskill',
 ]);
 

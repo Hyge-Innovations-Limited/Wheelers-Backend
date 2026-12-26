@@ -338,13 +338,16 @@ test('the one list: the hand-checked events, kept true by the worker, the soones
   const get = (list, id) => list.find((e) => e.id === id);
   const BNXN = 'https://www.nairabox.com/events/the-captain-bnxn';
 
-  // Nothing from the worker: the 23 as written, in order, none sold out.
+  // Nothing from the worker: the 24 as written, in order, none sold out.
   const plain = shownEvents(LISTED_EVENTS, [], [], NOW);
-  assert.equal(plain.length, 23);
-  assert.deepEqual([plain[0].id, plain[22].id], ['trade-shift', 'big-performer']);
+  assert.equal(plain.length, 24);
+  assert.deepEqual([plain[0].id, plain[23].id], ['trade-shift', 'big-performer']);
+  // Gen Z Fest (26 Dec 2026): on the list, before the event of its day that has no time, with the venue Book a ride types.
+  assert.deepEqual(plain.filter((e) => e.date === '2026-12-27').map((e) => e.id), ['genz-fest', 'detty-summer-walker']);
+  assert.deepEqual([get(plain, 'genz-fest').venue, get(plain, 'genz-fest').area, get(plain, 'genz-fest').time], ['Nautica Beach Resort', 'Elegushi, Lekki', '19:00']);
   assert.deepEqual(plain.filter((e) => e.date === '2026-12-21').map((e) => e.id), ['plug-the-ox', 'rhythm-unplugged', 'detty-lauryn-hill']);
   assert.equal(plain.every((e) => e.soldOut === false), true);
-  assert.equal(new Set(plain.map((e) => e.id)).size, 23);
+  assert.equal(new Set(plain.map((e) => e.id)).size, 24);
   for (const e of plain) { assert.match(e.ticketUrl, /^https:\/\//); assert.match(e.image, /^https:\/\//); assert.match(e.date, /^2026-12-\d\d$/); assert.ok(e.name && e.venue && e.area); }
 
   // Followed and unchanged: our words and poster, exactly as written.
@@ -362,7 +365,7 @@ test('the one list: the hand-checked events, kept true by the worker, the soones
   assert.equal(get(shownEvents(LISTED_EVENTS, [row(BNXN, { priceNgn: null })], [], NOW), 'captain-bnxn').price, 'From ₦35,000');
   // Taken down, cancelled or refused: it leaves.
   const off = shownEvents(LISTED_EVENTS, [], ['https://www.nairabox.com/events/blownboy'], NOW);
-  assert.deepEqual([off.length, get(off, 'blownboy')], [22, undefined]);
+  assert.deepEqual([off.length, get(off, 'blownboy')], [23, undefined]);
   // One the team said yes to joins in its place by time, with what the site gives.
   const kizz = row('https://www.nairabox.com/events/kizz-daniel-live', { sourceId: 'kizz-daniel-live', name: 'KIZZ DANIEL LIVE', startsAt: new Date('2026-12-29T21:00:00Z'), venue: 'Eko Hotel And Suites', priceNgn: 50000 });
   const joined = shownEvents(LISTED_EVENTS, [kizz], [], NOW);

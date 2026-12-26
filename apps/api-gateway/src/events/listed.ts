@@ -5,6 +5,9 @@
  * may not read (DOT TIX, Cene, Eventbrite, Luma) is only here; one from Nairabox or Tivavo keeps its words and
  * poster from here and takes its day, time, price and sold-out from the ticket site (list.ts).
  *
+ * Gen Z Fest (Timi, 26 Dec 2026: we are its mobility partner) was added that day: Nairabox lists it, so the card
+ * follows Nairabox; the poster is the one on the organiser's own page (genzfest.pv.pro).
+ *
  * Where the organiser's page gives no start time or price, none is written. The poster is the organiser's own,
  * shown from their address, never copied. We sell no ticket: ticketUrl is the organiser's page.
  */
@@ -42,6 +45,7 @@ export const LISTED_EVENTS: ListedEvent[] = [
   {"id":"og-thank-you","name":"The OG Thank You Concert","act":"Mr. P","date":"2026-12-23","time":"17:00","venue":"The Lekki Coliseum","area":"Lekki Phase 1","price":"From ₦35,000","image":"https://onburdstorageaccount.blob.core.windows.net/nairabox/events/e09bf675-ee71-4cd0-9d59-ddfc1cff2cf2.webp","ticketUrl":"https://www.nairabox.com/events/the-og-thank-you-concert","kind":"party"},
   {"id":"detty-christmas-eve","name":"Detty December Fest: Christmas Eve Special","act":"DJ Tunez & Friends","date":"2026-12-24","venue":"Detty December Village","area":"Lagos","price":"From ₦25,000","image":"https://oauwyfki5yxftdbf.public.blob.vercel-storage.com/uploads/mvaxh2i5-df65f59555fe.png","ticketUrl":"https://tix.dot360.co/event/detty-december-festival-christmas-eve-special","kind":"party"},
   {"id":"detty-christmas-day","name":"Tungba Christmas: Christmas Day Special","date":"2026-12-25","venue":"Detty December Village","area":"Lagos","price":"From ₦25,000","image":"https://oauwyfki5yxftdbf.public.blob.vercel-storage.com/uploads/mx4fl22i-bd7efa78b42c.webp","ticketUrl":"https://tix.dot360.co/event/detty-december-festival-christmas-eve-special-copy","kind":"party"},
+  {"id":"genz-fest","name":"Gen Z Fest","date":"2026-12-27","time":"19:00","venue":"Nautica Beach Resort","area":"Elegushi, Lekki","price":"From ₦10,000","image":"https://cdn.frontdesk.africa/profiles/01a20966-65a1-73bc-9316-7960f3515a93/media/images/dbb2e2a88fff7f35-gen-z-fest-banner.webp","ticketUrl":"https://www.nairabox.com/events/gen-z-fest","kind":"party"},
   {"id":"detty-summer-walker","name":"Detty December Fest","act":"Summer Walker and Fridayy","date":"2026-12-27","venue":"Detty December Village","area":"Lagos","price":"From ₦50,000","image":"https://oauwyfki5yxftdbf.public.blob.vercel-storage.com/uploads/mwg76xfn-d4f13c103e50.webp","ticketUrl":"https://tix.dot360.co/event/detty-december-fest-ft-summer-walker","kind":"party"},
   {"id":"detty-young-thug","name":"Detty December Fest","act":"Young Thug","date":"2026-12-28","venue":"Detty December Village","area":"Lagos","price":"From ₦50,000","image":"https://oauwyfki5yxftdbf.public.blob.vercel-storage.com/uploads/mwetmrhz-9a446228d0ec.webp","ticketUrl":"https://tix.dot360.co/event/young-thug","kind":"party"},
   {"id":"big-performer","name":"The Big Performer Live in Lagos","act":"Blaqbonez","date":"2026-12-30","time":"19:00","venue":"Queens Park Events Center","area":"Oniru, Victoria Island","price":"From ₦20,000","image":"https://onburdstorageaccount.blob.core.windows.net/nairabox/events/cb0cb899-4682-461e-ad22-9492b81c6c6f.webp","ticketUrl":"https://www.nairabox.com/events/the-big-performer-tickets","kind":"party"},
