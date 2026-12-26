@@ -64,23 +64,39 @@ try {
 const quiet = console.warn;
 const results = [];
 for (const model of MODELS) {
-  const llm = new OpenRouterClient({ apiKey: key, model, timeoutMs: 20_000 });
-  let right = 0; let failed = 0; let ms = 0; const wrong = [];
+  const client = new OpenRouterClient({ apiKey: key, model, timeoutMs: 20_000 });
+  // The bot's readers catch a model's error and fall back to their own word rules, so a model that never answered
+  // still scored those (seen 26 Dec 2026: three models "11/24" in 0.02 s). Every call is counted here, and the
+  // first error kept.
+  const errors = [];
+  const llm = new Proxy(client, {
+    get(target, name) {
+      const value = target[name];
+      if (typeof value !== 'function') return value;
+      return async (...args) => {
+        try { return await value.apply(target, args); } catch (error) { errors.push(error instanceof Error ? error.message : String(error)); throw error; }
+      };
+    },
+  });
+  let right = 0; let ms = 0; const wrong = [];
   console.warn = () => {};
   for (const [message, check] of FIRST) {
     const t = Date.now();
-    try { const r = await parseRideIntent(llm, message, []); if (check(r)) right += 1; else wrong.push(message); } catch { failed += 1; wrong.push(`${message} (failed)`); }
+    const before = errors.length;
+    try { const r = await parseRideIntent(llm, message, []); if (errors.length === before && check(r)) right += 1; else wrong.push(message); } catch { wrong.push(`${message} (failed)`); }
     ms += Date.now() - t;
   }
   for (const [input, want] of MID) {
     const t = Date.now();
-    try { const r = await classifyBookingIntent(llm, input); if (r.intent === want) right += 1; else wrong.push(`${input.step}: ${input.message} → ${r.intent}`); } catch { failed += 1; wrong.push(`${input.message} (failed)`); }
+    const before = errors.length;
+    try { const r = await classifyBookingIntent(llm, input); if (errors.length === before && r.intent === want) right += 1; else wrong.push(`${input.step}: ${input.message} → ${r.intent}`); } catch { wrong.push(`${input.message} (failed)`); }
     ms += Date.now() - t;
   }
   console.warn = quiet;
   const total = FIRST.length + MID.length;
   const p = prices[model];
+  const failed = errors.length;
   results.push({ model, right: `${right}/${total}`, failed, 'avg s': +(ms / total / 1000).toFixed(2), '$ in/M': p ? +p.in.toFixed(3) : '?', '$ out/M': p ? +p.out.toFixed(3) : '?' });
-  console.log(`${model}: ${right}/${total}${wrong.length ? `\n   wrong: ${wrong.join(' | ')}` : ''}`);
+  console.log(`${model}: ${right}/${total}${failed ? `, ${failed} calls failed: ${errors[0].slice(0, 300)}` : ''}${wrong.length ? `\n   wrong: ${wrong.join(' | ')}` : ''}`);
 }
 console.table(results);

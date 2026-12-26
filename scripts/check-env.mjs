@@ -143,7 +143,9 @@ for (const [label, value] of [
   // Defaults here MUST match the code's (packages/config constants/deposit.ts,
   // apps/api-gateway LLM/llm.ts) — this printed "₦20" for a server charging ₦30.
   ['deposit fee', `₦${file.DEPOSIT_FEE_NGN || 30}${file.DEPOSIT_FEE_NGN ? '' : ' (default)'}, bank charge paid by ${file.DEPOSIT_PROVIDER_FEE_PAID_BY || 'user'}`],
-  ['AI model', file.GEMINI_API_KEY
+  ['AI model', file.OPENROUTER_API_KEY
+    ? `OpenRouter ${file.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5'} · intent ${file.OPENROUTER_INTENT_MODEL || file.OPENROUTER_MODEL || 'qwen/qwen4-35b-a3b'} — then ${file.GEMINI_API_KEY ? `Gemini ${file.GEMINI_MODEL || 'gemini-3.8-flash'}, ` : ''}${file.GROQ_API_KEY ? `Groq ${file.GROQ_MODEL || 'openai/gpt-oss-120b'}` : 'no Groq'}`
+    : file.GEMINI_API_KEY
     ? `Gemini ${file.GEMINI_MODEL || 'gemini-3.8-flash'} · intent ${file.GEMINI_INTENT_MODEL || 'gemini-3.5-flash-lite'} — backup: ${file.GROQ_API_KEY ? `Groq ${file.GROQ_MODEL || 'openai/gpt-oss-120b'}` : 'NONE'}`
     : `Groq only: ${file.GROQ_MODEL || 'openai/gpt-oss-120b'} · intent ${file.GROQ_INTENT_MODEL ?? 'openai/gpt-oss-20b'}GEMINI_API_KEY is not set — the free Groq tier allows ~8 intent reads a minute`],
 ]) console.log(`  ${label.padEnd(32)} ${value}`);

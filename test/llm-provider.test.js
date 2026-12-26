@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { GeminiClient, toGeminiRequest } = require('../apps/api-gateway/dist/LLM/gemini.client.js');
-const { createLlm, describeLlm } = require('../apps/api-gateway/dist/LLM/llm.js');
+const { createLlm, describeLlm, openRouterModels } = require('../apps/api-gateway/dist/LLM/llm.js');
 const { WHATSAPP_SYSTEM_PROMPT } = require('../apps/api-gateway/dist/LLM/whatsapp-system-prompt.js');
 
 const realFetch = global.fetch;
@@ -194,4 +194,31 @@ test('a photo goes to OpenRouter inline, to the vision model', async () => {
   const sent = JSON.parse(calls[0].init.body);
   assert.equal(sent.model, 'qwen/qwen4-35b-a3b');
   assert.equal(sent.messages[0].content[1].image_url.url, 'data:image/jpeg;base64,aW1n');
+});
+
+test('a model no provider takes a setting for (404 "requested parameters") is asked again with less, and the level that answered is kept; the defaults are the bench\'s picks', async () => {
+  process.env.OPENROUTER_API_KEY = 'or-key';
+  process.env.OPENROUTER_MODEL = 'test/no-thinking-setting';
+  const refused = { ok: false, status: 404, json: async () => ({ error: { message: 'No endpoints found that can handle the requested parameters.' } }) };
+  const calls = world({ openrouter: (n) => (JSON.parse(calls.at(-1).init.body).reasoning ? refused : orSays('{"intent":"cancel"}')) });
+  assert.deepEqual(await createLlm(cfg, 'intent').completeJson([{ role: 'user', content: 'x' }]), { intent: 'cancel' });
+  const [first, second] = calls.map((c) => JSON.parse(c.init.body));
+  assert.ok(first.reasoning && !second.reasoning, 'asked again without the thinking setting');
+  assert.deepEqual(second.response_format, { type: 'json_object' }, 'JSON mode kept');
+  assert.deepEqual(second.provider, { require_parameters: true });
+  await createLlm(cfg, 'intent').completeJson([{ role: 'user', content: 'y' }]);
+  assert.equal(calls.length, 3, 'the next call goes straight to what answered');
+  assert.equal(JSON.parse(calls[2].init.body).reasoning, undefined);
+
+  // Refused even then: no setting required at all.
+  process.env.OPENROUTER_MODEL = 'test/nothing-required';
+  const bare = world({ openrouter: () => (JSON.parse(bare.at(-1).init.body).provider ? refused : orSays('```json\n{"ok":true}\n```')) });
+  assert.deepEqual(await createLlm(cfg, 'intent').completeJson([{ role: 'user', content: 'x' }]), { ok: true });
+  assert.equal(bare.length, 3);
+  assert.equal(JSON.parse(bare[2].init.body).response_format, undefined);
+
+  delete process.env.OPENROUTER_MODEL;
+  assert.deepEqual(openRouterModels(), { main: 'anthropic/claude-haiku-5.5', intent: 'qwen/qwen4-35b-a3b', vision: 'anthropic/claude-haiku-5.5' }, 'the bench\'s picks');
+  process.env.OPENROUTER_MODEL = 'some/model';
+  assert.equal(openRouterModels().intent, 'some/model', 'one model set: it does both, as before');
 });

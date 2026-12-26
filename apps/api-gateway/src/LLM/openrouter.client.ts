@@ -52,38 +52,54 @@ export class OpenRouterClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
     try {
-      const response = await fetch(OPENROUTER_CHAT_URL, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.config.apiKey}`,
-          'content-type': 'application/json',
-          // Who is calling, for OpenRouter's own records.
-          'http-referer': 'https://wheelersng.com',
-          'x-title': 'Wheelers',
-        },
-        body: JSON.stringify({
-          model,
-          messages,
-          temperature: jsonMode ? 0.1 : 0.4,
-          // Room for a model that thinks before it answers; the thinking itself is never sent back.
-          max_tokens: jsonMode ? 900 : 700,
-          reasoning: { effort: 'low', exclude: true },
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          // Only providers that honour every setting above (JSON mode above all) take the call.
-          provider: { require_parameters: true },
-        }),
-        signal: controller.signal,
-      });
-      const payload = (await response.json().catch(() => null)) as OpenRouterResponse | null;
-      // OpenRouter can say no with a 200 too (an error object, or a choice that failed upstream).
-      const failed = payload?.error?.message ?? payload?.choices?.[0]?.error?.message;
-      if (!response.ok || failed) throw new Error(`OpenRouter ${response.status}: ${failed ?? 'request failed'}`);
-      const content = payload?.choices?.[0]?.message?.content?.trim();
-      return content || null;
+      // A model none of whose providers takes a setting is refused at once ("No endpoints found that can handle the
+      // requested parameters"; seen 26 Dec 2026 for openai/gpt-6-luna, anthropic/claude-haiku-5.5 and
+      // mistralai/mistral-5-flash, on every call). Asked again with less, and the level that answered is kept.
+      for (let level = settingsLevel.get(model) ?? 0; ; level += 1) {
+        const response = await fetch(OPENROUTER_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${this.config.apiKey}`,
+            'content-type': 'application/json',
+            // Who is calling, for OpenRouter's own records.
+            'http-referer': 'https://wheelersng.com',
+            'x-title': 'Wheelers',
+          },
+          body: JSON.stringify({ model, messages, ...settingsFor(level, jsonMode) }),
+          signal: controller.signal,
+        });
+        const payload = (await response.json().catch(() => null)) as OpenRouterResponse | null;
+        // OpenRouter can say no with a 200 too (an error object, or a choice that failed upstream).
+        const failed = payload?.error?.message ?? payload?.choices?.[0]?.error?.message;
+        if (response.status === 404 && /requested parameters/i.test(failed ?? '') && level < LAST_LEVEL) continue;
+        if (!response.ok || failed) throw new Error(`OpenRouter ${response.status}: ${failed ?? 'request failed'}`);
+        settingsLevel.set(model, level);
+        const content = payload?.choices?.[0]?.message?.content?.trim();
+        return content || null;
+      }
     } finally {
       clearTimeout(timeout);
     }
   }
+}
+
+/** Per model, how much it was asked for the last time it answered (0 = everything). */
+const settingsLevel = new Map<string, number>();
+const LAST_LEVEL = 2;
+
+/**
+ * 0: low thinking, never sent back, and only providers that honour every setting (JSON mode above all).
+ * 1: the same without the thinking setting. 2: no setting required; the prompt still asks for JSON, read even in fences.
+ */
+function settingsFor(level: number, jsonMode: boolean): Record<string, unknown> {
+  return {
+    temperature: jsonMode ? 0.1 : 0.4,
+    // Room for a model that thinks before it answers.
+    max_tokens: jsonMode ? 900 : 700,
+    ...(level === 0 ? { reasoning: { effort: 'low', exclude: true } } : {}),
+    ...(jsonMode && level < 2 ? { response_format: { type: 'json_object' } } : {}),
+    ...(level < 2 ? { provider: { require_parameters: true } } : {}),
+  };
 }
 
 /** A model's JSON, even when it wraps it in ```json fences. Null when there is none. */

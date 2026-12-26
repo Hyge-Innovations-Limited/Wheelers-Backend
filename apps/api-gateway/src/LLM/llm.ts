@@ -87,10 +87,14 @@ class FallbackLlm implements LlmClient {
  * values is all a change needs. Measured with `npm run llm:bench` before a change.
  */
 export function openRouterModels(): { main: string; intent: string; vision: string } {
-  const main = (process.env['OPENROUTER_MODEL'] || 'openai/gpt-6-luna').trim();
+  // `npm run llm:bench` on the server, 26 Dec 2026 (24 rider messages; per million tokens in / out):
+  //   anthropic/claude-haiku-5.5  24/24  1.3 s  $0.10 / $0.50   the chat's replies, where the words matter
+  //   qwen/qwen4-35b-a3b          23-24  0.8 s  $0.02 / $0.15   reading what a message means, the most calls
+  // An intent model set alone still follows OPENROUTER_MODEL when that is set, as before.
+  const main = (process.env['OPENROUTER_MODEL'] || 'anthropic/claude-haiku-5.5').trim();
   return {
     main,
-    intent: (process.env['OPENROUTER_INTENT_MODEL'] || main).trim(),
+    intent: (process.env['OPENROUTER_INTENT_MODEL'] || process.env['OPENROUTER_MODEL'] || 'qwen/qwen4-35b-a3b').trim(),
     vision: (process.env['OPENROUTER_VISION_MODEL'] || main).trim(),
   };
 }
