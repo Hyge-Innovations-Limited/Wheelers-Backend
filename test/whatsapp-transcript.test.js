@@ -65,3 +65,23 @@ test('the wrapper hands every WhatsApp message Meta took to the transcript, and 
     globalThis.fetch = realFetch.__wheelersOriginal ?? realFetch;
   }
 });
+
+test('a message the bot sent is saved to the rider found by whatsapp:+234…, as riders are kept (26 Dec 2026: none saved since 4 Nov)', async () => {
+  const { recordOutboundWhatsapp } = require('../apps/api-gateway/dist/whatsapp/transcript.js');
+  const db = require('@wheleers/db');
+  const realFind = db.userClient.findByPrivyDid;
+  const realAppend = db.memoryClient.appendMessages;
+  const asked = [];
+  const saved = [];
+  db.userClient.findByPrivyDid = async (did) => { asked.push(did); return did === 'whatsapp:+2348099990001' ? { id: 'rider-1' } : null; };
+  db.memoryClient.appendMessages = async (userId, rows) => { saved.push({ userId, rows }); };
+  try {
+    const body = JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348099990001', type: 'text', text: { body: 'Your driver is here' } });
+    await recordOutboundWhatsapp(body);
+    assert.deepEqual(asked, ['whatsapp:+2348099990001']);
+    assert.deepEqual(saved, [{ userId: 'rider-1', rows: [{ role: 'assistant', content: 'Your driver is here', kind: 'text' }] }]);
+  } finally {
+    db.userClient.findByPrivyDid = realFind;
+    db.memoryClient.appendMessages = realAppend;
+  }
+});

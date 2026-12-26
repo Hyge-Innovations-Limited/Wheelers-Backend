@@ -88,7 +88,8 @@ export async function recordOutboundWhatsapp(raw: unknown): Promise<void> {
   try {
     const entry = describeOutbound(raw);
     if (!entry) return;
-    const userId = await resolveUserId(entry.to);
+    // Riders are kept as whatsapp:+234…, with the plus; entry.to is digits only.
+    const userId = await resolveUserId(`+${entry.to}`);
     if (!userId) return;
     await memoryClient.appendMessages(userId, [{ role: 'assistant', content: entry.content, kind: entry.kind }]);
   } catch (error) {
