@@ -74,3 +74,37 @@ test('the inDrive band does not lift it back, and a longer trip never shows more
     }
   }
 });
+
+// Very long trips at inDrive (Timi, 26 Dec 2026: "very long should match inDrive"): from 25 km the cut is 5% instead
+// of 10%, changing over in a straight line from 20 km.
+const far = { ...live, longCutPercent: 10, longCutKm: 9, longCutStartKm: 6, longCutFarPercent: 5, longCutFarKm: 25, longCutFarStartKm: 20 };
+
+test('the far part: off unless saved as a number; 10% to 20 km, a line to 5% at 25 km, 5% beyond', () => {
+  assert.equal(config.normalizePricingSettings({}).longCutFarPercent, null);
+  assert.equal(config.normalizePricingSettings({ longCutFarPercent: '5' }).longCutFarPercent, null);
+  const s = config.normalizePricingSettings(far);
+  assert.equal(config.longCutShare(15, s), 0.1);
+  assert.equal(config.longCutShare(20, s), 0.1);
+  assert.ok(Math.abs(config.longCutShare(22.5, s) - 0.075) < 1e-9);
+  assert.equal(config.longCutShare(25, s), 0.05);
+  assert.equal(config.longCutShare(80, s), 0.05);
+  assert.equal(config.longCutShare(5, s), 0, 'short trips still untouched');
+  // With the cut off there is no far cut either.
+  assert.equal(config.longCutShare(40, config.normalizePricingSettings({ ...far, longCutPercent: 0 })), 0);
+});
+
+test('very long trips show 5% under today, medium ones 10%, and a longer trip still never shows less', () => {
+  for (const origin of [YABA, area('alimosho'), area('ikorodu')]) {
+    for (const [km, share] of [[12, 0.1], [20, 0.1], [25, 0.05], [34.5, 0.05], [55, 0.05]]) {
+      const was = price(live, km, origin).suggestedFareNgn;
+      assert.equal(price(far, km, origin).suggestedFareNgn, up50(was * (1 - share)), `${km} km`);
+    }
+    for (const km of [1.5, 5]) assert.deepEqual(price(far, km, origin), price(live, km, origin), `${km} km`);
+    let top = 0;
+    for (let km = 1; km <= 60; km = Math.round((km + 0.1) * 10) / 10) {
+      const p = price(far, km, origin).suggestedFareNgn;
+      assert.ok(p + 50 >= top, `${km} km (${p}) under a shorter trip (${top})`);
+      top = Math.max(top, p);
+    }
+  }
+});

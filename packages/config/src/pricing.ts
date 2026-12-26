@@ -702,6 +702,14 @@ export type PricingSettings = {
   longCutPercent: number;
   longCutKm: number;
   longCutStartKm: number;
+  /**
+   * Very long trips cut by this share instead (Timi, 26 Dec 2026: "very long should match inDrive"; at 10% a 34.5 km
+   * trip was ₦15,300 against inDrive's ₦16,150): the far share from longCutFarKm, changing over in a straight line
+   * from longCutFarStartKm. Only with the cut on. Null: the one cut for every length.
+   */
+  longCutFarPercent: number | null;
+  longCutFarKm: number;
+  longCutFarStartKm: number;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -802,6 +810,9 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   longCutPercent: 0,
   longCutKm: 10,
   longCutStartKm: 6,
+  longCutFarPercent: null,
+  longCutFarKm: 25,
+  longCutFarStartKm: 20,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -1904,22 +1915,35 @@ export function longRaiseFactor(distanceKm: number, settings: Pick<PricingSettin
 }
 
 /** The long-trip cut from saved settings: 0–90%, full from 1–60 km, fading in from 0 km up to that. */
-function longCutFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm'> {
+function longCutFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm' | 'longCutFarPercent' | 'longCutFarKm' | 'longCutFarStartKm'> {
   const longCutPercent = Math.round(finite(v.longCutPercent, d.longCutPercent, 0, 90) * 10) / 10;
   const longCutKm = Math.round(finite(v.longCutKm, d.longCutKm, 1, 60) * 10) / 10;
   const longCutStartKm = Math.round(finite(v.longCutStartKm, Math.min(d.longCutStartKm, longCutKm), 0, longCutKm) * 10) / 10;
-  return { longCutPercent, longCutKm, longCutStartKm };
+  // A saved value that is not a number leaves the far part off (never switched on at a guess).
+  const longCutFarPercent = typeof v.longCutFarPercent !== 'number' || !Number.isFinite(v.longCutFarPercent)
+    ? null
+    : Math.round(finite(v.longCutFarPercent, 5, 0, 90) * 10) / 10;
+  const longCutFarKm = Math.round(finite(v.longCutFarKm, d.longCutFarKm, 1, 100) * 10) / 10;
+  const longCutFarStartKm = Math.round(finite(v.longCutFarStartKm, Math.min(d.longCutFarStartKm, longCutFarKm), 0, longCutFarKm) * 10) / 10;
+  return { longCutPercent, longCutKm, longCutStartKm, longCutFarPercent, longCutFarKm, longCutFarStartKm };
 }
 
 /** The share taken off a trip of this length: 0 under longCutStartKm, the full share from longCutKm, a line between. */
-export function longCutShare(distanceKm: number, settings: Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm'> = pricingSettings): number {
+export function longCutShare(distanceKm: number, settings: Pick<PricingSettings, 'longCutPercent' | 'longCutKm' | 'longCutStartKm'> & Partial<Pick<PricingSettings, 'longCutFarPercent' | 'longCutFarKm' | 'longCutFarStartKm'>> = pricingSettings): number {
   const share = (settings.longCutPercent ?? 0) / 100;
   if (!(share > 0) || !Number.isFinite(distanceKm) || distanceKm < 0) return 0;
   const full = settings.longCutKm;
   const start = Math.min(settings.longCutStartKm ?? full, full);
-  if (distanceKm >= full) return share;
-  if (distanceKm <= start) return 0;
-  return share * ((distanceKm - start) / (full - start));
+  const near = distanceKm >= full ? share : distanceKm <= start ? 0 : share * ((distanceKm - start) / (full - start));
+  // Very long trips: the far share from longCutFarKm, a straight line to it from longCutFarStartKm.
+  const farPercent = settings.longCutFarPercent;
+  if (farPercent === null || farPercent === undefined || !Number.isFinite(farPercent)) return near;
+  const far = farPercent / 100;
+  const farKm = settings.longCutFarKm ?? 25;
+  const farStart = Math.min(settings.longCutFarStartKm ?? farKm, farKm);
+  if (distanceKm >= farKm) return far;
+  if (distanceKm <= farStart) return near;
+  return near + (far - near) * ((distanceKm - farStart) / (farKm - farStart));
 }
 
 /** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
