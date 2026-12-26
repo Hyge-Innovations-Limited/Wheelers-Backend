@@ -48,6 +48,7 @@ import { askIfFarPlaceIsMeant, bookingIntentGroq, sendPlaceChoices, takePickedPl
 import { BOOKING_START_PROMPT, ROUTE_PLAN_FAILED_REPLY, TIMED_OUT_REPLY, buildGroupSuggestionLine, forgetBookingInProgress, handleTripTap, planRouteSafe, replanPendingRoute, ridePageUrl, samePlacePair, sendQuoteWithPriceButton, startBookingOver } from '../whatsapp/trip';
 import { CHAT_REPLY_ID, SOS_CANCEL_REPLY_ID, SOS_REPLY_ID, TRACK_REPLY_ID, handleRideCardTap } from '../whatsapp/ride-card';
 import { sendPageAfterReply, handleQuickAction, sendEventsButton, sendQuickActions } from '../whatsapp/menu';
+import { eventGreetingFor, quickActionsEventBody } from '../whatsapp/event-greeting';
 import { sendWalletPageButton } from '../whatsapp/wallet';
 import { requirePrivacyConsent } from '../whatsapp/consent';
 import { cancelGroupRide, convertGroupToNormalRide, handleGroupSelfie, handleGroupStageText, sendGroupStatus, startGroupRideFlow } from '../whatsapp/group';
@@ -342,6 +343,17 @@ export async function handleIncomingMetaMessage(
     // FREEZE — someone locking a stolen phone's wallet must not meet a form.
     if (!activeRideId && !/^freeze$/i.test(incomingMessage.trim())) {
       if (await requirePrivacyConsent(deps, user, phone, msgInfo, (first) => handleIncomingMetaMessage(deps, first))) return;
+    }
+
+    // ── About an event we drive people to, not a trip ("I got your contact from the genz fest platform") ──
+    // Its own greeting with the Quick Actions button. Not in a live ride, on a tap, or while a booking waits on an
+    // answer ("Where are you going?" → "genz fest" is the answer). A trip to or from it books as usual.
+    if (!activeRideId && !isLocation && !msgInfo.replyId && !bookingStage) {
+      const event = eventGreetingFor(incomingMessage);
+      if (event) {
+        await sendQuickActions(deps, user, phone, null, incomingMessage, true, quickActionsEventBody(event, user.name?.trim().split(/\s+/)[0] || null));
+        return;
+      }
     }
 
     // ── People, luggage, pet typed in the chat ("3 of us", "with my dog") ──

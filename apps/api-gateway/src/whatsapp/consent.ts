@@ -7,6 +7,7 @@ import { MetaMessageInfo } from './parse';
 import { signFlowToken } from '../whatsapp-flows/encryption';
 import { privacyUrl, termsUrl, welcomeSendsKey } from '../whatsapp-flows/welcome-flow';
 import { sendInteractive, sendMetaButtons, sendMetaReply } from './send';
+import { eventGreetingFor, quickActionsEventBody, welcomeFormEventBody } from './event-greeting';
 
 export const PRIVACY_POLICY_URL = (process.env['PRIVACY_POLICY_URL'] ?? 'https://wheelersng.com/privacy').trim();
 
@@ -89,6 +90,12 @@ export async function finishConsent(
   } catch {
     first = null;
   }
+  // About an event we drive people to ("I got your contact from the genz fest platform"), not a trip: its own greeting.
+  const event = first && !first.isLocation ? eventGreetingFor(first.messageBody ?? '') : null;
+  if (event) {
+    await sendQuickActions(deps, user, phone, null, first!.messageBody, true, quickActionsEventBody(event, user.name?.trim().split(/\s+/)[0] || null));
+    return;
+  }
   if (first) {
     await replay({ ...first, messageId: '' });
     return;
@@ -97,15 +104,18 @@ export async function finishConsent(
   await sendQuickActions(deps, user, phone, null, said, true);
 }
 
-/** The question: the Welcome form when it is on for this phone, else (or if it cannot be sent) the text prompt. */
-async function askConsent(deps: MetaWhatsappRouteDeps, user: { id: string }, phone: string, returning: boolean): Promise<void> {
+/**
+ * The question: the Welcome form when it is on for this phone, else (or if it cannot be sent) the text prompt.
+ * event: they wrote about one (event-greeting.ts), so the form says "Going to Gen Z Fest?".
+ */
+async function askConsent(deps: MetaWhatsappRouteDeps, user: { id: string }, phone: string, returning: boolean, event: string | null = null): Promise<void> {
   if (welcomeFormOn(phone)) {
     const sends = Number(await deps.redisClient.get(welcomeSendsKey(user.id)).catch(() => null)) || 0;
     // Two forms sent and never opened (old WhatsApp, desktop): stop sending forms.
     if (sends < 2) {
       const sent = await sendInteractive(deps, phone, {
         type: 'flow',
-        body: { text: returning ? '*Welcome back to Wheelers*' : '*Welcome to Wheelers*' },
+        body: { text: event ? welcomeFormEventBody(event, returning) : returning ? '*Welcome back to Wheelers*' : '*Welcome to Wheelers*' },
         action: {
           name: 'flow',
           parameters: {
@@ -182,7 +192,7 @@ export async function requirePrivacyConsent(
   if (!msgInfo.isImage && (msgInfo.isLocation || msgInfo.messageBody.trim())) {
     await deps.redisClient.set(firstMessageKey(user.id), JSON.stringify({ at: Date.now(), msg: msgInfo }), FIRST_MESSAGE_TTL_SECONDS).catch(() => undefined);
   }
-  await askConsent(deps, user, phone, consent === 'DECLINED');
+  await askConsent(deps, user, phone, consent === 'DECLINED', msgInfo.isLocation ? null : eventGreetingFor(msgInfo.messageBody));
   return true;
 }
 

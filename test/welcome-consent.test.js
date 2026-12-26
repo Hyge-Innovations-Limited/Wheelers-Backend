@@ -255,3 +255,45 @@ test('the form as Meta shows it: news tick on the email screen; on the terms scr
   assert.equal(optIn('TERMS', 'marketing'), undefined);
   assert.ok(kids('TERMS').some((k) => k.text === 'By tapping Get started, you agree to both.'));
 });
+
+// Gen Z Fest (Timi, 26 Dec 2026): "I got your contact from the genz fest platform" met the plain Welcome form twice.
+test('someone writing about Gen Z Fest: the form says "Going to Gen Z Fest?", then one Quick Actions greeting made for it', async () => {
+  const { deps, sent, user, who } = await newcomer('on');
+  const before = sent.length;
+  await say(deps, who, 'I got your contact from the genz fest platform');
+  const form = flowMsgs(sent.slice(before));
+  assert.equal(form.length, 1, 'the Welcome form');
+  assert.equal(textOf(form[0]), '*Welcome to Wheelers*\n\nGoing to Gen Z Fest? Tap *Get started* to book your ride.');
+
+  const token = signFlowToken(`welcome:${user.id}`, SECRET);
+  const atAgree = sent.length;
+  await handleFlowAction(body(token, 'TERMS', { email: 'faith@example.com', agree: true }), flowDeps(deps));
+  await wait(300);
+  const after = sent.slice(atAgree);
+  assert.equal(after.length, 1, 'one message');
+  assert.equal(after[0].interactive?.type, 'list', 'with the Quick Actions menu under it');
+  assert.equal(textOf(after[0]), 'Hi Welcome! Going to Gen Z Fest? Tap *Quick Actions* to book your ride.');
+
+  // In already: the same greeting for a message about it; a trip to it is not greeted.
+  const later = sent.length;
+  await say(deps, who, 'Hello, I saw Wheelers at GenZ Fest');
+  assert.equal(textOf(sent[later]), 'Hi Welcome! Going to Gen Z Fest? Tap *Quick Actions* to book your ride.');
+  const trip = sent.length;
+  await say(deps, who, 'From Yaba to genz fest');
+  assert.ok(!sent.slice(trip).some((m) => /Going to Gen Z Fest\?/.test(textOf(m))), 'a trip to it books as usual');
+});
+
+test('a plain hello still gets the plain Welcome form', async () => {
+  const { sent } = await newcomer('on');
+  assert.equal(textOf(flowMsgs(sent)[0]), '*Welcome to Wheelers*');
+});
+
+test('which messages are about the event, not a trip, and only while it is on', () => {
+  const { eventGreetingFor } = require('../apps/api-gateway/dist/whatsapp/event-greeting.js');
+  const on = new Date('2026-12-26T20:00:00+01:00');
+  for (const said of ['I got your contact from the genz fest platform', 'Gen Z Fest', 'genzfest', 'GENZFEST', 'Gen-Z Fest abeg', 'are you doing rides for gen z fest?'])
+    assert.equal(eventGreetingFor(said, on), 'Gen Z Fest', said);
+  for (const said of ['From Yaba to genz fest', 'take me to genzfest', 'to the Gen Z Fest from Ikeja', 'from Gen Z Fest to Ikeja', 'hi', 'Generation zone', ''])
+    assert.equal(eventGreetingFor(said, on), null, said);
+  assert.equal(eventGreetingFor('genz fest', new Date('2026-12-28T06:00:00+01:00')), null, 'over after its last night');
+});
