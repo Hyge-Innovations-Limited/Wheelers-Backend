@@ -76,7 +76,13 @@ export async function awaitingRouteConfirmation(ctx: StageContext): Promise<bool
 
       // A question about the ride ("is it private?", "what time?") gets a
       // real answer instead of being geocoded as a place.
-      const answerQuestion = answerBookingQuestion(answer, { durationSeconds: pendingRoute.durationSeconds });
+      const answerQuestion = answerBookingQuestion(answer, {
+        durationSeconds: pendingRoute.durationSeconds,
+        distanceKm: pendingRoute.distanceKm,
+        suggestedFareNgn: pendingRoute.suggestedFareNgn,
+        minOfferNgn: pendingRoute.minOfferNgn,
+        nextStep: 'route',
+      });
       if (answerQuestion) {
         await replyAndLog(deps, phone, incomingMessage,
           `${answerQuestion}\n\nReply *yes* to find a driver, or send a corrected price or address.`);

@@ -65,6 +65,12 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
       return true;
     }
 
+    // A plain "no" to the trip card means something on it is wrong.
+    if (/^(no|nope|nah|not (right|correct)|wrong|incorrect|that'?s (wrong|not right))[\s!.,]*$/i.test(incomingMessage.trim())) {
+      await replyAndLog(deps, phone, incomingMessage, 'No wahala — what should I change: the *pickup*, the *destination*, or a *stop*?');
+      return true;
+    }
+
     // They skipped ahead and named a price: the trip on screen is the trip
     // they are pricing. Confirm it and let the price step read the number.
     if (parseCounterOffer(incomingMessage) !== null) {
@@ -120,7 +126,12 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     // A question about the ride ("is it private?", "what time?") deserves an
     // answer, not the same card again with "I did not catch that".
     if (wanted.intent === 'other' || wanted.intent === 'help') {
-      const answer = answerBookingQuestion(incomingMessage, { durationSeconds: trip.durationSeconds });
+      const answer = answerBookingQuestion(incomingMessage, {
+        durationSeconds: trip.durationSeconds,
+        distanceKm: trip.distanceKm,
+        suggestedFareNgn: trip.suggestedFareNgn,
+        minOfferNgn: trip.minOfferNgn,
+      });
       if (answer) {
         await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
         return true;
@@ -128,8 +139,14 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     }
 
     // Anything else: the trip again, with the three things they can do.
+    const isQuestion = /\?\s*$/.test(incomingMessage.trim())
+      || /^(what|when|where|who|why|how|is|are|can|do|does|will|would|could|should)\b/i.test(incomingMessage.trim());
     const said = await sendTripConfirmation(deps, user, phone, trip,
-      wanted.intent === 'help' ? 'No wahala — this is the trip I have for you' : 'I did not catch that — this is the trip I have for you');
+      wanted.intent === 'help'
+        ? 'No wahala — this is the trip I have for you'
+        : isQuestion
+          ? "I don't have that answer from here yet — this is the trip I have for you"
+          : 'I did not catch that — this is the trip I have for you');
     await appendWhatsappConversation(deps.redisClient, phone, [{ role: 'user', content: incomingMessage }, { role: 'assistant', content: said }]);
     return true;
     return false;

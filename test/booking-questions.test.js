@@ -32,6 +32,27 @@ test('at the price step the answer says once you send your price', () => {
   assert.match(answer, /about 10 min/i);
 });
 
+test('several questions in one message are all answered, with fare, distance, payment and greeting', () => {
+  const both = answerBookingQuestion('Is it private and what time?');
+  assert.match(both, /private ride/i);
+  assert.match(both, /ride for now/i);
+
+  const fare = answerBookingQuestion('how much is it?', { suggestedFareNgn: 11850 });
+  assert.match(fare, /₦11,850/);
+  assert.match(fare, /name your price/i);
+
+  const price = answerBookingQuestion('how far and how much?', {
+    distanceKm: 25, durationSeconds: 3060, suggestedFareNgn: 11850, minOfferNgn: 10000, nextStep: 'price',
+  });
+  assert.match(price, /25\.0 km/);
+  assert.match(price, /₦11,850/);
+  assert.match(price, /₦10,000/);
+
+  assert.match(answerBookingQuestion('how do I pay?'), /wallet/i);
+  assert.match(answerBookingQuestion('hello'), /I'm here/i);
+  assert.match(answerBookingQuestion('can it take 5 people?'), /up to 4 passengers/i);
+});
+
 test('plain chatter and price answers are not treated as questions', () => {
   assert.equal(answerBookingQuestion('hmm wetin be this'), null);
   assert.equal(answerBookingQuestion('two thousand'), null);

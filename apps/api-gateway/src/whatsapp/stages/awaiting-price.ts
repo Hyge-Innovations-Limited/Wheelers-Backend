@@ -150,7 +150,13 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
         // A question about the ride ("is it private?", "what time?") gets a
         // real answer, then the price prompt again — not "sorry, send a price".
         if (wanted.intent === 'other' || wanted.intent === 'help' || wanted.intent === 'answer') {
-          const answer = answerBookingQuestion(incomingMessage, { durationSeconds: pendingRoute.durationSeconds, nextStep: 'price' });
+          const answer = answerBookingQuestion(incomingMessage, {
+            durationSeconds: pendingRoute.durationSeconds,
+            distanceKm: pendingRoute.distanceKm,
+            suggestedFareNgn: pendingRoute.suggestedFareNgn,
+            minOfferNgn: pendingRoute.minOfferNgn,
+            nextStep: 'price',
+          });
           if (answer) {
             await replyAndLog(deps, phone, incomingMessage,
               `${answer}\n\nWhat's your price for this ride? Send it in numbers, e.g. *${pendingRoute.suggestedFareNgn.toLocaleString()}*.\n\n${pricePrompt}`);
