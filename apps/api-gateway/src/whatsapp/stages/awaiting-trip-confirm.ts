@@ -5,7 +5,7 @@ import { CANCELLATION_REASON_PROMPT, extractEditAddress, isAffirmativeReply, isC
 import { bookingIntentGroq, takePickedPlace } from '../../whatsapp/places';
 import { appendWhatsappConversation, getWhatsappConversation } from '../../LLM/conversation-store';
 import { classifyBookingIntent } from '../../LLM/booking-intent';
-import { answerBookingQuestion } from '../booking-questions';
+import { answerMidBooking } from '../mid-booking-answer';
 import type { StageContext } from '../stage-context';
 
 /** The awaitingTripConfirm stage of the chat, carved out of handleIncomingMetaMessage. Returns true when it answered the message. */
@@ -91,8 +91,11 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     // trip ready to confirm. A plain "yes"/"ok" has no question and confirms.
     const asksSomething = /\?\s*$/.test(incomingMessage.trim())
       || /\b(what|when|where|who|why|how|is it|are there|can it|can you|do you|does it|will it|will you)\b/i.test(incomingMessage.trim());
+    // Only questions today's patterns know here: a change asked as a question ("can you change it to Yaba?") goes on
+    // to the intent read below.
+    const answerTrip = { pickupAddress: trip.pickupAddress, destAddress: trip.destAddress, stops: trip.stops, ...questionContext };
     if (asksSomething) {
-      const answer = answerBookingQuestion(incomingMessage, questionContext);
+      const answer = await answerMidBooking(deps, { phone, message: incomingMessage, trip: answerTrip, step: 'confirm', onlyKnownQuestions: true });
       if (answer) {
         await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
         return true;
@@ -146,7 +149,7 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     // A question about the ride ("is it private?", "what time?") deserves an
     // answer, not the same card again with "I did not catch that".
     if (wanted.intent === 'other' || wanted.intent === 'help') {
-      const answer = answerBookingQuestion(incomingMessage, questionContext);
+      const answer = await answerMidBooking(deps, { phone, message: incomingMessage, trip: answerTrip, step: 'confirm', isQuestion: asksSomething });
       if (answer) {
         await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
         return true;

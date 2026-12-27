@@ -2,7 +2,7 @@ import { clearBookingStage, clearPendingRoute, getPendingRoute, setActiveRide, s
 import { isCancelCommand, isEditDestinationCommand, isEditPickupCommand, parseCounterOffer } from '../../whatsapp/parse';
 import { appendWhatsappConversation } from '../../LLM/conversation-store';
 import { replyAndLog, sendMetaReply } from '../../whatsapp/send';
-import { answerBookingQuestion } from '../booking-questions';
+import { answerMidBooking } from '../mid-booking-answer';
 import { geocodeAddress } from '../../LLM/geocoding';
 import { TIMED_OUT_REPLY, planRouteSafe } from '../../whatsapp/trip';
 import { randomUUID } from 'crypto';
@@ -76,12 +76,22 @@ export async function awaitingRouteConfirmation(ctx: StageContext): Promise<bool
 
       // A question about the ride ("is it private?", "what time?") gets a
       // real answer instead of being geocoded as a place.
-      const answerQuestion = answerBookingQuestion(answer, {
-        durationSeconds: pendingRoute.durationSeconds,
-        distanceKm: pendingRoute.distanceKm,
-        suggestedFareNgn: pendingRoute.suggestedFareNgn,
-        minOfferNgn: pendingRoute.minOfferNgn,
-        nextStep: 'route',
+      // Only questions today's patterns know: anything else here is an address correction.
+      const answerQuestion = await answerMidBooking(deps, {
+        phone,
+        message: answer,
+        trip: {
+          pickupAddress: pendingRoute.pickupAddress,
+          destAddress: pendingRoute.destAddress,
+          stops: pendingRoute.stops,
+          durationSeconds: pendingRoute.durationSeconds,
+          distanceKm: pendingRoute.distanceKm,
+          suggestedFareNgn: pendingRoute.suggestedFareNgn,
+          minOfferNgn: pendingRoute.minOfferNgn,
+          offerNgn: pendingRoute.offerNgn,
+        },
+        step: 'route',
+        onlyKnownQuestions: true,
       });
       if (answerQuestion) {
         await replyAndLog(deps, phone, incomingMessage,

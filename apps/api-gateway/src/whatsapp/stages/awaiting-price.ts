@@ -7,7 +7,7 @@ import { appendWhatsappConversation, getWhatsappConversation } from '../../LLM/c
 import { replyAndLog, sendFloorNudge, sendMetaReply } from '../../whatsapp/send';
 import { bookingIntentGroq, replyWithWayOut, takePickedPlace } from '../../whatsapp/places';
 import { classifyBookingIntent } from '../../LLM/booking-intent';
-import { answerBookingQuestion } from '../booking-questions';
+import { answerMidBooking, isQuestionText } from '../mid-booking-answer';
 import { publishWhatsappRide } from '../../rides/whatsapp-ride.service';
 import type { StageContext } from '../stage-context';
 
@@ -144,12 +144,23 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
         // "ok what time?") gets a real answer, then the price prompt again —
         // not "sorry, send a price". A plain "ok" matches nothing here.
         if (wanted.intent === 'other' || wanted.intent === 'help' || wanted.intent === 'answer' || wanted.intent === 'confirm') {
-          const answer = answerBookingQuestion(incomingMessage, {
-            durationSeconds: pendingRoute.durationSeconds,
-            distanceKm: pendingRoute.distanceKm,
-            suggestedFareNgn: pendingRoute.suggestedFareNgn,
-            minOfferNgn: pendingRoute.minOfferNgn,
-            nextStep: 'price',
+          // A real question ("other"/"help") may get the model's answer, or an honest "not sure"; a price in words or a
+          // bare "ok" only what today's patterns know.
+          const asked = (wanted.intent === 'other' || wanted.intent === 'help') && isQuestionText(incomingMessage);
+          const answer = await answerMidBooking(deps, {
+            phone,
+            message: incomingMessage,
+            trip: {
+              pickupAddress: pendingRoute.pickupAddress,
+              destAddress: pendingRoute.destAddress,
+              stops: pendingRoute.stops,
+              durationSeconds: pendingRoute.durationSeconds,
+              distanceKm: pendingRoute.distanceKm,
+              suggestedFareNgn: pendingRoute.suggestedFareNgn,
+              minOfferNgn: pendingRoute.minOfferNgn,
+            },
+            step: 'price',
+            ...(asked ? { isQuestion: true } : { onlyKnownQuestions: true }),
           });
           if (answer) {
             await replyAndLog(deps, phone, incomingMessage,
