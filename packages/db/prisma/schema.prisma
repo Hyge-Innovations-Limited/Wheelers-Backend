@@ -1261,6 +1261,8 @@ enum TransactionType {
   /// Ride credit paying part of a rider's fare: DEBIT on the platform, referenceId = the ride. The driver is paid
   /// the whole fare.
   REFERRAL_RIDE_CREDIT
+  /// Driver campaign quest bonus (Gen-Z Fest): CREDIT on the driver, DEBIT on the platform, referenceId = quest:<campaignId>:<driverId>.
+  CAMPAIGN_REWARD
 }
 
 enum WalletReservationKind {
@@ -3251,4 +3253,139 @@ model LifecycleMessage {
 
   @@index([userId, sentAt])
   @@index([key, sentAt])
+}
+
+
+/// A driver activation campaign (Gen-Z Fest): one config for its notification
+/// copy, in-app popup and 7-day online quest. Launch is explicit and one-shot.
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum CampaignChannelStatus {
+  PENDING
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model Campaign {
+  id                String         @id @default(uuid())
+  slug              String         @unique
+  name              String
+  status            CampaignStatus @default(DRAFT)
+  /// Push/in-app/SMS copy. SMS always goes out with the Wheelers: prefix.
+  pushTitle         String
+  pushBody          String
+  smsBody           String
+  inAppTitle        String
+  inAppBody         String
+  /// Popup copy.
+  popupEyebrow      String         @default("GEN-Z FEST IS HERE! 🔥")
+  popupHeadline     String         @default("Lekki is heating up!")
+  popupBody         String         @default("Massive ride requests are expected today from 3 PM through dawn.")
+  popupSubline      String         @default("Go online, accept rides and maximise your earnings.")
+  popupRewardText   String         @default("EARN AN EXTRA ₦3,000")
+  popupQuestText    String         @default("Stay online for 6 hours daily for 7 days and unlock your bonus.")
+  popupCtaLabel     String         @default("VIEW MY QUEST")
+  popupDismissLabel String         @default("Maybe Later")
+  /// Quest config.
+  questTitle        String
+  questDescription  String
+  rewardAmountNgn   Decimal        @default(3000) @db.Decimal(18, 2)
+  requiredHours     Int            @default(6)
+  requiredDays      Int            @default(7)
+  /// Campaign window (UTC instants; Lagos days are used for progress).
+  startsAt          DateTime
+  endsAt            DateTime
+  /// Audience: { type: 'ALL_DRIVERS' | 'APPROVED_DRIVERS', requirePhone?: boolean }
+  audience          Json?
+  /// Explicit launch state. One launch per campaign; recipients are unique per driver.
+  launchedAt        DateTime?
+  launchedByName    String?
+  launchStatus      String         @default("NOT_LAUNCHED")
+  launchStartedAt   DateTime?
+  launchFinishedAt  DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  recipients        CampaignRecipient[]
+  enrollments       CampaignEnrollment[]
+  dismissals        CampaignPopupDismissal[]
+
+  @@index([status, startsAt, endsAt])
+}
+
+model CampaignRecipient {
+  id                 String                @id @default(uuid())
+  campaignId         String
+  campaign           Campaign              @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  driverId           String
+  userId             String
+  name               String?
+  phone              String?
+  smsStatus          CampaignChannelStatus @default(PENDING)
+  smsError           String?
+  smsSentAt          DateTime?
+  pushStatus         CampaignChannelStatus @default(PENDING)
+  pushError          String?
+  pushNotificationId String?
+  inAppStatus        CampaignChannelStatus @default(PENDING)
+  inAppNotificationId String?
+  processedAt        DateTime?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@unique([campaignId, driverId])
+  @@index([campaignId, smsStatus])
+  @@index([campaignId, pushStatus])
+  @@index([campaignId, userId])
+}
+
+model CampaignEnrollment {
+  id              String            @id @default(uuid())
+  campaignId      String
+  campaign        Campaign          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  driverId        String
+  userId          String
+  qualifiedAt     DateTime?
+  rewardStatus    String            @default("PENDING")
+  rewardError     String?
+  rewardPaidAt    DateTime?
+  rewardReference String?           @unique
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  days            CampaignDayProgress[]
+
+  @@unique([campaignId, driverId])
+  @@index([campaignId, qualifiedAt])
+  @@index([campaignId, rewardStatus])
+}
+
+model CampaignDayProgress {
+  id                String             @id @default(uuid())
+  enrollmentId      String
+  enrollment        CampaignEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  /// Lagos day YYYY-MM-DD.
+  day               String
+  onlineSeconds     Int                @default(0)
+  qualifyingSeconds Int                @default(0)
+  updatedAt         DateTime           @updatedAt
+
+  @@unique([enrollmentId, day])
+  @@index([day])
+}
+
+model CampaignPopupDismissal {
+  id          String   @id @default(uuid())
+  campaignId  String
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  driverId    String
+  dismissedAt DateTime @default(now())
+
+  @@unique([campaignId, driverId])
+  @@index([driverId])
 }

@@ -99,6 +99,7 @@
     "pricing": "node scripts/run-with-env.cjs node scripts/pricing.mjs",
     "names:split": "node scripts/run-with-env.cjs node scripts/split-email-names.mjs",
     "drivers:sms": "node scripts/run-with-env.cjs node scripts/drivers-sms.mjs",
+    "campaign": "node scripts/run-with-env.cjs node scripts/campaign.mjs",
     "users:hide": "node scripts/run-with-env.cjs node scripts/users-hide.mjs",
     "mail:driver-signup": "node scripts/run-with-env.cjs node scripts/mail-driver-signup.mjs",
     "admin:add": "node scripts/run-with-env.cjs node scripts/admin-add.mjs",
@@ -125,7 +126,8 @@
     "sandbox:e2e": "node scripts/sandbox/sim.mjs e2e",
     "sandbox:e2e:wave1": "node scripts/sandbox/sim.mjs e2e-wave1",
     "sandbox:driver": "node scripts/sandbox/sim.mjs driver",
-    "sandbox:rider": "node scripts/sandbox/sim.mjs rider"
+    "sandbox:rider": "node scripts/sandbox/sim.mjs rider",
+    "test:campaign": "npm -w @wheleers/db run build && npm -w @wheleers/api-gateway run build && node --test --test-force-exit test/campaign.test.js"
   },
   "name": "wheelers-backend",
   "version": "1.0.0",

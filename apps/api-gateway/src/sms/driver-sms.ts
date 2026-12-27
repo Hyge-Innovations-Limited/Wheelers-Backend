@@ -8,8 +8,9 @@ import { deliverOtp, smsChannels, type OtpChannelConfig } from '../otp/channels'
  * the decision it reports.
  */
 let config: OtpChannelConfig | null = null;
+let customSender = false;
 let sender: (phone: string, body: string) => Promise<void> = async (phone, body) => {
-  if (!config) return;
+  if (!config) throw new Error('SMS provider not configured');
   await deliverOtp(config, { phone, code: '', body, order: smsChannels(config) });
 };
 
@@ -19,7 +20,21 @@ export function setDriverSms(c: OtpChannelConfig | null): void {
 
 /** Tests: where texts go instead of a provider. */
 export function setDriverSmsSender(send: (phone: string, body: string) => Promise<void>): void {
+  customSender = true;
   sender = send;
+}
+
+/** Campaign SMS: same provider stack, with the exact outcome for the admin's failure list. */
+export async function sendDriverSmsDetailed(phoneValue: string | null | undefined, body: string): Promise<{ ok: boolean; phone: string | null; error?: string }> {
+  const phone = smsPhone(phoneValue);
+  if (!phone) return { ok: false, phone: null, error: 'No valid phone number' };
+  if (!customSender && !config) return { ok: false, phone, error: 'SMS provider not configured' };
+  try {
+    await sender(phone, smsText(body));
+    return { ok: true, phone };
+  } catch (error) {
+    return { ok: false, phone, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** A Nigerian number as +234…, or any number already written with its country code; else null. */

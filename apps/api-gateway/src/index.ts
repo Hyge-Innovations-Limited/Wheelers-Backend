@@ -109,6 +109,9 @@ import { handleDriverPhoneRoute } from "./http/driver-phone.route";
 import { handleSupportChatRoute } from "./http/support-chat.route";
 import { startPaperReminderJob } from "./drivers/paper-notify";
 import { startLifecycleJob } from "./lifecycle/job";
+import { handleDriverCampaignRoute } from "./http/driver-campaign.route";
+import { handleAdminCampaignRoute } from "./http/admin-campaign.route";
+import { startCampaignJob } from "./campaign/job";
 import { ridePageCsp } from "./http/ride-page-csp";
 import { eventsPageCsp } from "./events/page-csp";
 import { createDriverPhotoResolver, setDriverPhotoResolver } from "./drivers/driver-photo";
@@ -1805,6 +1808,10 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    if (await handleDriverCampaignRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET }, url)) {
+      return;
+    }
+
     if (url.pathname === "/drivers/me/stats") {
       if (req.method !== "GET") {
         sendMethodNotAllowed(res);
@@ -2139,6 +2146,14 @@ async function bootstrap(): Promise<void> {
       jmapUrl: gatewayEnv.MAIL_JMAP_URL,
       tokens: { MAIL_SUPPORT_TOKEN: gatewayEnv.MAIL_SUPPORT_TOKEN, MAIL_HELLO_TOKEN: gatewayEnv.MAIL_HELLO_TOKEN },
       resendApiKey: gatewayEnv.RESEND_API_KEY,
+    }, url)) {
+      return;
+    }
+
+    // Driver campaigns: Gen-Z Fest notifications, popup config and online quest.
+    if (await handleAdminCampaignRoute(req, res, {
+      adminApiKey: process.env.ADMIN_API_KEY ?? '',
+      jwtSecret: gatewayEnv.JWT_SECRET,
     }, url)) {
       return;
     }
@@ -3396,6 +3411,8 @@ async function bootstrap(): Promise<void> {
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());
   // Mr James's in-app messages (26 Dec 2026): LIFECYCLE_MESSAGES off (default) | preview | on; every 5 minutes, one process.
   const stopLifecycleJob = startLifecycleJob({ publisher }, leader.isLeader);
+  // Driver campaigns: batch SMS/push delivery and online-quest reconciliation/payout, one process.
+  const stopCampaignJob = startCampaignJob({ publisher }, leader.isLeader);
   // Face checks past their 2 minutes end (the ride goes back to the search); frames older than 30 days are deleted.
   const faceSweep = setInterval(() => {
     void leader.isLeader().then((lead) => (lead ? sweepFaceChecks(faceChecks) : null)).catch((error) => console.warn('[face-check] sweep failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -3517,6 +3534,7 @@ async function bootstrap(): Promise<void> {
     stopWeatherJob();
     stopPaperReminders();
     stopLifecycleJob();
+    stopCampaignJob();
     stopPricingSync();
     stopHealthJobs();
     await leader.release();
