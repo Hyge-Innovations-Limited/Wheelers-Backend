@@ -710,6 +710,20 @@ export type PricingSettings = {
   longCutFarPercent: number | null;
   longCutFarKm: number;
   longCutFarStartKm: number;
+  /**
+   * Long trips this share cheaper again, on top of every other rule (Timi, 27 Dec 2026: "long is like 30km, very
+   * long is 40km, on long reduce by 20%, very long too"): the full share from longDropKm, a straight line to it from
+   * longDropStartKm so a longer trip never shows less than a shorter one. 0: off.
+   */
+  longDropPercent: number;
+  longDropKm: number;
+  longDropStartKm: number;
+  /**
+   * The most a driver may bid, as a share above the price the rider was shown (Timi, 27 Dec 2026: "drivers should
+   * only be able to increase by 25%"). A rider's own higher price may still be taken. Null: the old ceiling, the
+   * fare at MAX_COUNTER_SHARE of the recommended rate.
+   */
+  driverBidCapPercent: number | null;
   outerCapAreas: string[];
   outerCapExceptAreas: string[];
   /**
@@ -813,6 +827,10 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   longCutFarPercent: null,
   longCutFarKm: 25,
   longCutFarStartKm: 20,
+  longDropPercent: 0,
+  longDropKm: 30,
+  longDropStartKm: 20,
+  driverBidCapPercent: null,
   outerCapAreas: ['alimosho', 'ikorodu', 'ajah', 'ibeju-lekki', 'badagry'],
   outerCapExceptAreas: ['epe'],
   minOfferShare: null,
@@ -1066,6 +1084,11 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       : Math.round(finite(v.taperKm, 30, 5, 100) * 10) / 10,
     taperPercent: Math.round(finite(v.taperPercent, d.taperPercent, 0, 100) * 10) / 10,
     ...longCutFrom(v as Record<string, unknown>, d),
+    ...longDropFrom(v as Record<string, unknown>, d),
+    // A saved value that is not a number leaves the old ceiling (never switched on at a guess).
+    driverBidCapPercent: typeof v.driverBidCapPercent !== 'number' || !Number.isFinite(v.driverBidCapPercent)
+      ? null
+      : Math.round(finite(v.driverBidCapPercent, 25, 0, 200) * 10) / 10,
     outerCapAreas: areaKeysFrom(v.outerCapAreas, d.outerCapAreas),
     outerCapExceptAreas: areaKeysFrom(v.outerCapExceptAreas, d.outerCapExceptAreas),
     minOfferShare: typeof v.minOfferShare !== 'number' || !Number.isFinite(v.minOfferShare)
@@ -1466,7 +1489,7 @@ export type SuggestedFare = {
   /** The suggested fare as the driver's rate per km. */
   ratePerKmNgn: number;
   /** What set the fare. "trial": a price near the model's, shown on a small share of trips so there is something to learn from. */
-  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band' | 'taper' | 'long-cut';
+  setBy: 'floor' | 'rules' | 'model' | 'trial' | 'linc' | 'ceiling' | 'indrive' | 'under-linc' | 'outer-cap' | 'indrive-band' | 'taper' | 'long-cut' | 'long-drop';
   /** The other app's fare for this trip, and the floor it gives (that + the premium). Null with the floor off. */
   marketFareNgn: number | null;
   floorFareNgn: number | null;
@@ -1784,6 +1807,12 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
     const cutNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(suggestedFareNgn * (1 - longCut)), FARE_ROUNDING_INCREMENT));
     if (cutNgn < suggestedFareNgn) { suggestedFareNgn = cutNgn; setBy = 'long-cut'; }
   }
+  // Long trips cheaper again by longDropPercent, after everything else (Timi, 27 Dec 2026).
+  const longDrop = longDropShare(distanceKm, settings);
+  if (longDrop > 0 && !pricingTaperDepth) {
+    const dropNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(suggestedFareNgn * (1 - longDrop)), FARE_ROUNDING_INCREMENT));
+    if (dropNgn < suggestedFareNgn) { suggestedFareNgn = dropNgn; setBy = 'long-drop'; }
+  }
   const limits = offerLimitsNgn(suggestedFareNgn);
 
   return {
@@ -1946,6 +1975,38 @@ export function longCutShare(distanceKm: number, settings: Pick<PricingSettings,
   return near + (far - near) * ((distanceKm - farStart) / (farKm - farStart));
 }
 
+function longDropFrom(v: Record<string, unknown>, d: PricingSettings): Pick<PricingSettings, 'longDropPercent' | 'longDropKm' | 'longDropStartKm'> {
+  const longDropPercent = Math.round(finite(v.longDropPercent, d.longDropPercent, 0, 90) * 10) / 10;
+  const longDropKm = Math.round(finite(v.longDropKm, d.longDropKm, 1, 100) * 10) / 10;
+  const longDropStartKm = Math.round(finite(v.longDropStartKm, Math.min(d.longDropStartKm, longDropKm), 0, longDropKm) * 10) / 10;
+  return { longDropPercent, longDropKm, longDropStartKm };
+}
+
+/** The share long trips drop by: 0 up to longDropStartKm, the full share from longDropKm, a line between. */
+export function longDropShare(distanceKm: number, settings: Partial<Pick<PricingSettings, 'longDropPercent' | 'longDropKm' | 'longDropStartKm'>> = pricingSettings): number {
+  const share = (settings.longDropPercent ?? 0) / 100;
+  if (!(share > 0) || !Number.isFinite(distanceKm) || distanceKm < 0) return 0;
+  const full = settings.longDropKm ?? 30;
+  const start = Math.min(settings.longDropStartKm ?? full, full);
+  if (distanceKm >= full) return share;
+  if (distanceKm <= start) return 0;
+  return share * ((distanceKm - start) / (full - start));
+}
+
+/** The drivers' top bid with the cap on: the shown price plus driverBidCapPercent, rounded down to ₦50. Null: cap off. */
+function cappedDriverBidNgn(suggestedFareNgn: number): number | null {
+  const cap = pricingSettings.driverBidCapPercent;
+  if (cap === null || cap === undefined || !Number.isFinite(cap) || !(suggestedFareNgn > 0)) return null;
+  return Math.max(Math.round(suggestedFareNgn), Math.floor((suggestedFareNgn * (1 + cap / 100)) / FARE_ROUNDING_INCREMENT) * FARE_ROUNDING_INCREMENT);
+}
+
+/** The highest whole rate per km whose fare (rounded up to ₦50) is still no more than this. */
+function topRateWithin(fareNgn: number, distanceKm: number): number {
+  let rate = Math.floor(tripFareNgn(fareNgn) / distanceKm);
+  while (rate > 0 && fareFromRatePerKmNgn(rate, distanceKm) > fareNgn) rate -= 1;
+  return Math.max(0, rate);
+}
+
 /** 1 + raisePercent: what every price is multiplied by last (1 when the raise is off). */
 export function raiseFactor(): number {
   return 1 + (pricingSettings.raisePercent ?? 0) / 100;
@@ -1957,6 +2018,12 @@ export function raiseFactor(): number {
  * together: the lowest offer on a minimum-fare trip rises with it, and is still never above the price shown.
  */
 export function offerLimitsNgn(suggestedFareNgn: number): { minOfferNgn: number; maxOfferNgn: number } {
+  const limits = offerLimitsWithoutCapNgn(suggestedFareNgn);
+  const capped = cappedDriverBidNgn(suggestedFareNgn);
+  return capped === null ? limits : { ...limits, maxOfferNgn: capped };
+}
+
+function offerLimitsWithoutCapNgn(suggestedFareNgn: number): { minOfferNgn: number; maxOfferNgn: number } {
   const raise = raiseFactor();
   if (raise === 1) return offerLimitsBeforeRaiseNgn(suggestedFareNgn);
   const before = offerLimitsBeforeRaiseNgn(suggestedFareNgn / raise);
@@ -2012,9 +2079,11 @@ export function rateLimitsPerKmNgn(
 ): { minRateNgn: number; maxRateNgn: number } | null {
   if (distanceKm === null || distanceKm === undefined || !Number.isFinite(distanceKm) || distanceKm <= 0) return null;
   const recommendedRate = tripFareNgn(suggestedFareNgn) / distanceKm;
+  const capped = cappedDriverBidNgn(suggestedFareNgn);
   return {
     minRateNgn: Math.ceil(recommendedRate * MIN_OFFER_SHARE),
-    maxRateNgn: Math.floor(recommendedRate * MAX_COUNTER_SHARE),
+    // With the cap on, the rate whose fare stays within the capped top bid.
+    maxRateNgn: capped === null ? Math.floor(recommendedRate * MAX_COUNTER_SHARE) : topRateWithin(capped, distanceKm),
   };
 }
 
@@ -2060,7 +2129,7 @@ export const DRIVER_BID_TYPO_MULTIPLE = 10;
 
 /**
  * A driver's bid, as the fare the rider would pay. It may be anything up to
- * the fare at 150% of the recommended rate; and taking the rider's own price
+ * the fare at 150% of the recommended rate (or the shown price plus driverBidCapPercent, with the cap on); and taking the rider's own price
  * is always allowed, however high (a rider may offer more than the ceiling).
  * Without a suggested fare to measure against (a group seat), only a typo is
  * refused.
