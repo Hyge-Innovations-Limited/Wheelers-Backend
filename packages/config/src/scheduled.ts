@@ -33,6 +33,19 @@ export function seenFromAnyDistance(scheduledFor: Date | string | null | undefin
 /** A booked ride for later goes live for its driver this long before pickup. */
 export const SCHEDULED_GO_LIVE_MS = 15 * 60_000;
 
+/**
+ * A booked ride for later starts for both this long before pickup (Timi, 27 Dec 2026: "screen should change at least an
+ * hour before, so he can come and pick up"): the driver's trip screen opens, the rider sees their driver on the way.
+ * Its driver offline then: it waits for them and starts once they are online; still offline at go-live
+ * (SCHEDULED_GO_LIVE_MS), cancelled and refunded as before. SCHEDULED_START_MINUTES in .env (15 to 120) changes it;
+ * 15 is the old way.
+ */
+export function scheduledStartMs(): number {
+  const raw = Number(process.env.SCHEDULED_START_MINUTES);
+  const minutes = Number.isFinite(raw) && raw >= 15 && raw <= 120 ? raw : 60;
+  return minutes * 60_000;
+}
+
 /** The booked driver still on another trip this close to pickup: the ride is cancelled and the rider refunded. */
 export const SCHEDULED_BUSY_GIVE_UP_MS = 10 * 60_000;
 

@@ -11,6 +11,7 @@ import {
   SCHEDULED_BUSY_GIVE_UP_MS,
   SCHEDULED_CANCEL_REASONS,
   SCHEDULED_GO_LIVE_MS,
+  scheduledStartMs,
   type RideEnv,
 } from '@wheleers/config';
 import type { RideRequestedEvent } from '@wheleers/kafka-schemas';
@@ -352,14 +353,15 @@ async function doDispatch(
 
 /**
  * One pass over rides for later that have their driver (Timi, 23 Dec 2026).
- *   1. Go live: a BOOKED ride 15 min or less before pickup becomes a normal match (RIDE_DRIVER_ASSIGNED: the
- *      driver's app opens the trip, the rider gets their code). Its driver offline then: cancelled, money back.
- *      Still on another trip: it waits for them, until 10 min before, then the same.
+ *   1. Go live: a BOOKED ride an hour or less before pickup (scheduledStartMs) becomes a normal match
+ *      (RIDE_DRIVER_ASSIGNED: the driver's app opens the trip, the rider gets their code). Its driver offline: it
+ *      waits for them until 15 min before (SCHEDULED_GO_LIVE_MS), then cancelled, money back. Still on another
+ *      trip: it waits for them, until 10 min before, then the same.
  *   2. Reminders to both: from an hour out every 10 min, then 5 and 2 (SCHEDULED_REMINDER_STEPS), once a step.
  * Every write is conditional (BOOKED, the step not yet sent), so two passes at once never say anything twice.
  */
 export async function runBookedTick(rideEventsProducer: RideEventsProducer, now: Date = new Date()): Promise<void> {
-  const due = await rideClient.findBookedDue(new Date(now.getTime() + SCHEDULED_GO_LIVE_MS));
+  const due = await rideClient.findBookedDue(new Date(now.getTime() + scheduledStartMs()));
   for (const ride of due) {
     await goLive(ride, rideEventsProducer, now).catch((error) =>
       console.warn('[ride-service:dispatcher] booked ride did not go live this pass', { rideId: ride.id, error: error instanceof Error ? error.message : String(error) }),
@@ -420,6 +422,8 @@ async function goLive(
   if (!ride.driverId || !ride.scheduledFor) return;
   const driver = await driverClient.findById(ride.driverId).catch(() => null);
   if (!driver || driver.status === 'OFFLINE') {
+    // Started early (an hour out): an offline driver has until go-live to come online; the next pass after they do starts it.
+    if (driver && ride.scheduledFor.getTime() - now.getTime() > SCHEDULED_GO_LIVE_MS) return;
     await cancelBookedRide(ride, rideEventsProducer, SCHEDULED_CANCEL_REASONS.driverOffline, driver?.userId ?? null);
     return;
   }

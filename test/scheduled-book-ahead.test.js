@@ -297,6 +297,42 @@ test('go live: 15 min before pickup a booked ride becomes a normal match with it
   assert.equal(assigned.paymentMethod, 'WALLET');
 });
 
+// An hour before (Timi, 27 Dec 2026: "screen should change at least an hour before, so he can come and pick up").
+test('go live an hour before: 50 min out a booked ride is a match with its driver; 70 min out it still waits', async () => {
+  const near = await bookedRide({ minutes: 50 });
+  const far = await bookedRide({ minutes: 70 });
+  const { wire, producer } = tickProducer();
+  await runBookedTick(producer);
+  assert.equal((await prisma.ride.findUnique({ where: { id: near.r.id } })).status, 'DRIVER_ASSIGNED');
+  assert.ok(wire.find((e) => e.eventType === 'RIDE_DRIVER_ASSIGNED' && e.rideId === near.r.id));
+  assert.equal((await prisma.ride.findUnique({ where: { id: far.r.id } })).status, 'BOOKED');
+  assert.equal(wire.find((e) => e.eventType === 'RIDE_DRIVER_ASSIGNED' && e.rideId === far.r.id), undefined);
+});
+
+test('an hour before, the booked driver offline: the ride waits (not cancelled) and goes live once they are online', async () => {
+  const { r, d } = await bookedRide({ minutes: 40, driverStatus: 'OFFLINE' });
+  const { wire, producer } = tickProducer();
+  await runBookedTick(producer);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).status, 'BOOKED', 'still booked, money still held');
+  assert.equal(wire.find((e) => e.eventType === 'RIDE_CANCELLED' && e.rideId === r.id), undefined);
+  await prisma.driver.update({ where: { id: d.id }, data: { status: 'ONLINE' } });
+  await runBookedTick(producer);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).status, 'DRIVER_ASSIGNED');
+  assert.ok(wire.find((e) => e.eventType === 'RIDE_DRIVER_ASSIGNED' && e.rideId === r.id));
+});
+
+test('SCHEDULED_START_MINUTES=15 is the old way: 40 min out the ride stays booked', async () => {
+  process.env.SCHEDULED_START_MINUTES = '15';
+  try {
+    const { r } = await bookedRide({ minutes: 40 });
+    const { producer } = tickProducer();
+    await runBookedTick(producer);
+    assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).status, 'BOOKED');
+  } finally {
+    delete process.env.SCHEDULED_START_MINUTES;
+  }
+});
+
 test('go live: the booked driver offline then, the ride is cancelled, the rider refunded, the driver told why', async () => {
   const { r, d, s } = await bookedRide({ minutes: 14, driverStatus: 'OFFLINE' });
   const { wire, producer } = tickProducer();
@@ -334,7 +370,8 @@ test('reminders to both: one per step, the nearest passed step first, never twic
   const first = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id);
   assert.equal(first.length, 1);
   assert.equal(first[0].minutesLeft, 45);
-  assert.equal(first[0].live, false);
+  // From an hour out the ride is live (Timi, 27 Dec 2026): its driver is online, so this pass started it.
+  assert.equal(first[0].live, true);
   assert.equal(first[0].riderId, riderId);
   assert.equal(first[0].driverUserId, d.userId);
   assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).remindedAtMin, 50);
