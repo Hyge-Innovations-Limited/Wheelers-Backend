@@ -1,3 +1,4 @@
+import { isListed } from '@wheleers/config';
 import { driverBidClient, driverPresence, PRESENCE_FRESH_MS } from '@wheleers/db';
 import { DriverOfflineEvent } from '@wheleers/kafka-schemas';
 import type { RedisClient } from '../redis/client';
@@ -61,6 +62,15 @@ interface GraceMeta {
 /** Takes a withdrawn bid off a WhatsApp search's list too (the offers page and the chat read it). */
 export type DropWithdrawnBid = (rideId: string, riderId: string, driverId: string) => Promise<void>;
 
+/**
+ * A bid on a ride for later still listed (open, go-live ahead) stays when its driver goes offline or takes another
+ * trip (Timi, 27 Dec 2026: "let their bids stay glued instead of cancelled"). The rider may still choose it: booking
+ * ahead takes an offline driver, and whether they come is checked at go-live (bookedDriverGone).
+ */
+export function keepsBidOnRide(ride: { scheduledFor: Date | null; channel: string; groupRole: string | null; status: string }, now = Date.now()): boolean {
+  return (ride.status === 'REQUESTED' || ride.status === 'MATCHING') && isListed(ride, now);
+}
+
 export async function withdrawDriverFromMarket(
   registry: SocketRegistry,
   driverUserId: string,
@@ -68,7 +78,9 @@ export async function withdrawDriverFromMarket(
   /** Why, for the driver's own app: gone offline, or owing past the cash limit (rides/cash-owed.ts). */
   reason: 'driver_offline' | 'driver_owes' = 'driver_offline',
 ): Promise<void> {
-  const affected = await driverBidClient.withdrawAllPendingForDriver(driverUserId).catch(() => []);
+  // Offline: bids on rides for later stay. Owing past the cash limit: every bid goes, as before.
+  const keep = reason === 'driver_offline' ? (ride: Parameters<typeof keepsBidOnRide>[0]) => keepsBidOnRide(ride) : undefined;
+  const affected = await driverBidClient.withdrawAllPendingForDriver(driverUserId, undefined, keep).catch(() => []);
   for (const bid of affected) {
     // The ride page and the chat's offer list read the search's own list, not the bids table:
     // without this the page kept showing an offer from a driver who had gone.

@@ -268,7 +268,7 @@ export async function handleLiveDispatchRoute(
     const now = Date.now();
     const since = new Date(now - DISPATCH_LOOKBACK_MS);
     const [rides, drivers, contacts] = await Promise.all([
-      driverLocationClient.unmatchedRides(since),
+      driverLocationClient.unmatchedRides(since, new Date(now)),
       loadMapDrivers(now),
       driverLocationClient.contactsSince(since),
     ]);
@@ -317,6 +317,8 @@ export async function handleLiveDispatchRoute(
           distanceKm: ride.distanceKm,
           bidCount: ride._count.bids,
           waitingSeconds: Math.max(0, Math.round((now - ride.createdAt.getTime()) / 1000)),
+          // A ride for later: its pickup time (the panel says "Scheduled · Sat 9:30 AM" in place of the wait).
+          scheduledFor: ride.scheduledFor ? ride.scheduledFor.toISOString() : null,
           nearest,
         };
       }),

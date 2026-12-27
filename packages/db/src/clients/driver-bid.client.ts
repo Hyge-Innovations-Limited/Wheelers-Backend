@@ -161,15 +161,29 @@ export const driverBidClient = {
   withdrawAllPendingForDriver: async (
     driverUserId: string,
     exceptRideId?: string,
+    /**
+     * Bids to leave open, by their ride (Timi, 27 Dec 2026: a driver's offer on a ride for later stays when they go
+     * offline or take another trip). Absent: every open bid goes.
+     */
+    keep?: (ride: { scheduledFor: Date | null; channel: string; groupRole: string | null; status: string }) => boolean,
   ) => {
-    const affected = await prisma.driverBid.findMany({
+    const open = await prisma.driverBid.findMany({
       where: {
         driverUserId,
         status: 'PENDING',
         ...(exceptRideId ? { rideId: { not: exceptRideId } } : {}),
       },
-      select: { id: true, rideId: true, riderId: true, driverId: true },
+      select: {
+        id: true,
+        rideId: true,
+        riderId: true,
+        driverId: true,
+        ...(keep ? { ride: { select: { scheduledFor: true, channel: true, groupRole: true, status: true } } } : {}),
+      },
     });
+    const affected = open
+      .filter((bid) => !(keep && 'ride' in bid && bid.ride && keep(bid.ride as { scheduledFor: Date | null; channel: string; groupRole: string | null; status: string })))
+      .map(({ id, rideId, riderId, driverId }) => ({ id, rideId, riderId, driverId }));
     if (affected.length === 0) return affected;
     await prisma.driverBid.updateMany({
       where: { id: { in: affected.map((bid) => bid.id) } },

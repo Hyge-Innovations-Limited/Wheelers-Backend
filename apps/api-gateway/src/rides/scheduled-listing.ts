@@ -68,13 +68,27 @@ export async function listedRidesNear(point: { lat: number; lng: number }, viewe
     .filter((ride) => isListed(ride, now) && ride.riderId !== viewerUserId)
     .map((ride) => ({ ride, pickupKm: haversineKm(point, { lat: ride.pickupLat, lng: ride.pickupLng }) }))
     .filter(({ ride, pickupKm }) => pickupKm <= LISTED_RADIUS_KM || seenFromAnyDistance(ride.scheduledFor, now));
-  return requestCards(near.map((item) => ({ ...item, listed: true })), now);
+  return requestCards(near.map((item) => ({ ...item, listed: true })), now, await plannedDurations(near.map(({ ride }) => ride.id)));
+}
+
+/**
+ * A ride for later's planned trip time, kept on its booking (the ride row has none until the trip is driven), by
+ * ride id. Without it the card showed "--" for Duration (Timi, 27 Dec 2026).
+ */
+async function plannedDurations(rideIds: string[]): Promise<Map<string, number>> {
+  if (rideIds.length === 0) return new Map();
+  const rows = await prisma.scheduledRide
+    .findMany({ where: { requestedRideId: { in: rideIds } }, select: { requestedRideId: true, plannedDurationSeconds: true } })
+    .catch(() => []);
+  const byRide = new Map<string, number>();
+  for (const row of rows) if (row.requestedRideId && row.plannedDurationSeconds) byRide.set(row.requestedRideId, row.plannedDurationSeconds);
+  return byRide;
 }
 
 type CardRow = Awaited<ReturnType<typeof rideClient.findListedNear>>[number];
 
 /** Request cards (the ride:offer payload) for rides and their pickup distance: listed rides for later, or rides for now. */
-async function requestCards(near: { ride: CardRow; pickupKm: number; listed: boolean }[], now: number) {
+async function requestCards(near: { ride: CardRow; pickupKm: number; listed: boolean }[], now: number, durations: Map<string, number> = new Map()) {
   if (near.length === 0) return [];
 
   // Who is asking: first name, rating and trips, one read for all of them.
@@ -91,7 +105,8 @@ async function requestCards(near: { ride: CardRow; pickupKm: number; listed: boo
     const closes = listed
       ? new Date(listedUntil(ride)!).toISOString()
       : new Date(Math.max(ride.updatedAt.getTime(), ride.createdAt.getTime()) + RIDE.BID_TIMEOUT_SECONDS * 1000).toISOString();
-    const distanceKm = ride.distanceKm ?? undefined;
+    // The planned trip: `distanceKm` is only the driven one, empty until the trip ends (the card read "--").
+    const distanceKm = ride.plannedDistanceKm ?? ride.distanceKm ?? undefined;
     const quoted = num(ride.fareEstimateNgn);
     const pricing = calculateSuggestedFare(distanceKm ?? 0, {
       origin: { lat: ride.pickupLat, lng: ride.pickupLng },
@@ -125,7 +140,7 @@ async function requestCards(near: { ride: CardRow; pickupKm: number; listed: boo
       pricingVersion: ride.pricingVersion,
       ...driverBidLimits(suggestedFareNgn, distanceKm),
       plannedDistanceKm: distanceKm,
-      plannedDurationSeconds: ride.durationSeconds ?? undefined,
+      plannedDurationSeconds: durations.get(ride.id) ?? ride.durationSeconds ?? undefined,
       pickupDistanceKm: Math.round(pickupKm * 10) / 10,
       afterCurrentTrip: false,
       isGroupRide: false,
@@ -159,5 +174,43 @@ export async function openRequestsForOffline(point: { lat: number; lng: number }
     .map((ride) => ({ ride, pickupKm: haversineKm(point, { lat: ride.pickupLat, lng: ride.pickupLng }), listed: false }))
     .filter(({ pickupKm }) => pickupKm <= radiusKm);
   const forNow = await requestCards(nowRides, now);
-  return [...forNow, ...later].map((card) => ({ ...card, viewOnly: true as const }));
+  const cards = [...forNow, ...later];
+  // Their own offer still open on a ride, shown on its card (Timi, 27 Dec 2026: an offer on a ride for later stays
+  // while they are offline, and they see it).
+  const mine = viewerUserId && cards.length > 0
+    ? await prisma.driverBid
+        .findMany({ where: { driverUserId: viewerUserId, status: 'PENDING', rideId: { in: cards.map((card) => card.rideId) } }, select: { rideId: true, amountNgn: true } })
+        .catch(() => [])
+    : [];
+  const offerOn = new Map(mine.map((bid) => [bid.rideId, Math.round(Number(bid.amountNgn))]));
+  return cards.map((card) => ({
+    ...card,
+    viewOnly: true as const,
+    ...(offerOn.has(card.rideId) ? { yourOfferNgn: offerOn.get(card.rideId)! } : {}),
+  }));
+}
+
+/**
+ * Drivers with an open offer on a ride for later still listed who are not online now (offline, or on another trip):
+ * the search's own messages do not reach them, so the rider's new price is pushed to them (Timi, 27 Dec 2026:
+ * "let them be notified if the rider sends an offer"). `driverId`: the rider answered that one driver only. Only the
+ * ride's own rider's change counts. Empty for anything else.
+ */
+export async function awayBiddersOnListedRide(
+  rideId: string,
+  riderId: string,
+  driverId?: string,
+  now = Date.now(),
+): Promise<Array<{ driverUserId: string; route: string }>> {
+  const ride = await prisma.ride.findUnique({
+    where: { id: rideId },
+    select: { riderId: true, status: true, scheduledFor: true, channel: true, groupRole: true, pickupAddress: true, destAddress: true },
+  });
+  if (!ride || ride.riderId !== riderId || (ride.status !== 'REQUESTED' && ride.status !== 'MATCHING') || !isListed(ride, now)) return [];
+  const bids = await prisma.driverBid.findMany({
+    where: { rideId, status: 'PENDING', ...(driverId ? { driverId } : {}) },
+    select: { driverUserId: true, driver: { select: { status: true } } },
+  });
+  const route = `${ride.pickupAddress} → ${ride.destAddress}`;
+  return bids.filter((bid) => bid.driver.status !== 'ONLINE').map((bid) => ({ driverUserId: bid.driverUserId, route }));
 }

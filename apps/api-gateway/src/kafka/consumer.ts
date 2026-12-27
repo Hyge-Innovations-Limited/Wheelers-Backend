@@ -109,7 +109,8 @@ import { loadTripChat } from '../trip-chat/access';
 import { hasRideCard, setCardStatus } from '../trip-chat/card-status';
 import { tripCodeStillNeeded } from '../rides/trip-code';
 import { SCHEDULED_START_HELD_REASON, startScheduledWhatsappSearch } from '../rides/scheduled-whatsapp';
-import { driverBidLimits } from '../rides/scheduled-listing';
+import { awayBiddersOnListedRide, driverBidLimits } from '../rides/scheduled-listing';
+import { keepsBidOnRide } from '../websocket/driver-offline-grace';
 import { ChatUnreachableError } from '../whatsapp/scheduled-template';
 import type { StellarService } from '../stellar/service';
 import { usdcText } from '../stellar/escrow/service';
@@ -1620,6 +1621,18 @@ export async function handleRideEvent(
     // The rider's own price moved (not a haggle with one driver): auto-accept follows it,
     // or switches off when the wallet no longer covers it.
     if (!event.driverId) await autoAcceptPriceChanged(autoAcceptDeps(deps), event.rideId, event.counterOfferNgn).catch(() => undefined);
+    // A ride for later: drivers whose offer on it stays while they are offline or on a trip are not in the search, so
+    // the rider's new price never reached them. They hear it by push (Timi, 27 Dec 2026).
+    const away = await awayBiddersOnListedRide(event.rideId, event.riderId, event.driverId ?? undefined).catch(() => []);
+    for (const bidder of away) {
+      await pushDriver(deps, bidder.driverUserId, {
+        title: event.driverId ? `Rider's offer ₦${Math.round(event.counterOfferNgn).toLocaleString('en-NG')}` : `New price ₦${Math.round(event.counterOfferNgn).toLocaleString('en-NG')}`,
+        body: bidder.route,
+        type: 'ride:scheduled_bid_update',
+        rideId: event.rideId,
+        generation: `${Math.round(event.counterOfferNgn)}@${event.timestamp}`,
+      }).catch(() => undefined);
+    }
     return;
   }
 
@@ -1928,9 +1941,11 @@ export async function handleRideEvent(
 
     // The winner is off the market: withdraw their bids on every OTHER ride
     // so no second rider can pay for a driver who just left. Each affected
-    // rider's offer list drops the entry.
+    // rider's offer list drops the entry. Their bids on rides for later still
+    // listed stay (Timi, 27 Dec 2026): a trip now does not clash with one
+    // tomorrow, and go-live checks the driver is free (bookedDriverGone).
     const withdrawn = await driverBidClient
-      .withdrawAllPendingForDriver(event.driverUserId, event.rideId)
+      .withdrawAllPendingForDriver(event.driverUserId, event.rideId, (ride) => keepsBidOnRide(ride))
       .catch(() => []);
     for (const gone of withdrawn) {
       void registry.sendToUser(gone.riderId, 'ride:driver_rejected', {

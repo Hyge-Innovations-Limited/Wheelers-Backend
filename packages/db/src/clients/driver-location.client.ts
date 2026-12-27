@@ -93,6 +93,24 @@ const activeRideSelect = {
 const ACTIVE_RIDE_STATUSES = ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] as const;
 const UNMATCHED_RIDE_STATUSES = ['REQUESTED', 'MATCHING'] as const;
 
+/** What the dispatch panel shows of a ride. */
+const DISPATCH_RIDE_FIELDS = {
+  id: true,
+  tripNumber: true,
+  status: true,
+  pickupLat: true,
+  pickupLng: true,
+  pickupAddress: true,
+  destAddress: true,
+  riderOfferNgn: true,
+  fareEstimateNgn: true,
+  distanceKm: true,
+  createdAt: true,
+  // A ride for later: its pickup time.
+  scheduledFor: true,
+  _count: { select: { bids: true } },
+} as const;
+
 export const driverLocationClient = {
   /**
    * Add a point to the driver's trail if it is worth keeping. Never throws — a
@@ -242,27 +260,19 @@ export const driverLocationClient = {
       select: { lat: true, lng: true, source: true, recordedAt: true },
     }),
 
-  /** Rides still looking for a driver — the dispatch panel's work queue. */
-  unmatchedRides: (since: Date) =>
-    prisma.ride.findMany({
-      where: { status: { in: [...UNMATCHED_RIDE_STATUSES] }, createdAt: { gte: since } },
-      orderBy: { createdAt: 'asc' },
-      take: 50,
-      select: {
-        id: true,
-        tripNumber: true,
-        status: true,
-        pickupLat: true,
-        pickupLng: true,
-        pickupAddress: true,
-        destAddress: true,
-        riderOfferNgn: true,
-        fareEstimateNgn: true,
-        distanceKm: true,
-        createdAt: true,
-        _count: { select: { bids: true } },
-      },
-    }),
+  /**
+   * Rides still looking for a driver — the dispatch panel's work queue: searches started since `since` (up to 50,
+   * oldest first), then every ride for later still looking whatever its age (Timi, 27 Dec 2026: "add scheduled rides
+   * to dispatch"), soonest pickup first (up to 50). Two reads, so rides for later never crowd out a rider waiting now.
+   */
+  unmatchedRides: async (since: Date, now: Date = new Date()) => {
+    const open = { in: [...UNMATCHED_RIDE_STATUSES] };
+    const [forNow, forLater] = await Promise.all([
+      prisma.ride.findMany({ where: { status: open, createdAt: { gte: since } }, orderBy: { createdAt: 'asc' }, take: 50, select: DISPATCH_RIDE_FIELDS }),
+      prisma.ride.findMany({ where: { status: open, createdAt: { lt: since }, scheduledFor: { gt: now } }, orderBy: { scheduledFor: 'asc' }, take: 50, select: DISPATCH_RIDE_FIELDS }),
+    ]);
+    return [...forNow, ...forLater];
+  },
 
   pruneOlderThan: async (cutoff: Date): Promise<number> => {
     const { count } = await prisma.driverLocationPoint.deleteMany({

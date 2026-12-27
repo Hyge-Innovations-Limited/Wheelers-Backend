@@ -1088,11 +1088,16 @@ export function createRideRequestedConsumer(params: {
   /** The ride row as the event that started it — for auctions the service has to rebuild. */
   function rideRequestedFromRow(
     ride: NonNullable<Awaited<ReturnType<typeof rideClient.findById>>>,
+    /** The planned trip time when known (a ride for later keeps it on its booking; the ride row has none yet). */
+    plannedDurationSeconds?: number,
   ): RideRequestedEvent {
     const stops = ride.routeStops
       .filter((stop) => stop.type === 'INTERMEDIATE' && stop.status !== 'COMPLETED')
       .map((stop) => ({ lat: stop.lat, lng: stop.lng, address: stop.address }));
-    const distanceKm = ride.distanceKm ?? 0;
+    // The planned trip: `distanceKm` is only the driven one, empty before the trip, so a rebuilt or woken search's
+    // cards read "--" for Distance (Timi, 27 Dec 2026).
+    const plannedKm = ride.plannedDistanceKm ?? ride.distanceKm ?? undefined;
+    const distanceKm = plannedKm ?? 0;
     const pricing = calculateSuggestedFare(distanceKm, {
       origin: { lat: ride.pickupLat, lng: ride.pickupLng },
       destination: { lat: ride.destLat, lng: ride.destLng },
@@ -1122,8 +1127,8 @@ export function createRideRequestedConsumer(params: {
       suggestedFareNgn: quotedFareNgn,
       minOfferNgn: offerLimitsNgn(quotedFareNgn).minOfferNgn,
       ratePerKmNgn: pricing.ratePerKmNgn,
-      plannedDistanceKm: ride.distanceKm ?? undefined,
-      plannedDurationSeconds: ride.durationSeconds ?? undefined,
+      plannedDistanceKm: plannedKm,
+      plannedDurationSeconds: plannedDurationSeconds ?? ride.durationSeconds ?? undefined,
       ...(tripDetailsFromRow(ride) ? { tripDetails: tripDetailsFromRow(ride) } : {}),
       // A ride for later stays one when its search is rebuilt: the card still says so.
       ...(ride.scheduledFor ? { scheduled: true, scheduledFor: ride.scheduledFor.toISOString() } : {}),
@@ -1169,7 +1174,8 @@ export function createRideRequestedConsumer(params: {
       return null;
     }
 
-    const rideRequested = rideRequestedFromRow(ride);
+    const booked = ride.scheduledFor ? await scheduledRideClient.findByRequestedRideId(ride.id).catch(() => null) : null;
+    const rideRequested = rideRequestedFromRow(ride, booked?.plannedDurationSeconds ?? undefined);
     state.routeByRideId.set(ride.id, [
       ...rideRequested.stops.map((stop, index) => ({ stopOrder: index, type: 'intermediate' as const, status: 'pending' as const, lat: stop.lat, lng: stop.lng, address: stop.address })),
       { stopOrder: rideRequested.stops.length, type: 'final' as const, status: 'pending' as const, lat: ride.destLat, lng: ride.destLng, address: ride.destAddress },

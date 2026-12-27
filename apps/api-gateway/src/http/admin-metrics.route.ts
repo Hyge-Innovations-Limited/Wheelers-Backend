@@ -8,6 +8,7 @@ import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { kept60s } from '../admin/dashboard-cache';
 import { readJsonBody, sendJson } from './utils';
 import { isRecord } from '../utils/object';
+import { describeActivity } from '../admin/activity-words';
 
 /**
  * The admin panel's data layer: a real user directory, per-user drill-down,
@@ -160,6 +161,8 @@ export async function handleAdminGetUserRoute(
           rideId: row.rideId,
           metadata: row.metadata,
           occurredAt: row.occurredAt.toISOString(),
+          // In words (Timi, 27 Dec 2026: "make activity readable"); the raw name stays in `technical`.
+          ...describeActivity(row),
         })),
         nextCursor: activity.nextCursor,
       },
