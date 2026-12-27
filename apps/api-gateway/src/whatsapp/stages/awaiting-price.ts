@@ -140,16 +140,10 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
 
         const pricePrompt = `Suggested ₦${pendingRoute.suggestedFareNgn.toLocaleString()} · lowest ₦${pendingRoute.minOfferNgn.toLocaleString()}`;
 
-        if (wanted.intent === 'confirm') {
-          // Never turn a bare "ok" into a fare — they name the number.
-          await replyAndLog(deps, phone, incomingMessage,
-            `Almost there. What's your price?\n\n${pricePrompt}\n\nReply *${pendingRoute.suggestedFareNgn.toLocaleString()}* to go with the suggested price.`);
-          return true;
-        }
-
-        // A question about the ride ("is it private?", "what time?") gets a
-        // real answer, then the price prompt again — not "sorry, send a price".
-        if (wanted.intent === 'other' || wanted.intent === 'help' || wanted.intent === 'answer') {
+        // A question about the ride ("is it private?", "what time?", even
+        // "ok what time?") gets a real answer, then the price prompt again —
+        // not "sorry, send a price". A plain "ok" matches nothing here.
+        if (wanted.intent === 'other' || wanted.intent === 'help' || wanted.intent === 'answer' || wanted.intent === 'confirm') {
           const answer = answerBookingQuestion(incomingMessage, {
             durationSeconds: pendingRoute.durationSeconds,
             distanceKm: pendingRoute.distanceKm,
@@ -162,6 +156,13 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
               `${answer}\n\nWhat's your price for this ride? Send it in numbers, e.g. *${pendingRoute.suggestedFareNgn.toLocaleString()}*.\n\n${pricePrompt}`);
             return true;
           }
+        }
+
+        if (wanted.intent === 'confirm') {
+          // Never turn a bare "ok" into a fare — they name the number.
+          await replyAndLog(deps, phone, incomingMessage,
+            `Almost there. What's your price?\n\n${pricePrompt}\n\nReply *${pendingRoute.suggestedFareNgn.toLocaleString()}* to go with the suggested price.`);
+          return true;
         }
 
         if (wanted.intent === 'answer') {

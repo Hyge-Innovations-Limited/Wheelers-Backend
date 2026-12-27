@@ -94,8 +94,8 @@ export async function handleWelcomeFlow(body: FlowRequestBody, userId: string, d
   const data = body.data ?? {};
 
   if (body.action !== 'data_exchange' || !action) {
-    // Opened (or Back): they have seen the form, so the "never opened" count starts again.
-    await deps.redisClient.del(welcomeSendsKey(userId)).catch(() => undefined);
+    // Opened (or Back): keep the send count until they agree or decline, so
+    // closing the form and sending another message does not stack a new form.
     const known = await userClient.findById(userId).catch(() => null) as { contactEmail?: string | null; email?: string | null; name?: string | null } | null;
     return emailScreen(known?.contactEmail ?? known?.email ?? '', '', cleanFullName(known?.name) ?? '');
   }

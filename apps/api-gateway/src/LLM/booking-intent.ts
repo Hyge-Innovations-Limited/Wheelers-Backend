@@ -113,7 +113,7 @@ cancel — no longer wants this ride: "cancel first order", "forget it", "never 
 restart — wants a fresh booking: "book a ride", "new ride", "start again", "start afresh".
 confirm — ${step === 'confirm' ? 'the trip is right, go ahead: "confirm", "yes", "correct", "na so", "ok", "go ahead", "book it"' : `wants to go ahead but gave no ${asked}: "ok", "go ahead", "book it", "proceed"`}.
 help — lost or wants a person: "I don't understand", "this isn't working", "agent", "customer care".
-other — anything else: greetings, wallet or balance questions, unrelated chat.
+other — anything else: questions about the ride (is it private? can it take two people? what time? how much?), greetings, wallet or balance questions, unrelated chat.
 ${correcting ? `
 At this step a message that is ONLY a place (no price) is the rider CORRECTING an address — never "answer". Use the word evidence: it is the destination unless it clearly matches or refines the pickup. The same address resent with a city or area added is a correction. "No 7 …" means Number 7.` : ''}
 address — for change_pickup/change_destination/add_stop only: the place they named, in THEIR words, adding no city or state they did not write. Otherwise null.

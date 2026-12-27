@@ -1453,6 +1453,9 @@ test('questions at the trip card get real answers, and the trip stays ready to c
   await say(deps, who, 'And what time??');
   assert.match(textOf(last(sent)), /ride for now/i);
   assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm');
+  await say(deps, who, 'ok, is it shared?');
+  assert.match(textOf(last(sent)), /^No — Wheelers is a private ride/i);
+  assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm', '"ok" plus a question does not confirm');
   await say(deps, who, 'yes');
   assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_price');
 });

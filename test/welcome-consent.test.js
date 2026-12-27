@@ -215,15 +215,40 @@ test('typed Continue while the form is the question sends the form again; an old
   assert.equal((await find(who)).privacyConsent, 'AGREED');
 });
 
-test('two forms never opened: the third question is the text prompt, and typing Continue then agrees', async () => {
+test('follow-up messages do not stack Welcome forms: a nudge first, typed Continue fetches one more, then the text prompt', async () => {
   const { deps, sent, who } = await newcomer('on');
+  assert.equal(flowMsgs(sent).length, 1);
+
   await say(deps, who, 'hello');
-  assert.equal(flowMsgs(sent).length, 2);
+  assert.equal(flowMsgs(sent).length, 1, 'a follow-up message gets a nudge, not another form');
+  assert.match(textOf(sent.at(-1)), /Welcome\*? form is still waiting/i);
+  assert.notEqual(sent.at(-1).interactive?.type, 'flow', 'not another Welcome form');
+  assert.notDeepEqual(
+    (sent.at(-1).interactive?.action?.buttons ?? []).map((b) => b.reply?.title),
+    ['Continue', 'Not now'],
+    'not the fallback consent buttons either',
+  );
+
   await say(deps, who, 'hello again');
-  assert.equal(flowMsgs(sent).length, 2);
+  assert.equal(flowMsgs(sent).length, 1, 'still no form spam');
+
+  await say(deps, who, 'continue');
+  assert.equal(flowMsgs(sent).length, 2, 'typing Continue asks for one more form');
+
+  await say(deps, who, 'hello third');
+  assert.equal(flowMsgs(sent).length, 2, 'two forms, never opened: no more forms');
   assert.deepEqual(sent.at(-1).interactive.action.buttons.map((b) => b.reply.title), ['Continue', 'Not now']);
   await say(deps, who, 'yes');
   assert.equal((await find(who)).privacyConsent, 'AGREED');
+});
+
+test('opening the Welcome form and closing it without agreeing does not send another form on the next message', async () => {
+  const { deps, sent, who, user } = await newcomer('on');
+  const token = signFlowToken(`welcome:${user.id}`, SECRET);
+  await handleFlowAction({ action: 'INIT', flow_token: token }, flowDeps(deps));
+  await say(deps, who, 'good morning');
+  assert.equal(flowMsgs(sent).length, 1, 'the form already sent is the form to finish');
+  assert.match(textOf(sent.at(-1)), /Get started/);
 });
 
 test('Not now typed still declines', async () => {

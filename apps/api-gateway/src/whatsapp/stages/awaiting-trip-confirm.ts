@@ -71,6 +71,13 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
       return true;
     }
 
+    const questionContext = {
+      durationSeconds: trip.durationSeconds,
+      distanceKm: trip.distanceKm,
+      suggestedFareNgn: trip.suggestedFareNgn,
+      minOfferNgn: trip.minOfferNgn,
+    };
+
     // They skipped ahead and named a price: the trip on screen is the trip
     // they are pricing. Confirm it and let the price step read the number.
     if (parseCounterOffer(incomingMessage) !== null) {
@@ -79,6 +86,19 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
       await ctx.replay({ ...msgInfo, messageId: '', replyId: undefined });
       return true;
     }
+
+    // "ok, is it private?" is a question, not a yes: answer it and leave the
+    // trip ready to confirm. A plain "yes"/"ok" has no question and confirms.
+    const asksSomething = /\?\s*$/.test(incomingMessage.trim())
+      || /\b(what|when|where|who|why|how|is it|are there|can it|can you|do you|does it|will it|will you)\b/i.test(incomingMessage.trim());
+    if (asksSomething) {
+      const answer = answerBookingQuestion(incomingMessage, questionContext);
+      if (answer) {
+        await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
+        return true;
+      }
+    }
+
     if (isAffirmativeReply(incomingMessage)) {
       await confirmTripAndQuote(deps, user, phone, incomingMessage, trip);
       return true;
@@ -126,12 +146,7 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     // A question about the ride ("is it private?", "what time?") deserves an
     // answer, not the same card again with "I did not catch that".
     if (wanted.intent === 'other' || wanted.intent === 'help') {
-      const answer = answerBookingQuestion(incomingMessage, {
-        durationSeconds: trip.durationSeconds,
-        distanceKm: trip.distanceKm,
-        suggestedFareNgn: trip.suggestedFareNgn,
-        minOfferNgn: trip.minOfferNgn,
-      });
+      const answer = answerBookingQuestion(incomingMessage, questionContext);
       if (answer) {
         await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
         return true;

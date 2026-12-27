@@ -6,7 +6,7 @@ import { sendQuickActions } from './menu';
 import { MetaMessageInfo } from './parse';
 import { signFlowToken } from '../whatsapp-flows/encryption';
 import { privacyUrl, termsUrl, welcomeSendsKey } from '../whatsapp-flows/welcome-flow';
-import { sendInteractive, sendMetaButtons, sendMetaReply } from './send';
+import { sendInteractive, sendMetaButtons, sendMetaReply, sendMetaText } from './send';
 import { eventGreetingFor, quickActionsEventBody, welcomeFormEventBody } from './event-greeting';
 
 export const PRIVACY_POLICY_URL = (process.env['PRIVACY_POLICY_URL'] ?? 'https://wheelersng.com/privacy').trim();
@@ -107,10 +107,28 @@ export async function finishConsent(
 /**
  * The question: the Welcome form when it is on for this phone, else (or if it cannot be sent) the text prompt.
  * event: they wrote about one (event-greeting.ts), so the form says "Going to Gen Z Fest?".
+ * resendForm: they typed Continue while the form was the question, so a fresh form is fine.
  */
-async function askConsent(deps: MetaWhatsappRouteDeps, user: { id: string }, phone: string, returning: boolean, event: string | null = null): Promise<void> {
+async function askConsent(
+  deps: MetaWhatsappRouteDeps,
+  user: { id: string },
+  phone: string,
+  returning: boolean,
+  event: string | null = null,
+  options: { resendForm?: boolean } = {},
+): Promise<void> {
   if (welcomeFormOn(phone)) {
     const sends = Number(await deps.redisClient.get(welcomeSendsKey(user.id)).catch(() => null)) || 0;
+    const lastPrompt = await deps.redisClient.get(consentPromptKey(user.id)).catch(() => null);
+    // A Welcome form is already waiting above: another message must not stack
+    // a second one on top of it. Point them back to that form instead — typed
+    // Continue asks for a fresh one, an event message gets its own form, and
+    // after two forms that were never opened the text prompt takes over.
+    if (lastPrompt === 'form' && sends < 2 && !options.resendForm && !event) {
+      await sendMetaText(deps, phone,
+        "Your *Welcome* form is still waiting above — tap *Get started* there to finish, and I'll pick up from your message. Can't see it? Reply *Continue*.");
+      return;
+    }
     // Two forms sent and never opened (old WhatsApp, desktop): stop sending forms.
     if (sends < 2) {
       const sent = await sendInteractive(deps, phone, {
@@ -164,13 +182,15 @@ export async function requirePrivacyConsent(
   const said = msgInfo.isLocation ? '' : msgInfo.messageBody.trim().toLowerCase();
 
   // A typed "continue" agrees only when the last question was the text one. While the
-  // Welcome form is the question, typing is not the form: it is sent again. A tap on
-  // an old text-prompt Continue button always counts.
+  // Welcome form is the question, typing Continue asks for a fresh form (capped at two),
+  // and any other message is nudged back to the form above. A tap on an old text-prompt
+  // Continue button always counts.
   const tappedTextButton = Boolean(msgInfo.replyId?.startsWith('way_out_'));
   if (/^(continue|i agree|agree|agreed|accept|yes)[\s.!]*$/.test(said)) {
     const lastPrompt = welcomeFormOn(phone) && !tappedTextButton ? await deps.redisClient.get(consentPromptKey(user.id)).catch(() => null) : null;
     if (lastPrompt === 'form') {
-      await askConsent(deps, user, phone, consent === 'DECLINED');
+      // They asked to continue: fresh form is expected, still capped at two.
+      await askConsent(deps, user, phone, consent === 'DECLINED', null, { resendForm: true });
       return true;
     }
     // One winner: a form agreed a moment ago has already greeted them.
@@ -182,6 +202,8 @@ export async function requirePrivacyConsent(
     await userClient.setPrivacyConsent(user.id, 'DECLINED');
     await deps.redisClient.del(firstMessageKey(user.id)).catch(() => undefined);
     await deps.redisClient.del(consentPromptKey(user.id)).catch(() => undefined);
+    // A later message offers the choice again, starting with a fresh form.
+    await deps.redisClient.del(welcomeSendsKey(user.id)).catch(() => undefined);
     logActivity({ userId: user.id, eventType: 'privacy_consent_declined', source: 'whatsapp', metadata: {} });
     await sendMetaReply(deps, phone,
       `No problem. We need that to book rides, so we haven't set anything up and we won't message you.\n\nChanged your mind? Send any message and tap *${CONSENT_CONTINUE}*.`);

@@ -53,6 +53,35 @@ test('several questions in one message are all answered, with fare, distance, pa
   assert.match(answerBookingQuestion('can it take 5 people?'), /up to 4 passengers/i);
 });
 
+test('"is it shared?" is answered with No — a private ride; Pidgin greetings do not trigger distance; "take 2 minutes" is not capacity', () => {
+  const shared = answerBookingQuestion('is it a shared ride?');
+  assert.match(shared, /^No — Wheelers is a private ride/i);
+  const privateQuestion = answerBookingQuestion('is it private?');
+  assert.match(privateQuestion, /^Yes — Wheelers is a private ride/i);
+  assert.equal(answerBookingQuestion('will it take 2 minutes?'), null, 'not a passenger question');
+
+  const greeting = answerBookingQuestion('how far you dey?');
+  assert.match(greeting, /I'm here/i);
+  assert.doesNotMatch(greeting, /km|ride for now/i);
+
+  const distance = answerBookingQuestion('how far?', { distanceKm: 25, durationSeconds: 3060 });
+  assert.match(distance, /25\.0 km/);
+  assert.match(distance, /51 min/);
+  assert.doesNotMatch(distance, /ride for now/i, 'a distance question is not a timing question');
+});
+
+test('payment answer is accurate: wallet holds the fare, cash only where offered', () => {
+  const pay = answerBookingQuestion('can I pay cash?');
+  assert.match(pay, /wallet/i);
+  assert.match(pay, /cash is offered/i);
+});
+
+test('route-confirmation step says reply yes, price step says send your price', () => {
+  const route = answerBookingQuestion('what time?', { durationSeconds: 600, nextStep: 'route' });
+  assert.match(route, /once you reply \*yes\*/i);
+  assert.match(route, /about 10 min/i);
+});
+
 test('plain chatter and price answers are not treated as questions', () => {
   assert.equal(answerBookingQuestion('hmm wetin be this'), null);
   assert.equal(answerBookingQuestion('two thousand'), null);
