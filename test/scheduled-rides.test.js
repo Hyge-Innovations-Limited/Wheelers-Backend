@@ -113,7 +113,7 @@ test('a search that ends with the app closed says so by push; with the app open 
   await closed.send({ eventType: 'RIDE_BID_TIMEOUT', rideId, riderId });
   assert.deepEqual(closed.pushes.map((p) => p.eventType), ['PUSH_SEND', 'IN_APP_SEND']);
   assert.equal(closed.pushes[0].title, 'No driver accepted your ride');
-  assert.match(closed.pushes[0].body, /You were not charged/);
+  assert.match(closed.pushes[0].body, /Open Wheelers to search again/);
   assert.equal(closed.socket[0].type, 'ride:bid_timeout');
 
   const open = gateway({ online: true });

@@ -826,7 +826,7 @@ async function endTimedOutSearch(
     if (!registry.hasUser(riderId) && !options.alreadyTold) {
       await tellAppRider(deps, riderId, {
         title: endedView?.title ?? 'No driver accepted your ride',
-        body: 'You were not charged. Open Wheelers to search again or change your price.',
+        body: 'Open Wheelers to search again or change your price.',
         type: 'ride:bid_timeout',
         rideId,
         inApp: true,
@@ -2590,7 +2590,7 @@ export async function handleRideEvent(
       if (driverBailed) {
         await tellAppRider(deps, event.riderId, {
           title: 'Your driver cancelled',
-          body: 'You were not charged. We are looking for another driver; open Wheelers to see the offers.',
+          body: 'We are looking for another driver. Open Wheelers to see the offers.',
           type: 'ride:driver_cancelled',
           rideId: event.rideId,
           inApp: true,
