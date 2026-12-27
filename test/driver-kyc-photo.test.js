@@ -86,7 +86,7 @@ test.after(async () => {
 async function newDriver(kycStatus = 'PENDING') {
   const userId = randomUUID();
   await prisma.user.create({ data: { id: userId, privyDid: `test:kyc-photo:${userId}`, role: 'DRIVER', name: 'Test Driver' } });
-  const driver = await prisma.driver.create({ data: { userId, kycStatus } });
+  const driver = await prisma.driver.create({ data: { userId, kycStatus, verifiedPhone: '+234803' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'), phoneVerifiedAt: new Date() } });
   const d = { userId, driverId: driver.id, token: local.createLocalAccessToken(userId, JWT_SECRET) };
   made.push(d);
   return d;
@@ -275,4 +275,14 @@ test('a photo id is only read when it is short and well formed', () => {
   // A key outside this driver's own folder is never accepted, even when signed.
   const elsewhere = kycRoute.photoIdFor(JWT_SECRET, driverId, 'selfie', 'kyc/someone-else/selfie.jpg');
   assert.equal(kycRoute.keyOfPhotoId(JWT_SECRET, driverId, 'selfie', elsewhere), null);
+});
+
+test('no sign-up without a proved phone number: refused before anything is stored, and nothing changes', async () => {
+  const d = await newDriver();
+  const ids = await sentOneByOne(d, 2);
+  await prisma.driver.update({ where: { id: d.driverId }, data: { verifiedPhone: null, phoneVerifiedAt: null } });
+  const r = await call('POST', '/drivers/kyc/submit', { token: d.token, body: { ...ids, ...car, selfieCheck: 'passed', legalName: 'Ada Obi' } });
+  assert.deepEqual([r.status, r.body.code], [400, 'PHONE_NOT_VERIFIED']);
+  assert.equal(await kycOf(d.driverId), 'PENDING');
+  assert.equal(await submission(d.driverId), null);
 });

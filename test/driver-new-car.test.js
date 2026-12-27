@@ -39,7 +39,7 @@ let base;
 async function driver({ kycStatus = 'APPROVED', phone = '08031234567' } = {}) {
   const user = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'DRIVER', name: 'Car Driver', phone } });
   made.users.push(user.id);
-  const row = await prisma.driver.create({ data: { userId: user.id, kycStatus, vehicleMake: 'Toyota', vehicleModel: 'Corolla', vehiclePlate: 'KJA-123-AB', vehicleYear: 2012 } });
+  const row = await prisma.driver.create({ data: { userId: user.id, kycStatus, vehicleMake: 'Toyota', vehicleModel: 'Corolla', vehiclePlate: 'KJA-123-AB', vehicleYear: 2012, ...(phone ? { verifiedPhone: `+234${phone.replace(/^0/, '')}`, phoneVerifiedAt: new Date() } : {}) } });
   return { id: row.id, userId: user.id, token: local.createLocalAccessToken(user.id, SECRET, 3600) };
 }
 

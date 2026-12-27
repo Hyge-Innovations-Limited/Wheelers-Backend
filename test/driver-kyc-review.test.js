@@ -86,7 +86,7 @@ test.after(async () => {
 async function newDriver(kycStatus = 'PENDING') {
   const userId = randomUUID();
   await prisma.user.create({ data: { id: userId, privyDid: `test:kyc-review:${userId}`, role: 'DRIVER', name: 'Test Driver' } });
-  const driver = await prisma.driver.create({ data: { userId, kycStatus } });
+  const driver = await prisma.driver.create({ data: { userId, kycStatus, verifiedPhone: '+234803' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'), phoneVerifiedAt: new Date() } });
   const d = { userId, driverId: driver.id, token: local.createLocalAccessToken(userId, JWT_SECRET) };
   made.push(d);
   return d;

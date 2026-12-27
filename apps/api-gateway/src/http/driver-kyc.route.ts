@@ -283,6 +283,12 @@ export async function handleDriverKycSubmitRoute(
     sendJson(res, 409, ALREADY_APPROVED);
     return;
   }
+  // No sign-up without a number the driver has proved (Timi, 28 Dec 2026): an old app, or a call straight to the
+  // server, cannot skip it.
+  if (!driver.verifiedPhone || !driver.phoneVerifiedAt) {
+    sendJson(res, 400, { error: 'Verify your phone number first, then send your sign-up again.', code: 'PHONE_NOT_VERIFIED' });
+    return;
+  }
 
   try {
     const rawBody = await readJsonBody(req);

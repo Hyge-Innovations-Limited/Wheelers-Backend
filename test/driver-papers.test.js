@@ -323,7 +323,7 @@ test('a new driver\'s name and licence details go in with the application; an ol
   const application = { ninImage: jpeg(), licenceImage: jpeg(), selfieImage: jpeg(), vehicleImages: Array.from({ length: 7 }, () => jpeg(600)), vehicleMake: 'Toyota', vehicleModel: 'Corolla', vehiclePlate: 'LAG-123-XY', vehicleYear: 2015 };
   const fresh = async () => {
     const d = await driver();
-    await prisma.driver.update({ where: { id: d.id }, data: { kycStatus: 'PENDING' } });
+    await prisma.driver.update({ where: { id: d.id }, data: { kycStatus: 'PENDING', verifiedPhone: '+2348039990000', phoneVerifiedAt: new Date() } });
     return d;
   };
 
@@ -406,7 +406,7 @@ test('a driver with no name on their account takes the name on their licence; on
   const { randomUUID } = require('node:crypto');
   const make = async (name) => {
     const user = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'DRIVER', name, username: `t${randomUUID().slice(0, 8)}` } });
-    const driver = await prisma.driver.create({ data: { userId: user.id } });
+    const driver = await prisma.driver.create({ data: { userId: user.id, verifiedPhone: '+234803' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'), phoneVerifiedAt: new Date() } });
     return { user, driver };
   };
   const nameless = await make(null);
