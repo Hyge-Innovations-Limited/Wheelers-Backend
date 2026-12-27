@@ -215,7 +215,7 @@ async function handleStart(req: IncomingMessage, res: ServerResponse, deps: Driv
   // One driver has proved this number: that is who this is. None, or more than one (old data): they pick their
   // account next (Google, Apple or email), and the number goes on it.
   const owners = await prisma.driver.findMany({
-    where: { verifiedPhone: phone, phoneVerifiedAt: { not: null } },
+    where: { verifiedPhone: phone, phoneVerifiedAt: { not: null }, user: LIVE_ACCOUNT },
     select: { userId: true },
     take: 2,
   });
@@ -245,6 +245,9 @@ async function handleStart(req: IncomingMessage, res: ServerResponse, deps: Driv
   sendJson(res, 200, { signedIn: false, proof, phone, expiresInMinutes: PROOF_TTL_SECONDS / 60 });
 }
 
+/** A deleted account keeps its driver row (and number) but is nobody's any more: never signed in to, never in the way. */
+const LIVE_ACCOUNT = { NOT: { privyDid: { startsWith: 'deleted:' } } };
+
 /** Signed in after proving the number: it goes on this driver as verified. */
 async function handleClaim(req: IncomingMessage, res: ServerResponse, deps: DriverPhoneDeps): Promise<void> {
   if (req.method !== 'POST') { sendJson(res, 405, { error: 'Method not allowed' }); return; }
@@ -260,7 +263,7 @@ async function handleClaim(req: IncomingMessage, res: ServerResponse, deps: Driv
     sendJson(res, 400, { error: 'Your number check has expired. Enter your number again.', code: 'PROOF_EXPIRED' });
     return;
   }
-  const taken = await prisma.driver.findFirst({ where: { verifiedPhone: phone, userId: { not: userId } }, select: { id: true } });
+  const taken = await prisma.driver.findFirst({ where: { verifiedPhone: phone, userId: { not: userId }, user: LIVE_ACCOUNT }, select: { id: true } });
   if (taken) {
     await deps.redisClient.del(startKey.proof(proof));
     sendJson(res, 409, { error: 'That number is already verified on another driver account. Use a different number.', code: 'PHONE_TAKEN' });

@@ -133,6 +133,17 @@ test('two drivers on one number (old data): nobody is signed in, they pick their
   assert.ok(right.body.proof);
 });
 
+test('a deleted account is never signed in to by its old number, and does not keep the number from a new account', async () => {
+  const number = freshNumber();
+  const gone = await driver(nigerianMobile(number));
+  await prisma.user.update({ where: { id: gone.userId }, data: { privyDid: `deleted:${gone.userId}:1`, name: 'Deleted User', phone: null } });
+  await start(number);
+  const right = await check(number, lastCode());
+  assert.equal(right.body.signedIn, false, 'not into the deleted account');
+  const fresh = await driver();
+  assert.deepEqual((await claim(fresh, right.body.proof)).body, { verified: true, phone: nigerianMobile(number) });
+});
+
 test('a number proved on another driver cannot be claimed; a proof expires after 30 minutes; junk proofs are refused', async () => {
   const number = freshNumber();
   await start(number);
