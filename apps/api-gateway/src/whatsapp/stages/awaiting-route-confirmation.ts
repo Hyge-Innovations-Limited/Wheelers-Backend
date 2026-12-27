@@ -1,7 +1,8 @@
 import { clearBookingStage, clearPendingRoute, getPendingRoute, setActiveRide, setBookingStage, storeLastRoute, storePendingRoute, storeWhatsappRide } from '../../whatsapp-flows/bid-state';
 import { isCancelCommand, isEditDestinationCommand, isEditPickupCommand, parseCounterOffer } from '../../whatsapp/parse';
 import { appendWhatsappConversation } from '../../LLM/conversation-store';
-import { sendMetaReply } from '../../whatsapp/send';
+import { replyAndLog, sendMetaReply } from '../../whatsapp/send';
+import { answerBookingQuestion } from '../booking-questions';
 import { geocodeAddress } from '../../LLM/geocoding';
 import { TIMED_OUT_REPLY, planRouteSafe } from '../../whatsapp/trip';
 import { randomUUID } from 'crypto';
@@ -70,6 +71,15 @@ export async function awaitingRouteConfirmation(ctx: StageContext): Promise<bool
           { role: 'assistant', content: reply },
         ]);
         await sendMetaReply(deps, phone, reply);
+        return true;
+      }
+
+      // A question about the ride ("is it private?", "what time?") gets a
+      // real answer instead of being geocoded as a place.
+      const answerQuestion = answerBookingQuestion(answer, { durationSeconds: pendingRoute.durationSeconds });
+      if (answerQuestion) {
+        await replyAndLog(deps, phone, incomingMessage,
+          `${answerQuestion}\n\nReply *yes* to find a driver, or send a corrected price or address.`);
         return true;
       }
 

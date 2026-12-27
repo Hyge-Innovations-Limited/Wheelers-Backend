@@ -7,6 +7,7 @@ import { appendWhatsappConversation, getWhatsappConversation } from '../../LLM/c
 import { replyAndLog, sendFloorNudge, sendMetaReply } from '../../whatsapp/send';
 import { bookingIntentGroq, replyWithWayOut, takePickedPlace } from '../../whatsapp/places';
 import { classifyBookingIntent } from '../../LLM/booking-intent';
+import { answerBookingQuestion } from '../booking-questions';
 import { publishWhatsappRide } from '../../rides/whatsapp-ride.service';
 import type { StageContext } from '../stage-context';
 
@@ -144,6 +145,17 @@ export async function awaitingPrice(ctx: StageContext): Promise<boolean> {
           await replyAndLog(deps, phone, incomingMessage,
             `Almost there. What's your price?\n\n${pricePrompt}\n\nReply *${pendingRoute.suggestedFareNgn.toLocaleString()}* to go with the suggested price.`);
           return true;
+        }
+
+        // A question about the ride ("is it private?", "what time?") gets a
+        // real answer, then the price prompt again — not "sorry, send a price".
+        if (wanted.intent === 'other' || wanted.intent === 'help' || wanted.intent === 'answer') {
+          const answer = answerBookingQuestion(incomingMessage, { durationSeconds: pendingRoute.durationSeconds, nextStep: 'price' });
+          if (answer) {
+            await replyAndLog(deps, phone, incomingMessage,
+              `${answer}\n\nWhat's your price for this ride? Send it in numbers, e.g. *${pendingRoute.suggestedFareNgn.toLocaleString()}*.\n\n${pricePrompt}`);
+            return true;
+          }
         }
 
         if (wanted.intent === 'answer') {

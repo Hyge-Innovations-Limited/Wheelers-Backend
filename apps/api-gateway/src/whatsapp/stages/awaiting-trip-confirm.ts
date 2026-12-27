@@ -5,6 +5,7 @@ import { CANCELLATION_REASON_PROMPT, extractEditAddress, isAffirmativeReply, isC
 import { bookingIntentGroq, takePickedPlace } from '../../whatsapp/places';
 import { appendWhatsappConversation, getWhatsappConversation } from '../../LLM/conversation-store';
 import { classifyBookingIntent } from '../../LLM/booking-intent';
+import { answerBookingQuestion } from '../booking-questions';
 import type { StageContext } from '../stage-context';
 
 /** The awaitingTripConfirm stage of the chat, carved out of handleIncomingMetaMessage. Returns true when it answered the message. */
@@ -114,6 +115,16 @@ export async function awaitingTripConfirm(ctx: StageContext): Promise<boolean> {
     if (wanted.intent === 'restart') {
       await startBookingOver(deps, user, phone, incomingMessage);
       return true;
+    }
+
+    // A question about the ride ("is it private?", "what time?") deserves an
+    // answer, not the same card again with "I did not catch that".
+    if (wanted.intent === 'other' || wanted.intent === 'help') {
+      const answer = answerBookingQuestion(incomingMessage, { durationSeconds: trip.durationSeconds });
+      if (answer) {
+        await replyAndLog(deps, phone, incomingMessage, `${answer}\n\nReply *yes* to confirm the trip shown, or tell me what to change.`);
+        return true;
+      }
     }
 
     // Anything else: the trip again, with the three things they can do.

@@ -1445,6 +1445,18 @@ test('"I did not catch that" shows the trip again — and an unsure model never 
   assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm', 'not moved on to the price');
 });
 
+test('questions at the trip card get real answers, and the trip stays ready to confirm', async () => {
+  const { redis, deps, sent, who, user } = await riderAtTripCard({ intent: () => ({ intent: 'other', address: null }) });
+  await say(deps, who, 'Is it a private vehicle to take two people??');
+  assert.match(textOf(last(sent)), /private ride/i);
+  assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm');
+  await say(deps, who, 'And what time??');
+  assert.match(textOf(last(sent)), /ride for now/i);
+  assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_trip_confirm');
+  await say(deps, who, 'yes');
+  assert.equal(await bidState.getBookingStage(redis, user.id), 'awaiting_price');
+});
+
 /* ── the trip FORM: one card, one button — confirm, edit and stops inside it ── */
 
 const { handleEditTripFlow } = require('../apps/api-gateway/dist/whatsapp-flows/edit-trip-flow.js');
