@@ -1773,10 +1773,14 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   let indriveBandNgn: number | null = null;
   if (settings.indriveBandBelowPercent !== null && settings.indriveBandAbovePercent !== null && distanceKm > 0) {
     indriveBandNgn = Math.round(indriveBandTripNgn(distanceKm, factors.durationSeconds, factors.at ?? new Date(), settings) * areaFactor * lift);
-    const lowNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(indriveBandNgn * (1 - settings.indriveBandBelowPercent / 100), FARE_ROUNDING_INCREMENT));
+    // The long raise moves the band up with it (Timi, 28 Dec 2026: "change the code so the band skips 25km+"):
+    // where long trips are raised, the band never pulls them back, so they show the raise over today's price.
+    // No long raise: a factor of 1, the band exactly as before.
+    const bandRaise = longRaiseFactor(distanceKm, settings);
+    const lowNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(indriveBandNgn * (1 - settings.indriveBandBelowPercent / 100) * bandRaise, FARE_ROUNDING_INCREMENT));
     const highNgn = !settings.indriveBandCuts || indriveBandOnlyLifts(distanceKm, settings)
       ? Infinity
-      : Math.max(lowNgn, roundDownToIncrement(indriveBandNgn * (1 + settings.indriveBandAbovePercent / 100), FARE_ROUNDING_INCREMENT));
+      : Math.max(lowNgn, roundDownToIncrement(indriveBandNgn * (1 + settings.indriveBandAbovePercent / 100) * bandRaise, FARE_ROUNDING_INCREMENT));
     const outerTopNgn = settings.outerCapNgn !== null && underOuterCap(settings, factors.origin, factors.destination)
       ? roundUpToIncrement(round2(Math.max(MIN_FARE_NGN, roundUpToIncrement(settings.outerCapNgn * RECOMMENDED_FACTOR, FARE_ROUNDING_INCREMENT)) * raise), FARE_ROUNDING_INCREMENT)
       : Infinity;

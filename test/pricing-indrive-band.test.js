@@ -82,7 +82,7 @@ test('on (Timi: "band should be higher than today", "-4% the lowest"): never und
       const p = price(band, km, min, { at });
       assert.ok(p.suggestedFareNgn >= before.suggestedFareNgn, `${km} km: ₦${p.suggestedFareNgn}, today ₦${before.suggestedFareNgn}`);
       if (km >= 4.1) assert.ok(p.suggestedFareNgn >= p.indriveBandNgn * 0.96, `${km} km: ₦${p.suggestedFareNgn} against inDrive ₦${p.indriveBandNgn}`);
-      if (p.suggestedFareNgn > before.suggestedFareNgn) { lifted += 1; assert.equal(p.setBy, 'indrive-band'); assert.ok(p.suggestedFareNgn <= p.indriveBandNgn * 0.96 + 50); } else assert.equal(p.setBy, before.setBy);
+      if (p.suggestedFareNgn > before.suggestedFareNgn) { lifted += 1; assert.equal(p.setBy, 'indrive-band'); assert.ok(p.suggestedFareNgn <= p.indriveBandNgn * config.longRaiseFactor(km, config.getPricingSettings()) * 0.96 + 50); } else assert.equal(p.setBy, before.setBy);
       assert.ok(p.minOfferNgn <= p.suggestedFareNgn && p.maxOfferNgn >= p.suggestedFareNgn);
     }
   }
@@ -96,7 +96,8 @@ test('with cut: every trip from the shortest in the table shows between 4% under
       const before = price(live, km, min, { at });
       const p = price({ ...band, indriveBandCuts: true }, km, min, { at });
       assert.ok(p.indriveBandNgn > 0);
-      const ratio = p.suggestedFareNgn / p.indriveBandNgn;
+      // The band moves up with the long raise (Timi, 28 Dec 2026), so it is measured against inDrive raised the same.
+      const ratio = p.suggestedFareNgn / (p.indriveBandNgn * config.longRaiseFactor(km, config.getPricingSettings()));
       assert.ok(ratio >= 0.96 && ratio <= 1.08, `${km} km: ₦${p.suggestedFareNgn} against inDrive ₦${p.indriveBandNgn}`);
       assert.equal(p.suggestedFareNgn % 50, 0);
       assert.ok(p.minOfferNgn <= p.suggestedFareNgn && p.maxOfferNgn >= p.suggestedFareNgn);
@@ -104,6 +105,13 @@ test('with cut: every trip from the shortest in the table shows between 4% under
       if (p.suggestedFareNgn < before.suggestedFareNgn) lowered += 1;
       if (p.suggestedFareNgn !== before.suggestedFareNgn) assert.equal(p.setBy, 'indrive-band');
       else assert.equal(p.setBy, before.setBy);
+    }
+  }
+  // The long raise (25% from 10 km here) moves the band up with it, so here it only lifts; with no long raise the cut
+  // still brings trips made dear another way (the general raise) down to inDrive.
+  for (const at of [monday, rush]) {
+    for (const [km, min] of TRIPS.filter(([km]) => km >= 4.1)) {
+      if (price({ ...band, indriveBandCuts: true, longRaisePercent: 0, raisePercent: 60 }, km, min, { at }).suggestedFareNgn < price({ ...live, longRaisePercent: 0, raisePercent: 60 }, km, min, { at }).suggestedFareNgn) lowered += 1;
     }
   }
   assert.ok(lifted > 0 && lowered > 0, `both ways: ${lifted} up, ${lowered} down`);
