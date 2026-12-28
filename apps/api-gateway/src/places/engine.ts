@@ -117,6 +117,8 @@ export interface PlaceIndex {
   near(lat: number, lng: number, radiusKm: number, accept?: (p: PlaceHit) => boolean, limit?: number): Array<PlaceHit & { km: number }>;
   /** Bus stops, junctions, markets and other landmarks in an area the words name ("Ikorodu"): the area, and its spots. */
   spotsIn(area: string, limit?: number): { area: PlaceHit | null; spots: Array<PlaceHit & { km: number }> };
+  /** The areas a search names beside other words ("harvesters gbagada" → ["gbagada"]), as plain words. */
+  areasNamed(query: string): string[];
 }
 
 /** Kinds of place a Lagos rider names a pickup by. */
@@ -297,9 +299,29 @@ export function buildPlaceIndex(rows: PlaceRow[]): PlaceIndex {
     return { area, spots: distinct.slice(0, limit) };
   }
 
+  // The areas a search names with other words beside them (rule C's hints): "harvesters gbagada" → gbagada. An area
+  // searched alone is the place wanted, not a hint, so it is not listed (Timi, 28 Dec 2026: TomTom is asked when ours
+  // does not carry the area).
+  function areasNamed(query: string): string[] {
+    const all = tokens(query, true).filter((w) => w !== 'lagos');
+    const core = all.filter((w) => !KIND_OF.has(w));
+    const toks = core.length ? core : all;
+    const named: string[] = [];
+    let taken = 0;
+    for (const f of areasIn(toks)) {
+      if (taken + f.len >= toks.length) continue;
+      const key = toks.slice(f.at, f.at + f.len).join(' ');
+      if (named.some((n) => n.includes(key))) continue;
+      named.push(key);
+      taken += f.len;
+    }
+    return named;
+  }
+
   return {
     size: index.length,
     search,
+    areasNamed,
     byId: (id) => { const i = ids.get(id); return i === undefined ? null : hitOf(index[i]); },
     near,
     spotsIn,

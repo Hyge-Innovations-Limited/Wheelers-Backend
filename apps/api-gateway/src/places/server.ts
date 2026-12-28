@@ -8,7 +8,7 @@ import { buildPlaceIndex, isLandmark, type PlaceIndex, type PlaceRow } from './e
  * so its ~100 MB of places never counts against the gateway, the face-service pattern. Listens on 127.0.0.1 only;
  * the gateway is its one caller (http/places.route.ts).
  *
- *   GET  /search?q=&limit=   → { places, ms }     up to 8; 503 while no places are loaded
+ *   GET  /search?q=&limit=   → { places, areas, ms }   up to 8, and the areas the words name; 503 while none loaded
  *   GET  /place?id=          → { place }          one place by its id, or null
  *   GET  /near?lat=&lng=     → { place, area }    the named place within 60 m, and the area around (4 km)
  *   GET  /spots?q=           → { area, spots }    bus stops, junctions, markets… in the area the words name
@@ -107,7 +107,7 @@ const server = createServer((req, res) => {
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '', 10) || MAX_LIMIT));
     const started = performance.now();
     const places = index.search(q, limit);
-    return send(res, 200, { places, ms: +(performance.now() - started).toFixed(2) });
+    return send(res, 200, { places, areas: index.areasNamed(q), ms: +(performance.now() - started).toFixed(2) });
   })().catch((error) => {
     console.error('[places-service] search failed', { error: error instanceof Error ? error.message : String(error) });
     if (!res.headersSent) send(res, 500, { error: 'search failed' });

@@ -63,6 +63,8 @@ const kmBetween = (a: { lat: number; lng: number }, b: { lat: number; lng: numbe
 const GENERIC_WORDS = new Set(['street', 'road', 'avenue', 'close', 'crescent', 'lane', 'drive', 'estate', 'junction', 'market', 'plaza', 'stop', 'station', 'lagos', 'nigeria']);
 /** Words that say where a place is, not which one ("Ikeja City Mall Lagos State", "opposite UBA"). */
 const WHERE_WORDS = new Set(['state', 'near', 'opposite', 'beside', 'behind', 'before', 'after', 'inside', 'along', 'around', 'close', 'gate', 'area']);
+/** Lower case words, nothing else: "Lekki Phase I" → "lekki phase i". */
+const wordsOf = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const plainName = (name: string) => name.toLowerCase().replace(/^\d+[a-z]?\s+/, '').replace(/^ay/, 'aiy').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
@@ -92,20 +94,31 @@ export async function searchPlaces(
   const rider = near && Number.isFinite(near.lat) && Number.isFinite(near.lng) ? near : undefined;
 
   let ours: Array<FoundPlace & { score?: number }> = [];
+  let areasSaid: string[] = [];
   try {
     for (const w of [forOurs, typing]) {
       if (!w || w.length < 2) continue;
-      const { places } = await askService<{ places?: Array<FoundPlace & { score?: number }> }>(`/search?q=${encodeURIComponent(w)}&limit=8`);
-      if (places?.length) { ours = places; break; }
+      const { places, areas } = await askService<{ places?: Array<FoundPlace & { score?: number }>; areas?: unknown }>(`/search?q=${encodeURIComponent(w)}&limit=8`);
+      if (places?.length) {
+        ours = places;
+        areasSaid = Array.isArray(areas) ? areas.filter((a): a is string => typeof a === 'string' && a.trim().length > 0).map(wordsOf) : [];
+        break;
+      }
     }
   } catch (error) {
     warn('places-service did not answer; trying the backup', error);
   }
 
+  // An area typed that none of ours' first answers is in (Timi, 28 Dec 2026: "harvesters gbagada" gave only
+  // "Harvesters International Christian Center, Bariga"; "ask tomtom when the area isnt on ours").
+  const inArea = (p: { name: string; area: string | null }, a: string) => ` ${wordsOf(`${p.name} ${p.area ?? ''}`)} `.includes(` ${a} `);
+  const areaMissed = areasSaid.length > 0 && !ours.slice(0, 3).some((p) => areasSaid.every((a) => inArea(p, a)));
+
   const key = tomtomKey();
-  // TomTom beside ours: when ours has nothing, or for a house number (TomTom knows streets ours does not name, like
-  // Ayetoro Street in Akoka). Never for a named place ours found, wherever the rider is.
-  const askBackup = key && worthAskingBackup(query) && (ours.length === 0 || house !== null);
+  // TomTom beside ours: when ours has nothing, for a house number (TomTom knows streets ours does not name, like
+  // Ayetoro Street in Akoka), or when ours' answers are not in the area typed. Never for a named place ours found in
+  // the area asked, wherever the rider is.
+  const askBackup = key && worthAskingBackup(query) && (ours.length === 0 || house !== null || areaMissed);
   let backup: FoundPlace[] = [];
   // The words that name the place ("tayo", "joseph" in "9 Tayo Joseph Street"): not kind words, four letters or more.
   const wanted = forOurs.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !GENERIC_WORDS.has(w)).map((w) => plainName(w));
