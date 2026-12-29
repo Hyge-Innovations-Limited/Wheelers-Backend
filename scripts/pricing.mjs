@@ -72,6 +72,7 @@
 //                                            (50, 60, 70, 75 or 80; 70 at first). Higher: more trips lifted, by more
 //   npm run pricing indrive band 4 8 cut [save]   the same, and over 8% above inDrive is brought down too
 //   npm run pricing indrive band figures 4200 425 4   inDrive's figures for the band: base, per km, per minute
+//   npm run pricing indrive band table 4.1:4650 9:8000 [save]   inDrive's price by km for the band, off the sheet (table off: the level's)
 //   npm run pricing outer cap 17000 | off    a trip touching an outer area (not Epe) is never suggested above it
 //   npm run pricing raise 10 | 0             every price up 10%, after every other rule (the minimum and the outer cap
 //                                            included); the lowest offer and the top bid move with it. 0: off
@@ -357,6 +358,7 @@ async function indriveBand() {
   if (words[0] === 'off') {
     return save(() => ({ indriveBandBelowPercent: null, indriveBandAbovePercent: null }), () => "inDrive's band is off: prices are worked out exactly as before it.");
   }
+  if (words[0] === 'table') return indriveBandTable(settings, words.slice(1), saving);
   let change;
   if (words[0] === 'figures') {
     const figures = { baseNgn: number(words[1], 'base'), perKmNgn: number(words[2], 'per km'), perMinuteNgn: number(words[3], 'per minute') };
@@ -398,6 +400,48 @@ async function indriveBand() {
   config.setPricingSettings(settings);
   if (!saving) { console.log(`Nothing saved. To use it: npm run pricing indrive band ${words.join(' ')} save   (back to normal: npm run pricing indrive band off)`); return; }
   return save(() => change, (s) => `inDrive's band is on: ${bandSaid(s)}. Back to normal any time: npm run pricing indrive band off.`);
+}
+
+/**
+ * npm run pricing indrive band table 4.1:4650 9:8000 13.7:9800 16.4:10900 20.6:13300 34.5:18100 [save]
+ * npm run pricing indrive band table off [save]          back to the level's table
+ * inDrive's price by km for the band, read off the sheet (Timi, 29 Dec 2026: "adjust the prices in red and keep those
+ * other 2 competitive"). Shows today's price and the new one at the sheet's trip lengths, 15:00 on a weekday.
+ */
+async function indriveBandTable(settings, words, saving) {
+  let table;
+  if (words[0] === 'off') table = [];
+  else {
+    table = words.map((w) => {
+      const m = /^(\d+(?:\.\d+)?):(\d+)$/.exec(w);
+      if (!m) throw new Error(`Say each point as KM:PRICE, e.g. 9:8000 (not "${w}"): npm run pricing indrive band table 4.1:4650 9:8000 34.5:18100`);
+      return { km: Number(m[1]), priceNgn: Number(m[2]) };
+    });
+    const kept = config.indriveBandTableFrom(table);
+    if (kept.length < 2) throw new Error('Give at least two points: npm run pricing indrive band table 4.1:4650 34.5:18100');
+    const dropped = table.filter((p) => !kept.some((k) => k.km === p.km && k.priceNgn === p.priceNgn));
+    if (dropped.length) throw new Error(`Each point must cost at least the one before it (a longer trip never cheaper): check ${dropped.map((p) => `${p.km}:${p.priceNgn}`).join(' ')}`);
+    table = kept;
+  }
+  const after = config.normalizePricingSettings({ ...settings, indriveBandTable: table });
+  if (after.indriveBandBelowPercent === null) console.log("Note: the band is off, so this table changes no price until it is on (npm run pricing indrive band 4 0 50 cut save).");
+  // The sheet's trips (28 Dec 2026, 15:00): km and minutes.
+  const trips = [[2, 6], [3, 8], [4.1, 10], [6, 13], [9, 17], [13.7, 24], [16.4, 22], [20.6, 32], [25, 42], [34.5, 62], [45, 85]];
+  const day = new Date();
+  while ([0, 6].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1);
+  const at = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 14));
+  const quote = (s, km, min) => { config.setPricingSettings(s); return config.calculateSuggestedFare(km, { durationSeconds: min * 60, trafficRatio: 1, at }); };
+  const pct = (a, b) => `${a >= b ? '+' : ''}${Math.round((a / b - 1) * 100)}%`;
+  console.log(`inDrive's price for the band, by km: ${config.indriveBandTableOf(after).map((p) => `${p.km} km ${naira(p.priceNgn)}`).join(', ')}${table.length ? '' : ` (level ${after.indriveBandLevel})`}`);
+  console.log('A weekday at 15:00, clear road:');
+  console.table(trips.map(([km, min]) => {
+    const was = quote(settings, km, min); const now = quote(after, km, min);
+    return { km, minutes: min, today: naira(was.suggestedFareNgn), now: naira(now.suggestedFareNgn), change: pct(now.suggestedFareNgn, was.suggestedFareNgn), lowestOfferNow: naira(now.minOfferNgn), topBidNow: naira(now.maxOfferNgn) };
+  }));
+  config.setPricingSettings(settings);
+  const again = `npm run pricing indrive band table ${table.length ? table.map((p) => `${p.km}:${p.priceNgn}`).join(' ') : 'off'}`;
+  if (!saving) { console.log(`Nothing saved. To use it: ${again} save   (back to the level's table: npm run pricing indrive band table off save)`); return; }
+  return save(() => ({ indriveBandTable: table }), (s) => `inDrive's band now reads ${s.indriveBandTable.length >= 2 ? 'its own table' : `level ${s.indriveBandLevel}`}: ${config.indriveBandTableOf(s).map((p) => `${p.km} km ${naira(p.priceNgn)}`).join(', ')}. Back: npm run pricing indrive band table off save`);
 }
 
 async function indrive() {
