@@ -170,7 +170,7 @@ export { userDeviceClient, deviceKey, type DeviceReport } from './clients/user-d
 export { groupTripClient, NOT_GROUP_TRIP, type SeatToBook, type BookSeatsResult } from './clients/group-trip.client';
 export { mailBulkClient } from './clients/mail-bulk.client';
 export type { MailPeopleFilter, MailPerson } from './clients/mail-bulk.client';
-export { campaignClient, GEN_Z_FEST_CAMPAIGN, normalizeNgPhone, defaultCampaignWindow } from './clients/campaign.client';
-export type { CampaignStatusName, CampaignChannelStatusName, CampaignAudience, CampaignInput } from './clients/campaign.client';
+export { campaignClient, GEN_Z_FEST_CAMPAIGN, ONLINE_QUEST_CAMPAIGN, CAMPAIGN_PRESETS, reminderSlot, normalizeNgPhone, defaultCampaignWindow } from './clients/campaign.client';
+export type { CampaignStatusName, CampaignChannelStatusName, CampaignAudience, CampaignInput, CampaignRewardKind } from './clients/campaign.client';
 export { computeQuestProgress, campaignDays, lagosDayKey, lagosDayStart, lagosDayEnd, mergeIntervals, dailyOnlineSeconds } from './clients/campaign-progress';
 export type { ShiftInterval, QuestDayProgress, QuestProgress } from './clients/campaign-progress';

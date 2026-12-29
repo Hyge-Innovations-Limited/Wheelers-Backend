@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../prisma';
 import { ensurePlatformWalletId } from './platform-wallet';
-import { computeQuestProgress, lagosDayKey, lagosDayStart, lagosDayEnd, type QuestProgress } from './campaign-progress';
+import { computeQuestProgress, lagosDayKey, lagosDayStart, lagosDayEnd, LAGOS_OFFSET_MS, type QuestProgress } from './campaign-progress';
+import { FEE_CREDIT_ENDS_AT, payFeesWithFeeCreditIn } from './referral-credit';
 
 /**
  * Driver campaigns and their online quest (Gen-Z Fest, 27 Dec 2026).
@@ -18,6 +19,7 @@ import { computeQuestProgress, lagosDayKey, lagosDayStart, lagosDayEnd, type Que
 
 export type CampaignStatusName = 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED';
 export type CampaignChannelStatusName = 'PENDING' | 'QUEUED' | 'SENT' | 'FAILED' | 'SKIPPED';
+export type CampaignRewardKind = 'WALLET' | 'FEE_CREDIT';
 
 export interface CampaignAudience {
   type: 'ALL_DRIVERS' | 'APPROVED_DRIVERS';
@@ -48,6 +50,11 @@ export interface CampaignInput {
   startsAt?: Date;
   endsAt?: Date;
   audience?: CampaignAudience;
+  rewardKind?: CampaignRewardKind;
+  popupEveryOpen?: boolean;
+  reminderEveryHours?: number | null;
+  /** Which ready-made campaign fills what is left out: gen-z-fest (the default) or online-quest. */
+  preset?: string;
 }
 
 export const GEN_Z_FEST_CAMPAIGN = {
@@ -72,7 +79,69 @@ export const GEN_Z_FEST_CAMPAIGN = {
   requiredHours: 6,
   requiredDays: 7,
   audience: { type: 'APPROVED_DRIVERS' as const },
+  windowDays: 7,
+  rewardKind: 'WALLET' as const,
+  popupEveryOpen: false,
+  reminderEveryHours: null,
 } as const;
+
+/**
+ * The online quest (Timi, 29 Dec 2026: "6hr for 7 days staying online getting 3k ... they see quest popup ... send
+ * push notifications always"): 6 hours online on any 7 days of 14, ₦3,000 fee credit, popup on every open, a
+ * reminder push every 3 hours to drivers short of today's hours.
+ */
+export const ONLINE_QUEST_CAMPAIGN = {
+  slug: 'online-quest',
+  name: 'Online quest',
+  pushTitle: 'Earn ₦3,000 fee credit',
+  pushBody: 'Stay online 6 hours a day on any 7 of the next 14 days. Open the app to see your quest.',
+  smsBody: 'Stay online 6 hours a day on any 7 of the next 14 days and get N3,000 fee credit. Open the driver app to see your quest.',
+  inAppTitle: 'Earn ₦3,000 fee credit',
+  inAppBody: 'Stay online 6 hours a day on any 7 of the next 14 days. Your fee credit pays your Wheelers fees.',
+  popupEyebrow: 'NEW QUEST',
+  popupHeadline: 'Earn ₦3,000 fee credit',
+  popupBody: 'Stay online 6 hours a day on any 7 of the next 14 days.',
+  popupSubline: 'Fee credit pays your Wheelers fees.',
+  popupRewardText: '₦3,000 FEE CREDIT',
+  popupQuestText: '6 hours online · any 7 days in 14',
+  popupCtaLabel: 'VIEW MY QUEST',
+  popupDismissLabel: 'Maybe Later',
+  questTitle: '₦3,000 fee credit',
+  questDescription: 'Stay online 6 hours a day on any 7 of these 14 days.',
+  rewardAmountNgn: 3000,
+  requiredHours: 6,
+  requiredDays: 7,
+  audience: { type: 'APPROVED_DRIVERS' as const },
+  windowDays: 14,
+  rewardKind: 'FEE_CREDIT' as const,
+  popupEveryOpen: true,
+  reminderEveryHours: 3,
+} as const;
+
+export const CAMPAIGN_PRESETS = {
+  [GEN_Z_FEST_CAMPAIGN.slug]: GEN_Z_FEST_CAMPAIGN,
+  [ONLINE_QUEST_CAMPAIGN.slug]: ONLINE_QUEST_CAMPAIGN,
+} as const;
+
+/** The first and last Lagos hour a reminder may go out. */
+export const REMINDER_FIRST_HOUR = 8;
+export const REMINDER_LAST_HOUR = 20;
+
+/** The reminder slot "now" falls in ("2026-12-30T11"), or null outside 08:00-20:59 Lagos or off the every-N-hours beat. */
+export function reminderSlot(now: Date, everyHours: number | null | undefined): string | null {
+  if (!everyHours || everyHours <= 0) return null;
+  const lagos = new Date(now.getTime() + LAGOS_OFFSET_MS);
+  const hour = lagos.getUTCHours();
+  if (hour < REMINDER_FIRST_HOUR || hour > REMINDER_LAST_HOUR) return null;
+  if ((hour - REMINDER_FIRST_HOUR) % Math.round(everyHours) !== 0) return null;
+  // Only in the first 30 minutes of the slot hour: a gateway that restarts at 11:50 does not start a late round.
+  if (lagos.getUTCMinutes() >= 30) return null;
+  return `${lagosDayKey(now)}T${String(hour).padStart(2, '0')}`;
+}
+
+function rewardKindOf(value: unknown): CampaignRewardKind {
+  return value === 'FEE_CREDIT' ? 'FEE_CREDIT' : 'WALLET';
+}
 
 const toNumber = (value: Prisma.Decimal | number | string | null | undefined): number =>
   value == null ? 0 : Number(value.toString());
@@ -86,12 +155,16 @@ export function normalizeNgPhone(value: string | null | undefined): string | nul
   return null;
 }
 
-/** Seven Lagos days starting today (or on `startDay`), used when the admin leaves dates blank. */
-export function defaultCampaignWindow(now = new Date()): { startsAt: Date; endsAt: Date } {
+/** `days` Lagos days (seven unless said) starting today, used when the admin leaves dates blank. */
+export function defaultCampaignWindow(now = new Date(), days = 7): { startsAt: Date; endsAt: Date } {
   const today = lagosDayKey(now);
   const start = lagosDayStart(today);
-  const endDay = lagosDayKey(new Date(start.getTime() + 6 * 86_400_000 + 3_600_000));
+  const endDay = lagosDayKey(new Date(start.getTime() + (Math.max(1, Math.round(days)) - 1) * 86_400_000 + 3_600_000));
   return { startsAt: start, endsAt: lagosDayEnd(endDay) };
+}
+
+function cleanReminderHours(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.min(12, Math.round(value)) : null;
 }
 
 function cleanAudience(value: unknown): CampaignAudience {
@@ -111,6 +184,7 @@ interface CampaignRow {
   id: string;
   slug: string;
   questTitle: string;
+  rewardKind?: string | null;
   rewardAmountNgn: number | Prisma.Decimal | string;
   requiredHours: number;
   requiredDays: number;
@@ -154,10 +228,10 @@ export const campaignClient = {
   },
 
   async create(input: CampaignInput, now = new Date()) {
-    const preset = GEN_Z_FEST_CAMPAIGN;
-    const window = defaultCampaignWindow(now);
+    const preset = CAMPAIGN_PRESETS[(input.preset ?? '') as keyof typeof CAMPAIGN_PRESETS] ?? GEN_Z_FEST_CAMPAIGN;
+    const window = defaultCampaignWindow(now, preset.windowDays);
     const startsAt = input.startsAt ?? window.startsAt;
-    const endsAt = input.endsAt ?? (input.startsAt ? new Date(startsAt.getTime() + 7 * 86_400_000 - 1) : window.endsAt);
+    const endsAt = input.endsAt ?? (input.startsAt ? new Date(startsAt.getTime() + preset.windowDays * 86_400_000 - 1) : window.endsAt);
     const slug = (input.slug ?? preset.slug).trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || `campaign-${Date.now()}`;
     const existing = await prisma.campaign.findUnique({ where: { slug } });
     if (existing) {
@@ -190,6 +264,9 @@ export const campaignClient = {
         startsAt,
         endsAt,
         audience: cleanAudience(input.audience ?? preset.audience) as unknown as Prisma.InputJsonValue,
+        rewardKind: rewardKindOf(input.rewardKind ?? preset.rewardKind),
+        popupEveryOpen: input.popupEveryOpen ?? preset.popupEveryOpen,
+        reminderEveryHours: input.reminderEveryHours === undefined ? preset.reminderEveryHours : cleanReminderHours(input.reminderEveryHours),
       },
     });
     return { ...row, rewardAmountNgn: toNumber(row.rewardAmountNgn), audience: audienceOf(row) };
@@ -219,6 +296,9 @@ export const campaignClient = {
     if (input.startsAt) data.startsAt = input.startsAt;
     if (input.endsAt) data.endsAt = input.endsAt;
     if (input.audience) data.audience = cleanAudience(input.audience) as unknown as Prisma.InputJsonValue;
+    if (input.rewardKind) data.rewardKind = rewardKindOf(input.rewardKind);
+    if (typeof input.popupEveryOpen === 'boolean') data.popupEveryOpen = input.popupEveryOpen;
+    if (input.reminderEveryHours !== undefined) data.reminderEveryHours = cleanReminderHours(input.reminderEveryHours);
     const effectiveStartsAt = (data.startsAt as Date | undefined) ?? existing.startsAt;
     const effectiveEndsAt = (data.endsAt as Date | undefined) ?? existing.endsAt;
     if (effectiveEndsAt.getTime() <= effectiveStartsAt.getTime()) {
@@ -479,6 +559,7 @@ export const campaignClient = {
     const amountNgn = toNumber(campaign.rewardAmountNgn);
     const reference = `quest:${campaign.id}:${enrollment.driverId}`;
     try {
+      if (rewardKindOf(campaign.rewardKind) === 'FEE_CREDIT') return await this.payFeeCreditReward(campaign, enrollment, amountNgn, reference, now);
       const paid = await prisma.$transaction(async (tx) => {
         const wallet = await tx.wallet.upsert({
           where: { userId: enrollment.userId },
@@ -541,6 +622,44 @@ export const campaignClient = {
     }
   },
 
+  /**
+   * The bonus as fee credit (Timi, 29 Dec 2026): a FEE_CREDIT row beside the wallet, never in it, spent on the
+   * driver's Wheelers fees like referral fee credit. Claiming the enrollment (PENDING/FAILED to PAID) inside the
+   * same transaction is the lock, and rewardReference is unique: two passes at once give the credit once.
+   * Owing Wheelers from cash trips? The new credit pays that first, as referral fee credit does.
+   */
+  async payFeeCreditReward(
+    campaign: CampaignRow,
+    enrollment: { id: string; driverId: string; userId: string; qualifiedAt?: Date | null },
+    amountNgn: number,
+    reference: string,
+    now: Date,
+  ) {
+    return prisma.$transaction(async (tx) => {
+      const claimed = await tx.campaignEnrollment.updateMany({
+        where: { id: enrollment.id, rewardStatus: { not: 'PAID' } },
+        data: { rewardStatus: 'PAID', rewardPaidAt: now, rewardError: null, rewardReference: reference, qualifiedAt: enrollment.qualifiedAt ?? now },
+      });
+      if (claimed.count === 0) return tx.campaignEnrollment.findUniqueOrThrow({ where: { id: enrollment.id } });
+      await tx.referralCashback.create({
+        data: {
+          userId: enrollment.userId,
+          type: 'FEE_CREDIT',
+          amountNgn,
+          remainingAmountNgn: amountNgn,
+          status: 'AVAILABLE',
+          freezesAt: FEE_CREDIT_ENDS_AT,
+        },
+      });
+      const wallet = await tx.wallet.findUnique({ where: { userId: enrollment.userId }, select: { balanceNgn: true } });
+      const owedNgn = wallet ? -toNumber(wallet.balanceNgn) : 0;
+      if (owedNgn > 0) {
+        await payFeesWithFeeCreditIn(tx, { driverUserId: enrollment.userId, feesNgn: owedNgn, referenceId: reference, now, metadata: { clearedOwed: true, campaignId: campaign.id } });
+      }
+      return tx.campaignEnrollment.findUniqueOrThrow({ where: { id: enrollment.id } });
+    });
+  },
+
   /** Driver-facing quest rows: config, days, progress, reward and popup gate. */
   async driverQuests(driver: { id: string; userId: string }, now = new Date()) {
     const campaigns = await this.activeCampaigns(now);
@@ -592,10 +711,13 @@ export const campaignClient = {
           paidAt: enrollment.rewardPaidAt?.toISOString() ?? null,
           qualifiedAt: enrollment.qualifiedAt?.toISOString() ?? null,
           error: enrollment.rewardStatus === 'FAILED' ? enrollment.rewardError : null,
+          kind: rewardKindOf(campaign.rewardKind),
         },
         popup: {
-          shouldShow: inWindow && !dismissed,
+          // Every open: back each time until the bonus is paid, whatever was dismissed. Otherwise once.
+          shouldShow: campaign.popupEveryOpen ? inWindow && enrollment.rewardStatus !== 'PAID' : inWindow && !dismissed,
           dismissedAt: dismissed?.dismissedAt.toISOString() ?? null,
+          everyOpen: campaign.popupEveryOpen,
         },
       });
     }
@@ -611,12 +733,12 @@ export const campaignClient = {
     campaigns: number;
     synced: number;
     paid: number;
-    newlyPaid: Array<{ userId: string; driverId: string; campaignId: string; campaignSlug: string; campaignName: string; questTitle: string; rewardAmountNgn: number }>;
+    newlyPaid: Array<{ userId: string; driverId: string; campaignId: string; campaignSlug: string; campaignName: string; questTitle: string; rewardAmountNgn: number; rewardKind: CampaignRewardKind }>;
   }> {
     const campaigns = await this.reconcileCampaigns(now);
     let synced = 0;
     let paid = 0;
-    const newlyPaid: Array<{ userId: string; driverId: string; campaignId: string; campaignSlug: string; campaignName: string; questTitle: string; rewardAmountNgn: number }> = [];
+    const newlyPaid: Array<{ userId: string; driverId: string; campaignId: string; campaignSlug: string; campaignName: string; questTitle: string; rewardAmountNgn: number; rewardKind: CampaignRewardKind }> = [];
     for (const campaign of campaigns) {
       const shiftDrivers = await prisma.driverShift.findMany({
         where: {
@@ -645,11 +767,96 @@ export const campaignClient = {
             campaignName: campaign.name,
             questTitle: campaign.questTitle,
             rewardAmountNgn: campaign.rewardAmountNgn,
+            rewardKind: rewardKindOf(campaign.rewardKind),
           });
         }
       }
     }
     return { campaigns: campaigns.length, synced, paid, newlyPaid };
+  },
+
+  /**
+   * Who gets this slot's reminder push (Timi, 29 Dec 2026: "send push notifications always"): drivers in the
+   * audience who can still make today's hours and still win, not yet paid, not on a trip. Each one is claimed with
+   * a unique CampaignReminder row first, so two passes (or two leaders) never push the same driver twice in a slot.
+   */
+  async claimReminders(now = new Date()): Promise<Array<{
+    campaignId: string; campaignSlug: string; userId: string; driverId: string;
+    rewardAmountNgn: number; rewardKind: CampaignRewardKind;
+    onlineTodaySeconds: number; targetSeconds: number; daysQualified: number; requiredDays: number;
+  }>> {
+    const campaigns = (await this.activeCampaigns(now)).filter((c) => reminderSlot(now, c.reminderEveryHours) !== null);
+    const out = [];
+    for (const campaign of campaigns) {
+      const slot = reminderSlot(now, campaign.reminderEveryHours)!;
+      const drivers = await this.audienceDrivers(campaign);
+      if (drivers.length === 0) continue;
+      const ids = drivers.map((d) => d.driverId);
+      const [paid, onTrip, sent, shifts] = await Promise.all([
+        prisma.campaignEnrollment.findMany({ where: { campaignId: campaign.id, rewardStatus: 'PAID' }, select: { driverId: true } }),
+        prisma.ride.findMany({
+          where: { driverId: { in: ids }, status: { in: ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'] } },
+          select: { driverId: true },
+        }),
+        prisma.campaignReminder.findMany({ where: { campaignId: campaign.id, slot }, select: { driverId: true } }),
+        prisma.driverShift.findMany({
+          where: {
+            driverId: { in: ids },
+            startedAt: { lte: campaign.endsAt },
+            OR: [{ endedAt: null }, { endedAt: { gte: campaign.startsAt } }],
+          },
+          select: { driverId: true, startedAt: true, endedAt: true },
+          orderBy: { startedAt: 'asc' },
+        }),
+      ]);
+      const skip = new Set([...paid, ...onTrip, ...sent].map((row) => row.driverId).filter(Boolean) as string[]);
+      const shiftsOf = new Map<string, Array<{ startedAt: Date; endedAt: Date | null }>>();
+      for (const shift of shifts) {
+        const list = shiftsOf.get(shift.driverId) ?? [];
+        list.push(shift);
+        shiftsOf.set(shift.driverId, list);
+      }
+      const today = lagosDayKey(now);
+      const secondsLeftToday = Math.max(0, Math.floor((lagosDayEnd(today).getTime() - now.getTime()) / 1000));
+      const targetSeconds = campaign.requiredHours * 3600;
+      for (const driver of drivers) {
+        if (skip.has(driver.driverId)) continue;
+        const progress = computeQuestProgress({
+          shifts: shiftsOf.get(driver.driverId) ?? [],
+          startsAt: campaign.startsAt,
+          endsAt: campaign.endsAt,
+          requiredHours: campaign.requiredHours,
+          requiredDays: campaign.requiredDays,
+          now,
+        });
+        if (progress.qualified) continue;
+        const todayRow = progress.days.find((d) => d.day === today);
+        if (!todayRow || todayRow.qualified) continue;
+        // Today must still be possible, and so must the quest.
+        if (targetSeconds - todayRow.onlineSeconds > secondsLeftToday) continue;
+        const daysLeft = progress.days.filter((d) => d.day >= today).length;
+        if (progress.daysQualified + daysLeft < campaign.requiredDays) continue;
+        try {
+          await prisma.campaignReminder.create({ data: { campaignId: campaign.id, driverId: driver.driverId, slot } });
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') continue;
+          throw error;
+        }
+        out.push({
+          campaignId: campaign.id,
+          campaignSlug: campaign.slug,
+          userId: driver.userId,
+          driverId: driver.driverId,
+          rewardAmountNgn: campaign.rewardAmountNgn,
+          rewardKind: rewardKindOf(campaign.rewardKind),
+          onlineTodaySeconds: todayRow.onlineSeconds,
+          targetSeconds,
+          daysQualified: progress.daysQualified,
+          requiredDays: campaign.requiredDays,
+        });
+      }
+    }
+    return out;
   },
 
   /** The admin overview: campaign, stats, failures and notification preview. */

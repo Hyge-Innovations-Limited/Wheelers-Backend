@@ -3310,11 +3310,20 @@ model Campaign {
   launchStatus      String         @default("NOT_LAUNCHED")
   launchStartedAt   DateTime?
   launchFinishedAt  DateTime?
+  /// WALLET: the bonus is cash in the wallet (CAMPAIGN_REWARD). FEE_CREDIT: it is fee credit, which pays the
+  /// driver's Wheelers fees (Timi, 29 Dec 2026).
+  rewardKind        String         @default("WALLET")
+  /// The popup comes back every time the driver opens the app, until the bonus is paid; "Maybe Later" only hides it
+  /// until the next open (Timi, 29 Dec 2026).
+  popupEveryOpen    Boolean        @default(false)
+  /// Push reminders every N hours (Lagos 08:00 to 20:00) to drivers short of today's hours. Null: none.
+  reminderEveryHours Int?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
   recipients        CampaignRecipient[]
   enrollments       CampaignEnrollment[]
   dismissals        CampaignPopupDismissal[]
+  reminders         CampaignReminder[]
 
   @@index([status, startsAt, endsAt])
 }
@@ -3377,6 +3386,19 @@ model CampaignDayProgress {
 
   @@unique([enrollmentId, day])
   @@index([day])
+}
+
+/// One reminder push per driver per slot ("2026-12-30T11"): the unique row is the guard against sending twice.
+model CampaignReminder {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  driverId   String
+  slot       String
+  sentAt     DateTime @default(now())
+
+  @@unique([campaignId, driverId, slot])
+  @@index([campaignId, slot])
 }
 
 model CampaignPopupDismissal {

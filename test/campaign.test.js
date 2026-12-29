@@ -230,6 +230,61 @@ test('reward notification tells the driver in-app and on their device', async ()
   assert.deepEqual(events[1].data, { type: 'campaign', slug: 'gen-z-fest', campaignId: 'c1', screen: 'quests' });
 });
 
+test('online quest: fee credit win message never says wallet', async () => {
+  const events = [];
+  await job.notifyRewardPaid(
+    {
+      publisher: { publishNotificationEvent: async (event) => { events.push(event); } },
+      activeDevices: async () => [{ expoPushToken: 'tok' }],
+    },
+    { userId: 'u1', campaignId: 'c1', campaignSlug: 'online-quest', campaignName: 'Online quest', rewardAmountNgn: 3000, rewardKind: 'FEE_CREDIT' },
+  );
+  assert.equal(events[0].title, 'You earned ₦3,000 fee credit! 🎉');
+  assert.equal(events[0].body, 'Quest done. Your ₦3,000 fee credit pays your Wheelers fees.');
+  assert.doesNotMatch(events[1].body, /wallet/);
+});
+
+test('online quest reminders: the every-3-hours beat in Lagos time, first half hour only', () => {
+  const slot = (day, hhmm) => db.reminderSlot(lagos(day, hhmm), 3);
+  assert.equal(slot('2026-12-30', '07:59'), null);
+  assert.equal(slot('2026-12-30', '08:00'), '2026-12-30T08');
+  assert.equal(slot('2026-12-30', '08:29'), '2026-12-30T08');
+  assert.equal(slot('2026-12-30', '08:30'), null);
+  assert.equal(slot('2026-12-30', '09:10'), null);
+  assert.equal(slot('2026-12-30', '11:00'), '2026-12-30T11');
+  assert.equal(slot('2026-12-30', '14:05'), '2026-12-30T14');
+  assert.equal(slot('2026-12-30', '17:05'), '2026-12-30T17');
+  assert.equal(slot('2026-12-30', '20:05'), '2026-12-30T20');
+  assert.equal(slot('2026-12-30', '23:00'), null);
+  assert.equal(slot('2026-12-31', '02:00'), null);
+  assert.equal(db.reminderSlot(lagos('2026-12-30', '11:00'), null), null);
+  assert.equal(db.reminderSlot(lagos('2026-12-30', '11:00'), 0), null);
+});
+
+test('online quest reminder words: what is left today and the days done', () => {
+  const base = { rewardAmountNgn: 3000, rewardKind: 'FEE_CREDIT', targetSeconds: 6 * 3600, requiredDays: 7 };
+  assert.deepEqual(job.questReminderMessage({ ...base, onlineTodaySeconds: 0, daysQualified: 2 }),
+    { title: 'Earn ₦3,000 fee credit', body: 'Go online for 6h today. 2 of 7 days done.' });
+  assert.deepEqual(job.questReminderMessage({ ...base, onlineTodaySeconds: 2 * 3600 - 600, daysQualified: 0 }),
+    { title: 'Earn ₦3,000 fee credit', body: '4h 10m more online today. 0 of 7 days done.' });
+  assert.equal(job.questReminderMessage({ ...base, onlineTodaySeconds: 6 * 3600 - 30, daysQualified: 6 }).body, '1m more online today. 6 of 7 days done.');
+  assert.equal(job.questReminderMessage({ ...base, rewardKind: 'WALLET', onlineTodaySeconds: 0, daysQualified: 0 }).title, 'Earn ₦3,000');
+});
+
+test('online quest preset: the numbers Timi set', () => {
+  const p = db.ONLINE_QUEST_CAMPAIGN;
+  assert.equal(p.requiredHours, 6);
+  assert.equal(p.requiredDays, 7);
+  assert.equal(p.windowDays, 14);
+  assert.equal(p.rewardAmountNgn, 3000);
+  assert.equal(p.rewardKind, 'FEE_CREDIT');
+  assert.equal(p.popupEveryOpen, true);
+  assert.equal(p.reminderEveryHours, 3);
+  assert.equal(db.GEN_Z_FEST_CAMPAIGN.rewardKind, 'WALLET');
+  assert.equal(db.GEN_Z_FEST_CAMPAIGN.popupEveryOpen, false);
+  assert.equal(db.GEN_Z_FEST_CAMPAIGN.reminderEveryHours, null);
+});
+
 test('admin campaigns switch: owners and ticked staff only; support stays out', () => {
   assert.equal(access.switchFor('GET', '/admin/campaigns'), 'campaigns');
   assert.equal(access.switchFor('POST', '/admin/campaigns'), 'campaigns');
@@ -325,7 +380,8 @@ test('server campaign CLI exists and refuses to launch without --confirm', () =>
   assert.match(script, /campaignClient\.launch\(campaign\.id, 'server-cli'\)/);
   assert.match(script, /ALREADY_LAUNCHED/);
   assert.match(script, /Nothing was sent/);
-  assert.match(script, /campaignClient\.create\(\{\}\)/);
+  assert.match(script, /campaignClient\.create\(\{ preset: preset\.slug \}\)/);
+  assert.match(script, /CAMPAIGN_PRESETS\[ref \?\? 'gen-z-fest'\]/);
   const docs = readFileSync(join(root, 'docs/campaign.md'), 'utf8');
   assert.match(docs, /npm run campaign -- launch gen-z-fest --confirm/);
   assert.match(docs, /npm run db:migrate:deploy/);

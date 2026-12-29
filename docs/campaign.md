@@ -87,6 +87,23 @@ npm run campaign -- activate gen-z-fest
   through paired wallet ledger rows under `quest:<campaignId>:<driverId>`.
   Quest progress never gates dispatch, matching or ride acceptance.
 
+## The online quest (29 Dec 2026)
+
+6 hours online a day on any 7 of 14 days pays **₦3,000 fee credit** (not wallet
+cash: it pays the driver's Wheelers fees, and clears what they owe from cash
+trips first). The popup comes back every time the driver opens the app until
+the credit is paid. A reminder push goes every 3 hours (Lagos 08:00, 11:00,
+14:00, 17:00, 20:00) to drivers short of today's hours who can still make today
+and the quest, never during a trip and never twice in a slot.
+
+```bash
+npm run campaign -- create online-quest --activate   # 14 days from today, popup + reminders live
+npm run campaign -- preview online-quest
+npm run campaign -- launch online-quest              # dry run
+npm run campaign -- launch online-quest --confirm    # SMS + push + in-app once
+npm run campaign -- deactivate online-quest          # stops popup and reminders
+```
+
 ## Troubleshooting
 
 ```bash

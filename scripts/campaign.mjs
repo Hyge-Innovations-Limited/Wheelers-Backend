@@ -4,6 +4,10 @@
  *
  *   npm run campaign -- list
  *   npm run campaign -- create [--activate]      create the Gen-Z Fest draft (or show the existing one)
+ *   npm run campaign -- create online-quest [--activate]
+ *                                                the online quest (Timi, 29 Dec 2026): 6 h online on any 7 of
+ *                                                14 days, ₦3,000 fee credit, popup on every open, a reminder
+ *                                                push every 3 hours (Lagos 08:00-20:00) to drivers short of today
  *   npm run campaign -- activate <slug|id>       show popup/quest and allow delivery
  *   npm run campaign -- deactivate <slug|id>     pause popup/quest and delivery
  *   npm run campaign -- preview <slug|id>        exact SMS, push, in-app and popup copy; sends nothing
@@ -22,7 +26,7 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { campaignClient, prisma } = require('@wheleers/db');
+const { campaignClient, CAMPAIGN_PRESETS, prisma } = require('@wheleers/db');
 
 const args = process.argv.slice(2);
 const command = args[0] ?? 'list';
@@ -71,13 +75,19 @@ async function list() {
 }
 
 async function create() {
-  const existing = await campaignClient.findBySlug(campaignClient.GEN_Z_FEST_CAMPAIGN.slug);
+  const preset = CAMPAIGN_PRESETS[ref ?? 'gen-z-fest'];
+  if (!preset) {
+    console.error(`No ready-made campaign "${ref}". Try: ${Object.keys(CAMPAIGN_PRESETS).join(', ')}`);
+    process.exitCode = 1;
+    return;
+  }
+  const existing = await campaignClient.findBySlug(preset.slug);
   let campaign = existing;
   if (existing) {
-    console.log(`Gen-Z Fest already exists: ${existing.id} (${existing.status}).`);
+    console.log(`${preset.name} already exists: ${existing.id} (${existing.status}).`);
   } else {
-    campaign = await campaignClient.create({});
-    console.log(`Created Gen-Z Fest draft: ${campaign.id}`);
+    campaign = await campaignClient.create({ preset: preset.slug });
+    console.log(`Created ${preset.name} draft: ${campaign.id}`);
     console.log(`Window: ${when(campaign.startsAt)} → ${when(campaign.endsAt)}`);
   }
   if (flag('--activate') && campaign.status !== 'ACTIVE') {
@@ -118,7 +128,9 @@ async function preview() {
   console.log(`  [${campaign.popupCtaLabel}]  [${campaign.popupDismissLabel}]`);
   console.log('\nQuest:');
   console.log(`  ${campaign.questTitle}\n  ${campaign.questDescription}`);
-  console.log(`  ${campaign.requiredHours}h online per Lagos day for ${campaign.requiredDays} days · reward ₦${Number(campaign.rewardAmountNgn).toLocaleString('en-NG')}`);
+  console.log(`  ${campaign.requiredHours}h online per Lagos day on ${campaign.requiredDays} days · reward ₦${Number(campaign.rewardAmountNgn).toLocaleString('en-NG')} ${campaign.rewardKind === 'FEE_CREDIT' ? 'fee credit' : 'to the wallet'}`);
+  console.log(`  Popup: ${campaign.popupEveryOpen ? 'every time the app opens, until paid' : 'once'}`);
+  console.log(`  Reminders: ${campaign.reminderEveryHours ? `push every ${campaign.reminderEveryHours} h, Lagos 08:00-20:00, to drivers short of today's hours` : 'none'}`);
   console.log('\nNothing sent.');
 }
 
