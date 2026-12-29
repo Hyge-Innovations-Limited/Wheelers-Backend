@@ -117,7 +117,7 @@ function gateway(redisClient) {
 // ── The reminder steps ──────────────────────────────────────────────────────
 
 test('reminders: every 10 min from an hour out, then 5 and 2; a missed step said once; nothing inside 2 min', () => {
-  assert.equal(dueReminderStep(75, null), null, 'more than an hour out: nothing yet');
+  assert.equal(dueReminderStep(75, 90), null, 'between 90 min and an hour: nothing new');
   assert.equal(dueReminderStep(60, null), 60);
   assert.equal(dueReminderStep(59.5, 60), null, 'the same step is never said twice');
   assert.equal(dueReminderStep(50, 60), 50);
@@ -129,6 +129,21 @@ test('reminders: every 10 min from an hour out, then 5 and 2; a missed step said
   assert.equal(dueReminderStep(2, 5), 2, 'the 2 min one');
   assert.equal(dueReminderStep(1.2, 5), null, 'never inside the last 2 minutes');
   assert.equal(dueReminderStep(1.9, 2), null);
+});
+
+test('drivers from two hours out (29 Dec 2026): 120 and 90 are the driver\'s alone, the rider\'s start at 60', () => {
+  const { driverOnlyReminder } = require('../packages/config/dist/index.js');
+  assert.equal(dueReminderStep(130, null), null, 'more than two hours out: nothing yet');
+  assert.equal(dueReminderStep(120, null), 120);
+  assert.equal(dueReminderStep(100, null), 120, 'booked 100 min before: the 2 h step at once');
+  assert.equal(dueReminderStep(100, 120), null);
+  assert.equal(dueReminderStep(90, 120), 90);
+  assert.equal(dueReminderStep(75, null), 90, 'booked 75 min before: the 90 min step at once');
+  assert.equal(dueReminderStep(60, 90), 60);
+  assert.equal(driverOnlyReminder(120), true);
+  assert.equal(driverOnlyReminder(90), true);
+  assert.equal(driverOnlyReminder(60), false, 'an hour out: both');
+  assert.equal(driverOnlyReminder(10), false);
 });
 
 test('book-ahead rule: on, more than 15 min away, the app or the WhatsApp page; never a group', () => {
@@ -379,6 +394,28 @@ test('reminders to both: one per step, the nearest passed step first, never twic
   assert.equal(wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id).length, 1, 'not again for the same step');
 });
 
+test('two hours out: the driver alone is reminded (driverOnly), offline or not; from an hour the rider too', async () => {
+  const { r } = await bookedRide({ minutes: 119, driverStatus: 'OFFLINE' });
+  const { wire, producer } = tickProducer();
+  await runBookedTick(producer);
+  const two = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id);
+  assert.equal(two.length, 1);
+  assert.equal(two[0].driverOnly, true);
+  assert.equal(two[0].driverOffline, true);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).remindedAtMin, 120);
+  await runBookedTick(producer, new Date(Date.now() + 30 * MIN));
+  const ninety = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id);
+  assert.equal(ninety.length, 2);
+  assert.equal(ninety[1].driverOnly, true);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).remindedAtMin, 90);
+  // An hour out: for both (the driver offline: the ride waits for them, it is not live).
+  await runBookedTick(producer, new Date(Date.now() + 60 * MIN));
+  const hour = wire.filter((e) => e.eventType === 'SCHEDULED_RIDE_REMINDER' && e.rideId === r.id);
+  assert.equal(hour.length, 3);
+  assert.equal(hour[2].driverOnly, undefined);
+  assert.equal((await prisma.ride.findUnique({ where: { id: r.id } })).remindedAtMin, 60);
+});
+
 test('a reminder to a booked driver who is offline says so', async () => {
   const { r } = await bookedRide({ minutes: 40, driverStatus: 'OFFLINE' });
   const { wire, producer } = tickProducer();
@@ -485,6 +522,23 @@ test('the gateway: a reminder reaches both; an offline booked driver is told to 
     assert.equal(toDriver.title, 'Scheduled ride in 40 min');
     assert.equal(toDriver.body, `Go online by ${lagosTime(new Date(at.getTime() - 15 * MIN))} or it will be cancelled.`);
   } finally { await redis.disconnect?.().catch?.(() => {}); }
+});
+
+test('the gateway: a two-hour reminder goes to the driver only, telling an offline driver to come online', async () => {
+  // A stand-in Redis (none on a laptop): every claim succeeds, nothing is stored.
+  const redis = new Proxy({}, { get: (_t, name) => (name === 'then' ? undefined : async () => (String(name).startsWith('setIf') ? true : null)) });
+  const { r, d, riderId, at } = await bookedRide({ minutes: 120, driverStatus: 'OFFLINE' });
+  const { deps, pushes, toApp } = gateway(redis);
+  await handleRideEvent({ eventType: 'SCHEDULED_RIDE_REMINDER', rideId: r.id, riderId, driverId: d.id, driverUserId: d.userId, scheduledFor: at.toISOString(), minutesLeft: 120, live: false, driverOffline: true, driverOnly: true, timestamp: new Date().toISOString() }, deps, new Map());
+  assert.equal(pushes.filter((p) => p.userId === riderId).length, 0, 'the rider hears nothing two hours out');
+  assert.equal(toApp.filter((m) => m.userId === riderId).length, 0);
+  const toDriver = pushes.find((p) => p.userId === d.userId);
+  assert.equal(toDriver.title, 'Scheduled ride in 2 h');
+  assert.match(toDriver.body, new RegExp(`^Go online now\\. Pick up .+ at ${lagosTime(at).replace(/ /g, '\\s')}, .+\\. Not online by ${lagosTime(new Date(at.getTime() - 15 * MIN)).replace(/ /g, '\\s')}: cancelled\\.$`));
+  const { hoursAndMinutes } = require('../apps/api-gateway/dist/kafka/consumer.js');
+  assert.equal(hoursAndMinutes(120), '2 h');
+  assert.equal(hoursAndMinutes(90), '1 h 30 min');
+  assert.equal(hoursAndMinutes(45), '45 min');
 });
 
 test('the gateway: a booked driver not coming, the rider hears their money is back', async () => {

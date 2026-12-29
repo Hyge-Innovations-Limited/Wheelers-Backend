@@ -49,8 +49,18 @@ export function scheduledStartMs(): number {
 /** The booked driver still on another trip this close to pickup: the ride is cancelled and the rider refunded. */
 export const SCHEDULED_BUSY_GIVE_UP_MS = 10 * 60_000;
 
-/** Reminders to both, in minutes before pickup: every 10 min from an hour out, then 5 and 2. */
-export const SCHEDULED_REMINDER_STEPS = [60, 50, 40, 30, 20, 10, 5, 2] as const;
+/**
+ * Reminders, in minutes before pickup: to both every 10 min from an hour out, then 5 and 2. Drivers also from two
+ * hours out (Timi, 29 Dec 2026: "tell them to come online, drivers 2 hrs before, riders an hr before"): 120 and 90
+ * go to the driver only (driverOnlyReminder).
+ */
+export const SCHEDULED_REMINDER_STEPS = [120, 90, 60, 50, 40, 30, 20, 10, 5, 2] as const;
+/** Steps above this many minutes are the driver's alone; the rider's reminders start here. */
+export const SCHEDULED_RIDER_REMINDER_FROM_MIN = 60;
+/** A step only the driver hears (the two-hour "come online" ones). */
+export function driverOnlyReminder(step: number): boolean {
+  return step > SCHEDULED_RIDER_REMINDER_FROM_MIN;
+}
 
 /** Nothing is said inside this many minutes of pickup (a missed step is never sent this late). */
 export const SCHEDULED_REMINDER_LAST_MIN = 2;

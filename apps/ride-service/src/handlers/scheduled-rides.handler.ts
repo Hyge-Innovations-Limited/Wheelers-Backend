@@ -5,6 +5,8 @@ import { TOPICS } from '@wheleers/kafka-schemas';
 import {
   calculateSuggestedFare,
   dueReminderStep,
+  driverOnlyReminder,
+  SCHEDULED_REMINDER_STEPS,
   dueDayReminder,
   lagosTime,
   readTripDetails,
@@ -357,7 +359,9 @@ async function doDispatch(
  *      (RIDE_DRIVER_ASSIGNED: the driver's app opens the trip, the rider gets their code). Its driver offline: it
  *      waits for them until 15 min before (SCHEDULED_GO_LIVE_MS), then cancelled, money back. Still on another
  *      trip: it waits for them, until 10 min before, then the same.
- *   2. Reminders to both: from an hour out every 10 min, then 5 and 2 (SCHEDULED_REMINDER_STEPS), once a step.
+ *   2. Reminders: the driver at 2 h and 90 min ("come online"), then both from an hour out every 10 min, then 5
+ *      and 2 (SCHEDULED_REMINDER_STEPS), once a step. The day reminders (8 PM, 7 AM) go first in a pass, so a 7 AM
+ *      reminder for a 9 AM pickup still reaches the rider when the driver's 2 h step falls on the same minute.
  * Every write is conditional (BOOKED, the step not yet sent), so two passes at once never say anything twice.
  */
 export async function runBookedTick(rideEventsProducer: RideEventsProducer, now: Date = new Date()): Promise<void> {
@@ -367,7 +371,8 @@ export async function runBookedTick(rideEventsProducer: RideEventsProducer, now:
       console.warn('[ride-service:dispatcher] booked ride did not go live this pass', { rideId: ride.id, error: error instanceof Error ? error.message : String(error) }),
     );
   }
-  const soon = await rideClient.findForReminders(new Date(now.getTime() + 61 * 60_000));
+  await runDayReminders(rideEventsProducer, now);
+  const soon = await rideClient.findForReminders(new Date(now.getTime() + (SCHEDULED_REMINDER_STEPS[0] + 1) * 60_000));
   for (const ride of soon) {
     if (!ride.scheduledFor || !ride.driverId || !ride.driver) continue;
     const minutesLeft = (ride.scheduledFor.getTime() - now.getTime()) / 60_000;
@@ -384,10 +389,10 @@ export async function runBookedTick(rideEventsProducer: RideEventsProducer, now:
       minutesLeft: Math.max(1, Math.round(minutesLeft)),
       live: ride.status !== 'BOOKED',
       ...(ride.status === 'BOOKED' && ride.driver.status === 'OFFLINE' ? { driverOffline: true } : {}),
+      ...(driverOnlyReminder(step) ? { driverOnly: true } : {}),
       timestamp: now.toISOString(),
     }).catch((error) => console.warn('[ride-service:dispatcher] reminder not published', { rideId: ride.id, step, error: error instanceof Error ? error.message : String(error) }));
   }
-  await runDayReminders(rideEventsProducer, now);
 }
 
 /** 8 PM the evening before and 7 AM on the day, for rides booked ahead (dueDayReminder). Once each, as the hour's steps. */

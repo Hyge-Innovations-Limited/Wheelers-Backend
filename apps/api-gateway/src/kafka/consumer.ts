@@ -1177,6 +1177,15 @@ async function dayReminder(
   }
 }
 
+/** "2 h", "1 h 30 min", "45 min". */
+export function hoursAndMinutes(minutes: number): string {
+  const total = Math.max(1, Math.round(minutes));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
 /**
  * One reminder step for a ride for later with its driver (from an hour out every 10 min, then 5 and 2). The rider
  * by push (and the app's list); the driver by push. Booked and the driver offline: they are told to be online by
@@ -1197,6 +1206,23 @@ async function onScheduledReminder(deps: StartGatewayConsumerDeps, event: Extrac
 
   if (event.kind) {
     await dayReminder(deps, event, { rideStatus: ride.status, channel: ride.channel, pickupAddress: ride.pickupAddress, clock, driverFirst, riderFirst, car });
+    return;
+  }
+
+  // Two hours and 90 min out (Timi, 29 Dec 2026): the driver alone is told to come online; the rider hears from an hour.
+  if (event.driverOnly) {
+    const goLiveAt = lagosTime(new Date(Date.parse(event.scheduledFor) - SCHEDULED_GO_LIVE_MS));
+    await pushDriver(deps, event.driverUserId, {
+      title: `Scheduled ride in ${hoursAndMinutes(m)}`,
+      body: event.driverOffline
+        ? `Go online now. Pick up ${riderFirst} at ${clock}, ${ride.pickupAddress}. Not online by ${goLiveAt}: cancelled.`
+        : `Stay online. Pick up ${riderFirst} at ${clock}, ${ride.pickupAddress}.`,
+      type: 'ride:scheduled_reminder',
+      rideId: event.rideId,
+      generation: `reminder:${m}`,
+      extra: { live: event.live ? 'true' : 'false' },
+    });
+    void deps.registry.sendToUser(event.driverUserId, 'ride:scheduled_reminder', { rideId: event.rideId, minutesLeft: m, scheduledFor: event.scheduledFor, live: event.live });
     return;
   }
 
