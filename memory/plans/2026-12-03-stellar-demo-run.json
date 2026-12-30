@@ -1,0 +1,316 @@
+{
+ "at": "2026-12-03T13:00:09.828Z",
+ "network": "Stellar Testnet",
+ "relayer": true,
+ "contracts": {
+  "escrow": {
+   "id": "CBYJLF4MQMJ5F5AC6X2V4AGSOJZBXTCVW5UUO2E6FFYFRFCPMIK7H7P3",
+   "wasmHash": "84f0d3ed04ebff2592aae792940b9c4711db384314d86215dd4959ebc755d75c",
+   "deployTxs": [
+    "ec29a70ef2d8258a4c3a581f4b8731985f4e29611aa5ebef25836ffb4705375e",
+    "58107e03781026fee2ef27da1852cb129c5d055c38a324e8ea2ef3355bca1033"
+   ]
+  },
+  "split": {
+   "id": "CCTXHGQWYTCZQBM32KSCPEY33XUNK224TXBNLRTAM4EYOXKSFIZHOH6C",
+   "wasmHash": "7f330aa61b2551d49dd3a6b101f57f451ae8b9cabf9cb36d7df0b9c5a3315a37",
+   "deployTxs": [
+    "c2bc152ebbb95d36c7258fcd2057c6018967016d326d47e19aae65436211c521",
+    "8509756e983eae8f8859130814975a00be9e0350df78dca0e9d85f5f127a2180"
+   ]
+  },
+  "reputation": {
+   "id": "CD6WIWEQPQUC6VVRIVSNFA5UWUXKL54VQ752IJKTQXEQC2WT3MXP2S5P",
+   "wasmHash": "d464f8eeba62f52431a16cec9a746782d8f5ef3511f9347f79bab5f1c01486c3",
+   "deployTxs": [
+    "cbaaa228072e525af837fb1cb136aa727f514451c0f395ae4fa104c108fe4a3a",
+    "f8615a075546139fa565dcb3c41a70ccb5f361016b4324c5dafaa7c057c1248d"
+   ]
+  }
+ },
+ "usdc": {
+  "code": "USDC",
+  "issuer": "GA6IRM2TI4DEXJ5DHV652JXYNREO3L525OKKQWIOM37LXC6VOC2EZA4L",
+  "note": "a test dollar issued for this run, NOT Circle's test USDC"
+ },
+ "accounts": {
+  "feePayer": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+  "operator": "GCMN5N5WSDN5DZVMLJUYZ2JGQE754MJRM5XGDRF2WOIOCBKX3O4JQZF2",
+  "admin": "GCSEMGQM2PUDSZZREB4IG3IVBCQ6L2Z2TLF6IVZ3OL27UETBSPDFJJA7",
+  "treasury": "GAROLC5WJXDVJZD3ICM6NLUYNHKWDNTL3MMTNGYDC5VAR7IPEXY233HT",
+  "rider": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+  "driver": "GCJKERPQVME53ZULW6XA7J4SMS2F7Z2UMI4HEVYHJ667ZVD5QLFGJZ4C",
+  "fleetOwner": "GDP6UGA7KMX6U6PBS5THKKVSVWZNKHACOFDS6RJEY3NPV7ICA4UES6O2",
+  "agent": "GCLKDLOBP4FWNBKV3BYKKBHAP5GL4PXHCSFV7WIDYECERZIEYOZ6KLGP"
+ },
+ "held": {
+  "rider": "0 XLM, 3/3 reserves carried",
+  "driver": "0 XLM, 3/3 reserves carried",
+  "fleet": "0 XLM, 3/3 reserves carried",
+  "agent": "0 XLM, 3/3 reserves carried"
+ },
+ "shares": {
+  "driverPercent": 75,
+  "fleetOwnerPercent": 20,
+  "agentPercent": 5,
+  "setTx": "37645cb400ea1507094fd2b5c95b0a4bf0964db2e9201db5f8b2a5c233676bec"
+ },
+ "tripReleased": {
+  "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+  "fare": "4.41",
+  "toDriver": "2.73",
+  "toFleetOwner": "0.73",
+  "toAgent": "0.18",
+  "toWheelers": "0.77",
+  "txs": [
+   {
+    "call": "lock",
+    "hash": "a62b04a2b133c133aeaf00b5301de58fe84df404b1e72e99c7661b4bafaee699",
+    "feeXlm": 0.0707774
+   },
+   {
+    "call": "arrive",
+    "hash": "e76385857c4934af1decffde8ac201bdd4510fe58d797579807b31bf6cf9f549",
+    "feeXlm": 0.0004081
+   },
+   {
+    "call": "start",
+    "hash": "efee26940dd37ca2ca1ed07063c7a5ea912daab1b84bb40f8291bb3c380c2e9e",
+    "feeXlm": 0.0004081
+   },
+   {
+    "call": "release",
+    "hash": "479def1be8c30743628e7170870996c1587a28e3f3ce0774bd1754007d0769c0",
+    "feeXlm": 0.0238039
+   }
+  ]
+ },
+ "tripCancelled": {
+  "tripKey": "c0440788f103de255121caffe12ccf2a23963858fb59d1774a6a17f7d73cfc99",
+  "fare": "2.20",
+  "toRider": "1.76",
+  "feeToDriver": "0.44",
+  "txs": [
+   {
+    "call": "lock",
+    "hash": "de51e57cf0a2875a0b7e7986e09d355fcad9e8c50e0ab9af7dc33e18f97c9f4e",
+    "feeXlm": 0.0497758
+   },
+   {
+    "call": "arrive",
+    "hash": "2a8159c0ad399624c1e9e01fc44b1784b35372cce02be99617e37ff7aea6329d",
+    "feeXlm": 0.0004081
+   },
+   {
+    "call": "cancel_by_rider",
+    "hash": "c14bceb4c070918d64ea18624144f8924d27a4fd3f1eadb4c356cdfb8650136a",
+    "feeXlm": 0.0021506
+   }
+  ]
+ },
+ "driverOnChain": {
+  "trips": 1,
+  "ratings": 1,
+  "stars": 5
+ },
+ "feeLog": [
+  {
+   "kind": "trustline",
+   "hash": "b34e5e7fdb406ea9c15e68c48440bd81dd6fd6e1a0c7e18f0e3c21a55c90a0a5",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.00002,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "take-over",
+   "hash": "ed7ac0ae91db697a33ef3048d8000dbdfa396f909582690efa716f9390424e7b",
+   "account": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+   "tripKey": null,
+   "feeXlm": 0.00006,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "take-over",
+   "hash": "4140a75574ca32983c93db386ac462f52582d6e0b30aeb1ad5a4171cba2da1d1",
+   "account": "GCJKERPQVME53ZULW6XA7J4SMS2F7Z2UMI4HEVYHJ667ZVD5QLFGJZ4C",
+   "tripKey": null,
+   "feeXlm": 0.00006,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "ec29a70ef2d8258a4c3a581f4b8731985f4e29611aa5ebef25836ffb4705375e",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0034066,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "58107e03781026fee2ef27da1852cb129c5d055c38a324e8ea2ef3355bca1033",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0564262,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "c2bc152ebbb95d36c7258fcd2057c6018967016d326d47e19aae65436211c521",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0043632,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "8509756e983eae8f8859130814975a00be9e0350df78dca0e9d85f5f127a2180",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0447049,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "cbaaa228072e525af837fb1cb136aa727f514451c0f395ae4fa104c108fe4a3a",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0019538,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "f8615a075546139fa565dcb3c41a70ccb5f361016b4324c5dafaa7c057c1248d",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0517907,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "open-account",
+   "hash": "a06bce4a7d8ec65fc681d88a1ce96606082cf59b70e52466bd9c18acaed4e83e",
+   "account": "GDP6UGA7KMX6U6PBS5THKKVSVWZNKHACOFDS6RJEY3NPV7ICA4UES6O2",
+   "tripKey": null,
+   "feeXlm": 0.00005,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "open-account",
+   "hash": "e8cd1b489a48612ec2c704b6a9340c48a7047e665a74a7a588b56289b7a3401e",
+   "account": "GCLKDLOBP4FWNBKV3BYKKBHAP5GL4PXHCSFV7WIDYECERZIEYOZ6KLGP",
+   "tripKey": null,
+   "feeXlm": 0.00005,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "host",
+   "hash": "251194814fe933754671407fc68d6bc4d9dead15fb85da80b97954e7721c3595",
+   "account": null,
+   "tripKey": null,
+   "feeXlm": 0.0107265,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "set_split",
+   "hash": "37645cb400ea1507094fd2b5c95b0a4bf0964db2e9201db5f8b2a5c233676bec",
+   "account": "GCJKERPQVME53ZULW6XA7J4SMS2F7Z2UMI4HEVYHJ667ZVD5QLFGJZ4C",
+   "tripKey": null,
+   "feeXlm": 0.0336969,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "lock",
+   "hash": "a62b04a2b133c133aeaf00b5301de58fe84df404b1e72e99c7661b4bafaee699",
+   "account": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0707774,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "arrive",
+   "hash": "e76385857c4934af1decffde8ac201bdd4510fe58d797579807b31bf6cf9f549",
+   "account": null,
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0004081,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "start",
+   "hash": "efee26940dd37ca2ca1ed07063c7a5ea912daab1b84bb40f8291bb3c380c2e9e",
+   "account": null,
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0004081,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "release",
+   "hash": "479def1be8c30743628e7170870996c1587a28e3f3ce0774bd1754007d0769c0",
+   "account": "GCJKERPQVME53ZULW6XA7J4SMS2F7Z2UMI4HEVYHJ667ZVD5QLFGJZ4C",
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0238039,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "lock",
+   "hash": "de51e57cf0a2875a0b7e7986e09d355fcad9e8c50e0ab9af7dc33e18f97c9f4e",
+   "account": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+   "tripKey": "c0440788f103de255121caffe12ccf2a23963858fb59d1774a6a17f7d73cfc99",
+   "feeXlm": 0.0497758,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "arrive",
+   "hash": "2a8159c0ad399624c1e9e01fc44b1784b35372cce02be99617e37ff7aea6329d",
+   "account": null,
+   "tripKey": "c0440788f103de255121caffe12ccf2a23963858fb59d1774a6a17f7d73cfc99",
+   "feeXlm": 0.0004081,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "cancel_by_rider",
+   "hash": "c14bceb4c070918d64ea18624144f8924d27a4fd3f1eadb4c356cdfb8650136a",
+   "account": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+   "tripKey": "c0440788f103de255121caffe12ccf2a23963858fb59d1774a6a17f7d73cfc99",
+   "feeXlm": 0.0021506,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "record",
+   "hash": "b185fa961a878f05299e56fc846d1eeebc35db2f1d48ded6f6cfe251bada3eb4",
+   "account": null,
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0462077,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  },
+  {
+   "kind": "rate",
+   "hash": "df40f0c251b89a4998dd4e86d77973b2f1d400084858332da050a7605ce8d72b",
+   "account": "GDBNC24DDCU6NPWITFV2PE2DJZ7EEDVZ4OJBGP5Y4H3FOQPW6JDFGA6A",
+   "tripKey": "c0da4c8b5bd396f3de1171994a092bcb733f6688134855ea336be8198770db47",
+   "feeXlm": 0.0010308,
+   "paidBy": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+   "status": "PAID"
+  }
+ ]
+}

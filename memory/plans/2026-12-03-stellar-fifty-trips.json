@@ -1,0 +1,1523 @@
+{
+ "at": "2026-12-03T14:31:32.454Z",
+ "started": "2026-12-03T13:50:14.844Z",
+ "network": "Stellar Testnet",
+ "simulated": true,
+ "note": "Fifty trips simulated by Wheelers engineering: test accounts, a test dollar issued for this run (not Circle's test USDC), every transaction real on Testnet.",
+ "contracts": {
+  "escrow": {
+   "id": "CDD47JV6ECV4CJMHHWGLRDG75HNV6IL75R346NNDWY2TAIFWBNLI2QIB",
+   "wasmHash": "84f0d3ed04ebff2592aae792940b9c4711db384314d86215dd4959ebc755d75c"
+  },
+  "split": {
+   "id": "CDYVHBWQFQCVQJA5SITQIRJ57XGOGY474UFOZ7VOQ32OOBPKDHNYIFWO",
+   "wasmHash": "7f330aa61b2551d49dd3a6b101f57f451ae8b9cabf9cb36d7df0b9c5a3315a37"
+  },
+  "reputation": {
+   "id": "CAUG43ZVOTHZVCIA432556GLYNMD6JTFS4QDW6LCP7H5HIL2ERHXE6SM",
+   "wasmHash": "d464f8eeba62f52431a16cec9a746782d8f5ef3511f9347f79bab5f1c01486c3"
+  }
+ },
+ "usdc": {
+  "code": "USDC",
+  "issuer": "GCM24O6S76VD2SDYQ44XFEXD66AWXG4BM7TWELZ76JBWGK7SPGREZPVT"
+ },
+ "accounts": {
+  "feePayer": "GD5BYM2U36SM32VQPYWHVNREHLUZQNP7DGXW7UBB4RGQ46KC52QMW32R",
+  "operator": "GCINCXCOAMIBCZK2XJBDLFJA2FGHRKHYQ76Z46K32HOXXRPCBYMM43UU",
+  "admin": "GCSEWG3YH6P6IHATYKDVRS5JWALMOYNSIQY5OPHS5MFUOXOBNP57APAW",
+  "treasury": "GBF4LFEWUWOCFCIA77477QWI44MF23GD2FQJPTZFGACGZZD343CKNZ6F",
+  "riders": [
+   {
+    "name": "Test rider 1",
+    "key": "GCDVUOL2BNHOVTCOLNMR3HZCWORLTH3NVESRGLUZIGCP52P55LHKOLKN"
+   },
+   {
+    "name": "Test rider 2",
+    "key": "GCXYDSNSP6GTHFUSRELPRFWDPAHSU4HQLXD2EOP3GTJXYHKVVXEYVZ6M"
+   },
+   {
+    "name": "Test rider 3",
+    "key": "GDITFMLXRN2KL6YSLKF6TJCDWEEENXMW7NFJVWFIZLSC4NB2YFMNGNA7"
+   },
+   {
+    "name": "Test rider 4",
+    "key": "GCC5H4TAFGUTVT6Z42NNJX6ZZDXB5MM2W5ACUN5I5BJV62ZV6NCV3T6G"
+   },
+   {
+    "name": "Test rider 5",
+    "key": "GBPU2TXL46CV2DHAPPJOPOKHOKWY3TS2HYPJE6FSGKNQE2XIPEWNS7TS"
+   }
+  ],
+  "drivers": [
+   {
+    "name": "Test driver 1",
+    "key": "GA754WSCMU7CUO3NV722WJPDJW5FUJAYFGLUFTLPRGBOM6KHBVXVYHSX",
+    "shares": {
+     "fleetOwner": "Test fleet owner 1",
+     "fleetPercent": 20,
+     "agentPercent": 5,
+     "setTx": "a5547169db10cb3affe4adb3f67dc77ea59546baa5eea45368ddafa119423c25"
+    }
+   },
+   {
+    "name": "Test driver 2",
+    "key": "GCAPVDTYVSNOTBLLVNIGWZBESRMZN5FHJG7DLDTA2JNJWMEXQOYCANSV",
+    "shares": {
+     "fleetOwner": "Test fleet owner 1",
+     "fleetPercent": 15,
+     "agentPercent": 0,
+     "setTx": "e73f278c4fcca3fcf9c63b2f227442535b92955ae718222a9427dcb4d15e3264"
+    }
+   },
+   {
+    "name": "Test driver 3",
+    "key": "GBOVRRBW22F4KF4RUGIJTHZ3IZM3JHZ3EO7SIYFHZB2GHNKJMHBRRPKO",
+    "shares": {
+     "fleetOwner": "Test fleet owner 2",
+     "fleetPercent": 25,
+     "agentPercent": 5,
+     "setTx": "590dbe926ddc8b5853e734e25e74f53aab3be79033ef2ee66743ed57ae74b707"
+    }
+   },
+   {
+    "name": "Test driver 4",
+    "key": "GAZPESY4IH5SLVSQ5O33ESBKPEPZN6ZM54FLNPQTX6KPX67K5HY2CQCF",
+    "shares": null
+   },
+   {
+    "name": "Test driver 5",
+    "key": "GCQWZBQ4VRFFKNEE4H4MROK653MRNJZEFSOEGQGKZTZC3Z5YUFJF6UMS",
+    "shares": null
+   }
+  ],
+  "partners": [
+   {
+    "name": "Test fleet owner 1",
+    "key": "GDS3K2IWY6Y2C2GW74WTLKUOWXYGTQYMZ2MU5UUHOX5VDXMBYPRL2YCB"
+   },
+   {
+    "name": "Test fleet owner 2",
+    "key": "GAADZJJREDM22TCN34DVJCLBB5VLMPO2M4YSM7Q5SGWAG4E25F7ABDN4"
+   },
+   {
+    "name": "Test agent",
+    "key": "GBHJWG46KNPAVIQ6R6BLUDTDG5U625MFHXP4H3FQQNTUQPC4LZQ2VSMT"
+   }
+  ]
+ },
+ "trips": [
+  {
+   "n": 1,
+   "tripKey": "1f67e54feefffd2bb3f53f526d14fad5d63bec30c93da01fc3f462460d6bc715",
+   "rider": "Test rider 1",
+   "driver": "Test driver 1",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.04",
+   "toFleetOwner": "0.28",
+   "toAgent": "0.07",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "75a8b1594dd435fae348c717192fc4cd598d9b2af50a37b4f23719b780d8b79f",
+    "arrive": "4741f460236d2c5f95890de87caa51ef67a21656a613d159bb7e955d706ea4c1",
+    "start": "f6e2bdaeb7cac183e7617e39ff903e728eda76a006f98b07660ddc8477165e70",
+    "release": "91b5fa8266ccd5b2bd6766660003e335d9670c8c026888dd5fe36bc510199108",
+    "rate": "2765c7efecbe84bcfbe0141252a9a7c03913d57c4b39a5c8ac9870b56b5477a6"
+   }
+  },
+  {
+   "n": 2,
+   "tripKey": "41e5bf5f706b17caafefed26eb6469860070a8eafe86265158d606108b0ebf8b",
+   "rider": "Test rider 2",
+   "driver": "Test driver 2",
+   "fareNgn": "1800",
+   "fare": "1.32",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.80",
+   "toFleetOwner": "0.14",
+   "toAgent": "0.00",
+   "toWheelers": "0.38",
+   "stars": 5,
+   "txs": {
+    "lock": "43fbfcb6755884101e08d1706093241df5f5f8e5e635c0c12a617945e39e693e",
+    "arrive": "78341993be7a22f5a2ae74ef1944bb3148ac2640db621e1d75185cf04ed20cd4",
+    "start": "e0420bd159f603f04129102a8418697fd16f5f15b734c5259864342e4677f91e",
+    "release": "642d6a83d6e82de68a65e117380ad60fd3306befab1380bfca8286c8012e299b",
+    "rate": "ec86c2eccb05288be8ebedc004bb4fed3280c080cc7ff57ef7fd2b75e61270ae"
+   }
+  },
+  {
+   "n": 3,
+   "tripKey": "c42b8139305849d1987dd8ab36302b966a2b3c595538cdc6d6cc8eea70ae2cd2",
+   "rider": "Test rider 3",
+   "driver": "Test driver 3",
+   "fareNgn": "2000",
+   "fare": "1.47",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.75",
+   "toFleetOwner": "0.27",
+   "toAgent": "0.05",
+   "toWheelers": "0.40",
+   "stars": 4,
+   "txs": {
+    "lock": "aacc1eb353f954854ee87e47e1af4e937632a880436223db8c5c9757f7e58f18",
+    "arrive": "72beddeaa222466af3bc699d011ed30678d232b6a72e257cf19570e7f0b8fedf",
+    "start": "b10412d65a44bd15437243abf47231fffde1a341870dfbd03663f26fe9b36f03",
+    "release": "5811e908481aba718430ad93ff5fca5d6bebffb40e87a9fc48cf130819ad4f38",
+    "rate": "56531450516e4637e685551d965df95cd748c30ad1f5c1d5b4d8c1df00ebef97"
+   }
+  },
+  {
+   "n": 4,
+   "tripKey": "9765a066acb8f1a1f45d0dbcded89d3c61450c13c55d5af416a449d83e88a6a3",
+   "rider": "Test rider 4",
+   "driver": "Test driver 4",
+   "fareNgn": "6000",
+   "fare": "4.41",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.64",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.77",
+   "stars": 5,
+   "txs": {
+    "lock": "1a4428326840bb9b9950cbe4e0186c4a11df59860666a9ba1d4d6cd9a50dc539",
+    "arrive": "d329bb1e3c3a4adf7f3aabc3ea761a8cfaf0c4c659775b2a4531de37fe30e342",
+    "start": "b7244b61af683c9a3e6125881a7367031dc6607e16c5f987f96a8a003b923b85",
+    "release": "6dab7daa0339cb6b7df7e913f7549a2825410ddf0a7d159e808c0357025e3e83",
+    "rate": "23be7637b51394c12f7d8b6aa8b375a68b9210114f6b94ae6a72fc9580eb3904"
+   }
+  },
+  {
+   "n": 5,
+   "tripKey": "6892667cdb7a5678f3ddea5bf0c43a254f03876cdfe0a894c9ea20f7c8573523",
+   "rider": "Test rider 5",
+   "driver": "Test driver 5",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": null,
+   "txs": {
+    "lock": "93d667b3f9e9e7d6a6a853b24f7ee75d055a1b8f31b3174d7615e0c7649d0041",
+    "arrive": "76e6abd8ce7fe8d2168fc5c65f04d28b633b11ee9b35aba11abe8cddb007f16d",
+    "start": "48b484f7e30dd18c363d49a4f8a891bafcaa053513063fa8592fd908e007b762",
+    "release": "764de4abaa3e7530165ff528fe57ffeb2960128324240dce542b64749b63579c",
+    "record": "4be2ab5f42cb976357edace7513d94233567053b4db1514d0c7f53704c5fdf02"
+   }
+  },
+  {
+   "n": 6,
+   "tripKey": "6d19599b404795daef1c9bc62f58a1fb34840eea9e05df2e07a3308eac3c68a5",
+   "rider": "Test rider 1",
+   "driver": "Test driver 2",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.28",
+   "toFleetOwner": "0.40",
+   "toAgent": "0.00",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "93e37b71931464e6152b1ee76aede1f8d64b2118fcd984cf746145ad87e322ef",
+    "arrive": "67b03cc9b283ebb48cb582b76159432c5cfc7f7c44bafc93664a148225827dc7",
+    "start": "77d66901f785e39acbc2908ec97cc6b25c4edcfc94f006ceee6840bb60e8d04f",
+    "release": "f497fa2768a25f8963e887a2aea0ace809359e3963850a6ba224252d930144ff",
+    "rate": "6c046eb39cd54256f2efc22922c85ee0e20dfd292f867f843fb23dca76170826"
+   }
+  },
+  {
+   "n": 7,
+   "tripKey": "74840d961042f813b41f0e8ec8a9c644cff2a494b490a99686c2fe7e6fed73a2",
+   "rider": "Test rider 2",
+   "driver": "Test driver 3",
+   "fareNgn": "3000",
+   "fare": "2.20",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.20",
+   "toFleetOwner": "0.43",
+   "toAgent": "0.09",
+   "toWheelers": "0.49",
+   "stars": 5,
+   "txs": {
+    "lock": "ca9a235341502269e8120920214cbcf5c91410c2620d81f9b256f147bc84d5a8",
+    "arrive": "9ddc2e2b80e0ff37526b9f45bcdbcb92d322ccb5cb4abcc5b9e2bc16fe18fc8f",
+    "start": "ffa6c4d870419c0d79c62012207ce865f6a3199178d886595f074a2b72b089ca",
+    "release": "6c73822f1ba049a6872e3ca928ec57e30330af14beb92bdcdc56e677b5c984e5",
+    "rate": "47040fb21624ce75c1ca42b39e39997ff0d17fd0fae82048433c88be94e6af3c"
+   }
+  },
+  {
+   "n": 8,
+   "tripKey": "e7419a6d5713757a9475c077fce9bd09721ea1a290ed8ee1fe4f69adcdd1c43e",
+   "rider": "Test rider 3",
+   "driver": "Test driver 4",
+   "fareNgn": "5500",
+   "fare": "4.04",
+   "status": "CANCELLED",
+   "cancelledBy": "rider",
+   "toRider": "4.04",
+   "toDriver": "0.00",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.00",
+   "stars": null,
+   "txs": {
+    "lock": "cdc95414483dc2f61a74178d8dcfdb14575dbc0ee7367bf86456737679d64fbd",
+    "cancel_by_rider": "24ffa4b8afed9eddfd29ff0ace8383f241c8b68a8fd3a7b40077032ade5c312d"
+   }
+  },
+  {
+   "n": 9,
+   "tripKey": "6bed42a230b9d4ec6e5358cb05e7d6cbbe3ed820b015ad2d3ddd24843dbc87bc",
+   "rider": "Test rider 4",
+   "driver": "Test driver 5",
+   "fareNgn": "6000",
+   "fare": "4.41",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.64",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.77",
+   "stars": 5,
+   "txs": {
+    "lock": "c3de56f97af84b43b622edee9d127e85647a55c7880e06a0b47f97b02a0f8a59",
+    "arrive": "8144b1f7110ab741a02aa59e68e0143d4d4b9a3267812ccd26b269ecacc54865",
+    "start": "aec877ec532f2bd752856286a321f9beef48cec3f1faf1d5c8c922a3218d0929",
+    "release": "d0209ba26241d1a51632786a603e50df74b121f78a0a3bee15acbda19cab6c61",
+    "rate": "a8fa53cc1477eef532aae355817c3a1f20037bd65aca8a68fd0b9d168d2146f7"
+   }
+  },
+  {
+   "n": 10,
+   "tripKey": "2e109ea2c8fb4129e800f90f6eb5aeeabfb3d58a61d1a69dc8997832c0aaca78",
+   "rider": "Test rider 5",
+   "driver": "Test driver 1",
+   "fareNgn": "2800",
+   "fare": "2.06",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.19",
+   "toFleetOwner": "0.32",
+   "toAgent": "0.08",
+   "toWheelers": "0.47",
+   "stars": 5,
+   "txs": {
+    "lock": "9fc858ea47e93dcb3b003102f0061f2e109e965bdb72e061c926d1c1d1f08a64",
+    "arrive": "f0edf5b4cebcb4857d543ffc7bcb394ac29abc849518f832221cbaf442b45ced",
+    "start": "c3e24b815ebf5541dafb33830ae70bad49e39797a3f343067f79740ac25d0b5b",
+    "release": "16c6cff3ad181f5ab894bf383579534be1c10bab577f257247f67713b58f14ec",
+    "rate": "f676eb2375ad59fd9e1fece3968be94a08f8951d62bf3c01c77191f6da58354b"
+   }
+  },
+  {
+   "n": 11,
+   "tripKey": "81db6454d2c1597fc9890f828e8b37f0b284fd86863412ebd254a94fa7d47875",
+   "rider": "Test rider 1",
+   "driver": "Test driver 3",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.87",
+   "toFleetOwner": "0.67",
+   "toAgent": "0.13",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "b3abdc12a304a6dd6de9518c3f9d3b533fb5222cb78a99ad8843bfdef6e143c6",
+    "arrive": "32d16f45968ab1aa90187150e96521ff36c80e254aecc5a4fed93cde39602c5c",
+    "start": "73948a2c799c6b8620e214407f2be0ec8476ab753b0ef67c2b4b0b7d600bd385",
+    "release": "9d09b5389471761fe3192a7dfeec644b23492d7cfbf2b9703a76aefc113b5885",
+    "rate": "ea56e6ebce64db134cb5ce6c2afe81caa727d7064d42cb609a1fa121d7f3b51d"
+   }
+  },
+  {
+   "n": 12,
+   "tripKey": "4209dcc908992b39db5bb6d0c0076ca0f4b651a9374c5cc2d8f60b221e61dc53",
+   "rider": "Test rider 2",
+   "driver": "Test driver 4",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.00",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.67",
+   "stars": 5,
+   "txs": {
+    "lock": "2121c4013d2e0989d5ac7870868778004ff9b806dce6aa5b10337d61aa7c1de7",
+    "arrive": "ecbd6df2e5d03b21d6a737acc3468b124fef00abf7c20503d802d237336bfb9c",
+    "start": "2c281e02b5652d0f2f0494ec5e5d488f9cc8c7c6309da15ce22879d6f732f90d",
+    "release": "00989c2887720fcc832b6516d1a0913ddadda89414539b65460ad25bdf9aadfa",
+    "rate": "2886d42a1201775edf0fe07e594410757b84758b6e9926090f1a039f62a25b75"
+   }
+  },
+  {
+   "n": 13,
+   "tripKey": "1ff648251d5001581094a9714fdb383f9e1177056831a55e23038478ed9a0955",
+   "rider": "Test rider 3",
+   "driver": "Test driver 5",
+   "fareNgn": "2000",
+   "fare": "1.47",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.07",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.40",
+   "stars": 4,
+   "txs": {
+    "lock": "dc10dbf6348a395d0e0bc1036e6f89e85ca0ab3b15959277c8dc393953739574",
+    "arrive": "3cd95485b957828a966fb2465320290f1fc80afca0dc6f46b92df9be8918cf36",
+    "start": "aa93eec83f1b49ca48faff2bbaf3531f4a34f6eeeaa8b3dd93c915186e36b6d8",
+    "release": "6844c092a8b63012171d0375eca5778eef26df053d9ca8070f3f5dd922c4959b",
+    "rate": "13e678cceab559b1195087919b4d4dc6955e191a93f6200b8727ee813878dd3a"
+   }
+  },
+  {
+   "n": 14,
+   "tripKey": "5d3fc4ca20440e905f7660621bbd1ac23fff892dada40933d2104f2c924850bd",
+   "rider": "Test rider 4",
+   "driver": "Test driver 1",
+   "fareNgn": "2300",
+   "fare": "1.69",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.95",
+   "toFleetOwner": "0.25",
+   "toAgent": "0.06",
+   "toWheelers": "0.43",
+   "stars": 5,
+   "txs": {
+    "lock": "801a7a9d48e104df227cf51714034d728c479f0df2a05917bc0ed2349444098c",
+    "arrive": "8b0ad80974f4e518735cd3ef6af3689ce1bd0ead732cf06b9461f80eedc2d665",
+    "start": "2c2c7fedee6fb36246b18cfd81bf82fcf45cb882576db3b4edcf9a1c4a47e5ef",
+    "release": "592bd5b8476fc315059f5b845d802d3d64d5754e383ec7fff9a5e4a2f36b66e4",
+    "rate": "b66660c5ce232c85915c2ffbc881f95c7130e88fa799df7a36184bd7ac941156"
+   }
+  },
+  {
+   "n": 15,
+   "tripKey": "3fe741fd24c1d81ad8bb351fc6ea219ac330f9604615928ae1cf7df3b76d80db",
+   "rider": "Test rider 5",
+   "driver": "Test driver 2",
+   "fareNgn": "6500",
+   "fare": "4.77",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.37",
+   "toFleetOwner": "0.59",
+   "toAgent": "0.00",
+   "toWheelers": "0.81",
+   "stars": null,
+   "txs": {
+    "lock": "2da40b2700ec0bda3de206ea6bbf37137d8434bae79577231377684a6699ca95",
+    "arrive": "136c91cf79c62e3142c77638e2792548043d3456b8de0005819bde4f3612e37c",
+    "start": "827adec6963b879159e3f55b9f0c9b04bdbf98bf3b1d82ab220f2707737467a4",
+    "release": "e6f882072cc373e44c6b0ba78b60bf5aec60c8195963b7e1c2f473f2d2d88c8e",
+    "record": "d1e50e7ea9ad0b6ac6bf5bc4a0fc3827e236668ff6a5c6bec0ce2ca4079ff4ed"
+   }
+  },
+  {
+   "n": 16,
+   "tripKey": "9a6220168e36af5b7976f37efe1ec508d3d301a0eb063da80b8e776c58217c57",
+   "rider": "Test rider 1",
+   "driver": "Test driver 4",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.68",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "f470c0813edc88725ed4cb9ae42c74fb98610726a2a9716a8af4c4caebc21514",
+    "arrive": "4d58a99ef2069e0d922b4797676fffa9f4bed05636a9fbd4a1b09dd94b17150f",
+    "start": "493c6fa3375c09abc1ed33182b0fd1b1f4a35e300d14e58fc151092e53fa6880",
+    "release": "4d718a36a0fea520ff9949f22839e0c4b073e45e144bc2ae2e7aa3964f9e03b5",
+    "rate": "3f5c1b59c2c2c83456db4bfd2aa13174b5649dd45d9d8a2c52dfd3212507f6ec"
+   }
+  },
+  {
+   "n": 17,
+   "tripKey": "fbcdb90c3bcce9d171d1956377c921e212306840695e5f188dcfa133e64a9220",
+   "rider": "Test rider 2",
+   "driver": "Test driver 5",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "8e26433a5758bf30265d85bbea0f3013b1d502127fa10c5512c87e474d6a9d62",
+    "arrive": "b3ce09d752def6df96ea0736d1d59d63eb4a5efcae412657d2da0909688141e4",
+    "start": "fb41f0a84c2a01dee5cc69d85b3a1908e3ad9177d55693f92b3495b8db0da5d9",
+    "release": "47daa4a65a6a32eb2d70cfbf3cefcd89c5eefd4705c9e5be58d5aab5ea68b3cd",
+    "rate": "428a8c13f1d096990c80306c0dbe4526b3d9ffa633edf7c8ec09ff31b987e299"
+   }
+  },
+  {
+   "n": 18,
+   "tripKey": "0f19e619abfb7e5cac99f137dfb9703bf9ef83d3e20812610579558f9717563f",
+   "rider": "Test rider 3",
+   "driver": "Test driver 1",
+   "fareNgn": "5500",
+   "fare": "4.04",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.49",
+   "toFleetOwner": "0.66",
+   "toAgent": "0.17",
+   "toWheelers": "0.72",
+   "stars": 4,
+   "txs": {
+    "lock": "7223ff4d40ec2dfa7a86f158a8e3f6a198c2ff4d6d6b687f8d2bc9ceb485a541",
+    "arrive": "53c4adad573ead0239f11a1a2a36771db31fb819a633d6865346a63beba7367b",
+    "start": "0e1b9d6f232d3c3f240f0443df850d88c4d0d92e1dd86d90d9d6d1c8d37cdf3b",
+    "release": "0894e06a0862bb07de4df17d35993d0e8c80f5d5b936b6c87979b1bc01a0c7e8",
+    "rate": "34cc4dd18d33768639f5d58ffe5c49adeb667955b96e846f074140641b5c9c42"
+   }
+  },
+  {
+   "n": 19,
+   "tripKey": "9ce8d74278df528a39700ef5cf7d28f116c7961ad68b3c8106936aa7cc727a25",
+   "rider": "Test rider 4",
+   "driver": "Test driver 2",
+   "fareNgn": "6000",
+   "fare": "4.41",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.09",
+   "toFleetOwner": "0.55",
+   "toAgent": "0.00",
+   "toWheelers": "0.77",
+   "stars": 5,
+   "txs": {
+    "lock": "36e8740960d9f4379442f482f6fcdc15e589f3d1bf1ba653053edcc99840362b",
+    "arrive": "e018e6e51dac047b5cf00f3bbd7201a374fcde432c58cc0ba50d41329efbbe01",
+    "start": "466597c3d785923ad21b9e0d2c983e1e75781e43b49f3a633b70ed2f20ba2f18",
+    "release": "d115d73a3db2df6f1aef877b6ef2abc04c38e9d3245673dcdc8aab6a17618abb",
+    "rate": "8776ad6c345a961acfaeefc12e029df8ef25255d2a7be08970bb68e376657115"
+   }
+  },
+  {
+   "n": 20,
+   "tripKey": "772631740121544f97632557eb132f6877210b97b77355f048a282eab633f8ce",
+   "rider": "Test rider 5",
+   "driver": "Test driver 3",
+   "fareNgn": "3500",
+   "fare": "2.57",
+   "status": "CANCELLED",
+   "cancelledBy": "rider",
+   "toRider": "2.06",
+   "toDriver": "0.51",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.00",
+   "stars": null,
+   "txs": {
+    "lock": "ed968f4e58359a33daf2b1b7c511adc2fc6156068b2aff8e7606c6634861641d",
+    "arrive": "023969f49ce76001c44347c10cd5c07c07b483ac44f63ba369a5e82a10f50d1d",
+    "cancel_by_rider": "c1703dfc945d73e6b734496e94755dc07935f2959394491e71ff2e07139ea0f6"
+   }
+  },
+  {
+   "n": 21,
+   "tripKey": "3256f24a3715721c3a4ad36f67f1249cc115f90d7409665b24c58d459c22b521",
+   "rider": "Test rider 1",
+   "driver": "Test driver 5",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.68",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "198b8d675934f02f93d915435ad8703b734b79254a9df29a702fd920b7a6b3ff",
+    "arrive": "3df8b74a1900a5f378b8fb40514ef0c06c9e6be0c52ea6ec3f1d2aac3386e68c",
+    "start": "458249a855517b43b280071218f13b402791016eaea4da7fe4bc2cdbeafbbc9b",
+    "release": "e868aa4acdfc9c95534ed78c18f9fc55e5665dec8537f85bdee12f37ff655ed4",
+    "rate": "f16049f01f75dc0e9573d493daa0dc13076cf2af1a9ca8e7e29bdb06acdbeb5d"
+   }
+  },
+  {
+   "n": 22,
+   "tripKey": "8dc6a441aca5684d8334d4d699f2845ae8556e0cf991095b6e48654ebf9fb28d",
+   "rider": "Test rider 2",
+   "driver": "Test driver 1",
+   "fareNgn": "2800",
+   "fare": "2.06",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.19",
+   "toFleetOwner": "0.32",
+   "toAgent": "0.08",
+   "toWheelers": "0.47",
+   "stars": 5,
+   "txs": {
+    "lock": "4f04e713100b72178585eff0ca20520f48c8ba8beb050cc0e598e88041b7f8b1",
+    "arrive": "a326006d32664b62333293799e5e053e8317580ad1277a3b639e66c6971f8268",
+    "start": "2c9155202a4de0b8e8cbf1e2ce8bde39035f32859ca63db04ae98d99bb969ac9",
+    "release": "3e4ee7db9e1ab7644f0fc4bfb597721b93933d4495bb308bc3c4ab4355151a0f",
+    "rate": "30a2c0e9ad22310cef7afb4235a0cfb23ff0b2add7a0bc9b11a32bbe35e2e326"
+   }
+  },
+  {
+   "n": 23,
+   "tripKey": "f440faa421f0e2d375fa295433868f01eaec2499014fca8f8e7485970a2fdb54",
+   "rider": "Test rider 3",
+   "driver": "Test driver 2",
+   "fareNgn": "5500",
+   "fare": "4.04",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.82",
+   "toFleetOwner": "0.50",
+   "toAgent": "0.00",
+   "toWheelers": "0.72",
+   "stars": 4,
+   "txs": {
+    "lock": "9655be229ba094af3d5a3b345be914ce4c6ea4e3929b690330359d2c30528818",
+    "arrive": "8336a9c071b5d056a06961cac13e20e7dc2df5e20e0d8c651ec645fedc8d5b65",
+    "start": "d36b36682d931238e0ef5c466c328c6412640f233e30cb6ea6e4e350d3122aef",
+    "release": "d3d7a2ac07189bd34d1d5f21d6bf3992675ff2aac253cde8bccff88199057752",
+    "rate": "11888a51adbd27fead2d97d17a145e8d80144074ef249b53eee1aa5211579719"
+   }
+  },
+  {
+   "n": 24,
+   "tripKey": "ab2031510cc50fa768ae98afe44cd9da2f3dbe9d30ebc00a8a14d4343b1c5954",
+   "rider": "Test rider 4",
+   "driver": "Test driver 3",
+   "fareNgn": "2300",
+   "fare": "1.69",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.88",
+   "toFleetOwner": "0.32",
+   "toAgent": "0.06",
+   "toWheelers": "0.43",
+   "stars": 5,
+   "txs": {
+    "lock": "00f0a9cd011af78f043dc1d4ff51fed0354c4a41ab378eea3d9b165234c52b1f",
+    "arrive": "63f3e644e3caee5ebdbfaaa732b8441030181c01d186652214864b88d25f6292",
+    "start": "e798f8ff3b5cf2e7fbf167160be670e9c99e0a7e1e6fe6de5e3b09426ce62fc6",
+    "release": "95cd70be4af34ebec848ef9dd1f0925a21c4d1599b06d584fa91c19e9e7a93b8",
+    "rate": "0e0252184c7dca3ba24801e1e3470deed7e1aa5a97a5e2bf62262e56cb194866"
+   }
+  },
+  {
+   "n": 25,
+   "tripKey": "a842e361e20527d087e651e833a7e6c2ae60b92d41a21019e4862f7be5762515",
+   "rider": "Test rider 5",
+   "driver": "Test driver 4",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": null,
+   "txs": {
+    "lock": "4a46078dd02937abc5b65d772add1251c89b4b4d2bc8e27cb8804eeeb4d901e6",
+    "arrive": "9cfd07c542ee67423bfa2c39a4d4caba30639ea5b910b66b1eb0db36d6a8f2a2",
+    "start": "00711d6e86633bf74a993f2eb34cac60455dfdf4551d7099bfbccfb5a128bac9",
+    "release": "0d38e811b8f55210f6a1eb67dd0c24b540a91498c07f80da174aa21143178cee",
+    "record": "4b0813fbebb508415dc8355c4986bcf068d8d86f8662d35e5909b7086b618128"
+   }
+  },
+  {
+   "n": 26,
+   "tripKey": "0ff48f1223c428510177e02058474d4169a048a5e38d9ed5bcc03f95e4aa7e69",
+   "rider": "Test rider 1",
+   "driver": "Test driver 1",
+   "fareNgn": "2800",
+   "fare": "2.06",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.19",
+   "toFleetOwner": "0.32",
+   "toAgent": "0.08",
+   "toWheelers": "0.47",
+   "stars": 5,
+   "txs": {
+    "lock": "390d8bb0e4bf99de84f7d80740f9478bb475037aae6f1c3a2e8df3f7ac46f4fe",
+    "arrive": "b966681424b1f37f99d7c3a9f866c1b3510b561b856fe7033ed65aa2254d3e1f",
+    "start": "74945260b0f2011e7e05b841bbeb6c0bd8171d8a94b861e87b921dcc3833f038",
+    "release": "a87d8f321f72ad7c262d5563af42e3ba11b97ba71008713ac2d7ce9fe5334318",
+    "rate": "d877f569e8df34a457399a45f3c766178416cfb04695c53f7efe613d005c66aa"
+   }
+  },
+  {
+   "n": 27,
+   "tripKey": "a55e7b3fb76a0ba8f2f8336a2dd5e2cd95c29e30507d18fcc735ad1bd998e1c5",
+   "rider": "Test rider 2",
+   "driver": "Test driver 2",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.55",
+   "toFleetOwner": "0.45",
+   "toAgent": "0.00",
+   "toWheelers": "0.67",
+   "stars": 3,
+   "txs": {
+    "lock": "9052a8af6581608390b6529ff12ebcb2ab56c03269021234bc9822146241493d",
+    "arrive": "2ab054c039e416ee53bfa293006ed77fcd367400e83c1134d41d825276a10544",
+    "start": "2f2ce1ffa0abb1fb20a640bb23a2536db9e259d86baf5b46ef44edf738b9f61f",
+    "release": "933ef4cae64e803c5c2466491d19faecbc6ed14a4338ce618818d0aafe165623",
+    "rate": "8d13041847596ffc48fa3a157a87f2e8b3dccd9d85cea4787e469a504ac191e5"
+   }
+  },
+  {
+   "n": 28,
+   "tripKey": "e7b80c55a258286b3d35ca3978b5dacee6c7bdaca39c40b873c03563b7121bce",
+   "rider": "Test rider 3",
+   "driver": "Test driver 3",
+   "fareNgn": "2000",
+   "fare": "1.47",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.75",
+   "toFleetOwner": "0.27",
+   "toAgent": "0.05",
+   "toWheelers": "0.40",
+   "stars": 4,
+   "txs": {
+    "lock": "25988b77f7713e0bcd4409ece97008ce5a239b34ea95225723265ed38fb34af3",
+    "arrive": "d859fb4cbbaf53c8cb72ec983724c4817dd80dff39d5500348a9e45389b0fed9",
+    "start": "04c6c047946b81ed131c797eac5cf8c648c03344fc09d517bb80e247c80ae471",
+    "release": "7022dab34e59b2e1d5a8d30bd98888770c1124cdf79f0ac127afd2127d537dc0",
+    "rate": "28505224c50ce0359337f2eecaa0efe458213c9d3124bf329b68eca3d5b22646"
+   }
+  },
+  {
+   "n": 29,
+   "tripKey": "1d2d3442652b454969c66f66dee4beb83430ff5cf46435fb7c5b1589944bb0b6",
+   "rider": "Test rider 4",
+   "driver": "Test driver 4",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "6fed2e7b6715df09fd3e50c501f091a5d08f7b940ea75a4a6498af1200782f93",
+    "arrive": "529d947633116fc6c93b9720d604ac5e858beb76e02fb29ed6f4a28cfd5a959c",
+    "start": "30105d6abc4974b6cc65e2564a1264f1abdf5af874467a33b5f2d007d80cac2c",
+    "release": "d76feb7c6d1692d4d63748661eaf727067268e7879dccd9b18eb4152d6b0f322",
+    "rate": "af756f5b4ada09e14d2e4c4cd5b4a02571dd00fe5246c6b129aec5d5680d2a09"
+   }
+  },
+  {
+   "n": 30,
+   "tripKey": "5aada2e25e69f5590ff172f742fa8ad59b2760cacb2a651ef1ac655bb3926478",
+   "rider": "Test rider 5",
+   "driver": "Test driver 5",
+   "fareNgn": "6500",
+   "fare": "4.77",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.96",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.81",
+   "stars": 5,
+   "txs": {
+    "lock": "8722f7c528ba4ae4f28813a4be8c4400729eea2d87e0a3b1aa05e538d83229c1",
+    "arrive": "50ef461c6136b136d91e4d2688d52e1ea23db39b3c5e1c6eaff9a6274dcf37ed",
+    "start": "6f9af88b44100cd36a11fbcd7074ec828818377b42e716f42c19bfed04f1b2cd",
+    "release": "59ec8b0ae50b6b79150531fbd12902411a5fa2dfbac2ad4e37218ed8d655781a",
+    "rate": "643c20807398a09db525c6b7f211dcadf8ac26c13cb6b6498a0f3bfbc0b6181f"
+   }
+  },
+  {
+   "n": 31,
+   "tripKey": "b7508c5011a3a4aa84b2a737590bcaf1cf012d99e537bdacddf7cd7908614cc1",
+   "rider": "Test rider 1",
+   "driver": "Test driver 2",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.28",
+   "toFleetOwner": "0.40",
+   "toAgent": "0.00",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "4bec2f4fbae06a0ca9800bed76534664279ba2e0e5c6f2f3ddbbfdc8d2c711d8",
+    "arrive": "064489ca6d57c2b43b13df1559f354216ae5e281fe7c87e2cb63d4c5870bace7",
+    "start": "253a15af1594bee04019a37485d548231711944fc82be1d1727c6bc8722fd9a4",
+    "release": "4abb24eae5de6c8839942b576be2028c042eae1e61b704876d516c2ae6527536",
+    "rate": "5efafbd7acc2a0479efb9e24ee8019e51da5bf86a50d52a95ba62944cd056ec1"
+   }
+  },
+  {
+   "n": 32,
+   "tripKey": "11cf64dcf53e9c99aeb24ab1276370273e9a305522365d2f05b0bd508b5b949a",
+   "rider": "Test rider 2",
+   "driver": "Test driver 3",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "CANCELLED",
+   "cancelledBy": "rider",
+   "toRider": "3.67",
+   "toDriver": "0.00",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.00",
+   "stars": null,
+   "txs": {
+    "lock": "5b3289bce84dc88c31d784505249a96a2ef215daf3c4089744006a1a5c06a57b",
+    "cancel_by_rider": "6275d6e02f78d543ef0019b9a659a43c3798bc246005a65c8b3cf010c796a6ab"
+   }
+  },
+  {
+   "n": 33,
+   "tripKey": "de47dd7af116091ac3027b52e4c5cbd8d725abefa0590d0ceb8682ee41755f09",
+   "rider": "Test rider 3",
+   "driver": "Test driver 4",
+   "fareNgn": "5500",
+   "fare": "4.04",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.32",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.72",
+   "stars": 4,
+   "txs": {
+    "lock": "7e18799620c168427bb38d87ab08d55128b5ad244d290bd1f9d393ac046c20d2",
+    "arrive": "ee5caf9e8155346ef9e512e6f79289dc4955bfaac9bc4f5fa4f5a9ae583535a7",
+    "start": "c3d4cd5b5176bb5d4dd5cdbe8d01bcf481b8e78b85cf9f0336e8209f70fa51c3",
+    "release": "d699ecbfc49d63e3073098017cc3cbb9791ad8a218751436cf01caf4feacd243",
+    "rate": "5581ccfd6d9f7d7bfa01e3cf437c37f36e58213f30bd488cd79b9c14ec6fe1c6"
+   }
+  },
+  {
+   "n": 34,
+   "tripKey": "aafe7e6d7cf831a8d340f382765d4e33fd685d61ce2872d93bb358243f389957",
+   "rider": "Test rider 4",
+   "driver": "Test driver 5",
+   "fareNgn": "2800",
+   "fare": "2.06",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.58",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.47",
+   "stars": 5,
+   "txs": {
+    "lock": "506178dfc177fdf7613ed4e43e39a80129b9c48225e99967f1c9a82f4baaca41",
+    "arrive": "710be1d73ef3746ecaea68a0b8c032116bbf783eb557249d99033fd41e64c352",
+    "start": "0ff98ee5223286b599a030c23808a5c1ea966fd6b0e9d3a46e634b8b48032462",
+    "release": "8c2d278ed0b3aea3adbd24e0e01d00d27a407beceee0f7d5be78d92b63440222",
+    "rate": "35dac6e50c7abc43f7b2d216928dffdaa8b2a39ea655c134b9ca3281ea535729"
+   }
+  },
+  {
+   "n": 35,
+   "tripKey": "66bda1f879d7aee36fd30b3bdb4dcc53e75538c1b3e289bb2e0b9a2a14d11c84",
+   "rider": "Test rider 5",
+   "driver": "Test driver 1",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.04",
+   "toFleetOwner": "0.28",
+   "toAgent": "0.07",
+   "toWheelers": "0.44",
+   "stars": null,
+   "txs": {
+    "lock": "a79720dfa361311cf324b3d50181c032e3ffef9c0ad2cbf194fc31da1213dbd9",
+    "arrive": "713369fcc6e89444cac7cd3f905c05de90a2b2d468c3d780d4db7d40f38b3f4b",
+    "start": "5aa02bed88fa9a2948843698efccbd3d6aac6e6715e4adeb02327e324a930982",
+    "release": "b67345df08bdf34f76ab6e85a2e57fa82e5b7abbe408f2fd8cb3582467297d25",
+    "record": "eab291886ec7e4f5c16cb55c094a20ff8b878b7d12fac6cd65b51065d16da093"
+   }
+  },
+  {
+   "n": 36,
+   "tripKey": "ce140be85e46d7c0679b8272ed08026b4c2d58bea6c25968ad9c16bb81fbd7ea",
+   "rider": "Test rider 1",
+   "driver": "Test driver 3",
+   "fareNgn": "1500",
+   "fare": "1.10",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.52",
+   "toFleetOwner": "0.19",
+   "toAgent": "0.04",
+   "toWheelers": "0.35",
+   "stars": 5,
+   "txs": {
+    "lock": "336ea5f0fde3dfb94cff6b0069c3cf706d59a0372b7f4d46ed0ac630fb5b0e00",
+    "arrive": "12f276de2ea3fb43b199b53337e3e1b1b16eebb082d87918dcee01d41baea662",
+    "start": "4f4c61adfeebb15e04bbee024b38454e72374b68d3a87cb4db7961bb9eb9be8d",
+    "release": "21579a070a5e8577bcc0cdf3581cd82835649aaf9e7fba7967445e59a48a1113",
+    "rate": "7005049b96e43c3388c0c6d4116eba03bc8f2568b93837ec09047a1e7b44d0b7"
+   }
+  },
+  {
+   "n": 37,
+   "tripKey": "0fc23902f8826e6b7c79aafaf492fd9ff0dbd81083d9a9f784135d86f5dc3d87",
+   "rider": "Test rider 2",
+   "driver": "Test driver 4",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "8f49e87937c8b0a6cc37b3705d3c81a424744a049dbeef217e9a0014f02b9aae",
+    "arrive": "87d71b464e5693f21f25de252aa1d097b2adbe652d965b0e22a5f706dfd30924",
+    "start": "6cb5cbbaf676760179d7ca73269bf5f8fa7bad49e4caed438c47a399d5edf484",
+    "release": "2d0236fad2c495827879ead74d5be8c5d0ca475896534bc881be2495b34f8be2",
+    "rate": "5d396dda9adb618cf535860a141b8424fe1ea9165ab38657faaafca651c19766"
+   }
+  },
+  {
+   "n": 38,
+   "tripKey": "07d94b8dca184206e10db456f01bc5b1e506eee80e6aa0eba8e39f6300ec3019",
+   "rider": "Test rider 3",
+   "driver": "Test driver 5",
+   "fareNgn": "2000",
+   "fare": "1.47",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.07",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.40",
+   "stars": 4,
+   "txs": {
+    "lock": "84765b9b0b6ec88b994cd785249751b73dfd2311e7d23ba62750883c7d182c63",
+    "arrive": "42fc475c65924e112bcabaaa27e0c1632c8327ee45d95524209e7058cd624348",
+    "start": "00e2e19cbce9227861330b4ac47c034f0acfba75f466b1ecd42dd0476373dcda",
+    "release": "270fb8ca112bb08702f95b81c88823d9db67d01f364db9dd929efa9aa0d47514",
+    "rate": "6b563ec99c436cccc03ce6ac693ffb407a081e35ac67e5053536a56af299c58c"
+   }
+  },
+  {
+   "n": 39,
+   "tripKey": "dd02ee1ad16ef96a3833e5c94d74a33e10c0a4179934f7a42911e04c24390618",
+   "rider": "Test rider 4",
+   "driver": "Test driver 1",
+   "fareNgn": "2300",
+   "fare": "1.69",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.95",
+   "toFleetOwner": "0.25",
+   "toAgent": "0.06",
+   "toWheelers": "0.43",
+   "stars": 5,
+   "txs": {
+    "lock": "fe81a75a8437a3853436571af6af161bfa75b347338a2637f06854363ea34373",
+    "arrive": "4a4024c36c47a59bd856e8eb723cb2edc7f44761018bf195850d1c86cb15929a",
+    "start": "6d1e0b8446d88528edfa8ccb13370e419b535d281f06e3985eafbea28b6ccd34",
+    "release": "55015f043c2801ab1977374ffa0d35bb60d875d011d2ff2efdeb453af15c8834",
+    "rate": "99339cbbd0a7856bba678c50a6642759ef469cf6cf8f195d9f2b4ac6ae4290d5"
+   }
+  },
+  {
+   "n": 40,
+   "tripKey": "c484325948196cc68424b3544a9b73de88d4b819b9ddf9ddf42592ce69efbc5d",
+   "rider": "Test rider 5",
+   "driver": "Test driver 2",
+   "fareNgn": "6500",
+   "fare": "4.77",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.37",
+   "toFleetOwner": "0.59",
+   "toAgent": "0.00",
+   "toWheelers": "0.81",
+   "stars": 5,
+   "txs": {
+    "lock": "183bcab3f3c86e0e68d9b0ca94563f2c23acf5c8787e0176c214fc2ec44d9bea",
+    "arrive": "0aff5f851ad12615fd131d754fb4b64ccc8620d8d36ffa6fed3dbf1942b545bb",
+    "start": "fdb34fc5d4fc2583a753d98a9ad5f2480fe5e943dd48b23149e7de9989f48126",
+    "release": "cce97488ea26e3199812e8b9b4d3710284c200a4a7950fa0748dc39071ba1458",
+    "rate": "bffc94fb056fc99e58690673d600d5945fd77b0d2c626669bdf6deb11847eac8"
+   }
+  },
+  {
+   "n": 41,
+   "tripKey": "df191fca9d7f0b0f8e8032da437da7f72bdef5f25ecf9e67c72d58be2b28d4f9",
+   "rider": "Test rider 1",
+   "driver": "Test driver 4",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "c9f3d5a8d21af332812e2730bb544c2829a13d6c288ed5bcfadc1c065bac5a4c",
+    "arrive": "411d40a10d7eeb789f711b0ccdca50af3cc7eabac5c25cb8d56e3853e7df7f36",
+    "start": "850d173b46e57af57bc7778d177e02b908f95a47c21b60bac12ebfc18e732cad",
+    "release": "cb9c5f01caf688193f42d82c7dd2d3d9e55305080760acbf1115ca6e8d78538e",
+    "rate": "1c01cb63cbe030d8ffd6e5ac02ec01c0e33bb3d2deb9ad1bb5fb8ba607f7588a"
+   }
+  },
+  {
+   "n": 42,
+   "tripKey": "446459756545765bfb9c484622857690f9aa7439d443f9efcb1e0fff4f0151c5",
+   "rider": "Test rider 2",
+   "driver": "Test driver 5",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.00",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.67",
+   "stars": 5,
+   "txs": {
+    "lock": "8015728d02903a39fb69318711f1e898734e81935596209c6e8f69f089727fc6",
+    "arrive": "fd119a78408ec5bca6808cd1f62a8ff750938f97fd39e760865819c42af60b10",
+    "start": "0369a778ec20e0578d7e4271f589cc97e6146f6f11f9c00bdea444525abbf401",
+    "release": "9151a0452e89bc73b4621ed6efea27914c17424b7e213ba43ebdb2d5b70b8af6",
+    "rate": "82e28be5766467b39644b5097681317e8a8d4c514629d62628fc348cf9ea3fb3"
+   }
+  },
+  {
+   "n": 43,
+   "tripKey": "f38e036af643785deafdbe4883de677f1d88202b4784404d3c686a81148787b2",
+   "rider": "Test rider 3",
+   "driver": "Test driver 1",
+   "fareNgn": "3000",
+   "fare": "2.20",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.28",
+   "toFleetOwner": "0.34",
+   "toAgent": "0.09",
+   "toWheelers": "0.49",
+   "stars": 4,
+   "txs": {
+    "lock": "e6394b391c97b7b80b7160060437812151a0f94186a4be20a4175e844c2f73e0",
+    "arrive": "af1ede0e03ab901c4334fe4c9b1c1f32be20981f26aaa4f2f54b01065207eee0",
+    "start": "75dd29fb514ce8d885766e1184acd640231a1a6cec9b8908e3a5886bf12c16db",
+    "release": "7930626e72ba4b0113697e22094d47d1180b26607cef3910a9e5eb6815fd572d",
+    "rate": "44266399e0b637e31ef4013239afa58e4646557055193c4eb517c94c1ed55530"
+   }
+  },
+  {
+   "n": 44,
+   "tripKey": "66ea9c7ddfd0bbfd3183793fd98c4fb4050c110403ee4c2907a977b579f89061",
+   "rider": "Test rider 4",
+   "driver": "Test driver 2",
+   "fareNgn": "6000",
+   "fare": "4.41",
+   "status": "CANCELLED",
+   "cancelledBy": "rider",
+   "toRider": "3.53",
+   "toDriver": "0.88",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.00",
+   "stars": null,
+   "txs": {
+    "lock": "706ff854b842fc98130b151e8db65748e9a36e19bbb6d1b0433dd384d8adb24f",
+    "arrive": "58bd9d3d777ae3b6a4e81bda55def781d1f1ca4959ce7615f41e2fcbe4c888cd",
+    "cancel_by_rider": "6e718f1b63b49b397ff60afda3fa9a9635b952ab0530e9a7b59599085063094c"
+   }
+  },
+  {
+   "n": 45,
+   "tripKey": "3bcf45eec940b0c5eaa8a26f3f0ac52cf9d4cd85c6871d44fcabe4770cad99f2",
+   "rider": "Test rider 5",
+   "driver": "Test driver 3",
+   "fareNgn": "6500",
+   "fare": "4.77",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.77",
+   "toFleetOwner": "0.99",
+   "toAgent": "0.20",
+   "toWheelers": "0.81",
+   "stars": null,
+   "txs": {
+    "lock": "4012249dd3f8bd7218d239960bf881f0a403f57528426864c6a3951e96d16edf",
+    "arrive": "0a2cd4dcec6665bf3d05cc48889fc7aa9d0a207411dba342d8a0e0cb8459ef72",
+    "start": "e402d8c25a82d7acf7fef440051d57091b6f14d090bb0caa1f11c9352c1b03ac",
+    "release": "7b6897d34b6ce0c4910bed032d7b09871a252f07689fe134e3bf5d25b46cfca6",
+    "record": "c3c5c8797c1cd923a1356450a4a6f76a1e97fdb376b7b028c24199c456853eae"
+   }
+  },
+  {
+   "n": 46,
+   "tripKey": "7e3b72c2a078c209561a24c86b2caf77c3dd05588d93bfb62418bf253a72e394",
+   "rider": "Test rider 1",
+   "driver": "Test driver 5",
+   "fareNgn": "2800",
+   "fare": "2.06",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.58",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.47",
+   "stars": 5,
+   "txs": {
+    "lock": "a31d11fd194998d86edae8b1889c6e1adbf7d63bef5358326cb9dc2f601b4085",
+    "arrive": "dd7782e4781c94122860b9fd00941532c01537c2fb018b6557448403c406daee",
+    "start": "31093e6d10c912a5c9596c7dfc3f652a41a82b7b4c3968559db4ff8a3c739a45",
+    "release": "7c3a231f53c442e98f8a9b6340013f4a91a2b6083d648e0d96efbacb311fa1cf",
+    "rate": "ac0d43fef3881fb6a6e8dbdc99fbb5ac23e7aeed7cd308b3e17223f5090b1d04"
+   }
+  },
+  {
+   "n": 47,
+   "tripKey": "8b46d13f456e7800853da244993445b0e48de6ee5b12b6e3cc21acdb90c28e17",
+   "rider": "Test rider 2",
+   "driver": "Test driver 1",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.25",
+   "toFleetOwner": "0.60",
+   "toAgent": "0.15",
+   "toWheelers": "0.67",
+   "stars": 5,
+   "txs": {
+    "lock": "7e05c9176ce379a5913f9f6b7fbda3d6c16c900c694dceb969d073e4f0fe27ec",
+    "arrive": "f881269b2c1cf1b6004e4dda5217253440e7416c2857284d793dac46ab55bd44",
+    "start": "a103518ac1f0ea565fecda1a61b5ce6599f122037893c54199143ee7c51d8e9b",
+    "release": "064efdf4d2a77f808d9199de2e8e54cbfcdbefd0502e2985af9ffe547039b6ee",
+    "rate": "d0c7912d96edffb7a9b023ebb83713252250c5c2aa722f35e7ab2bf1e53522dd"
+   }
+  },
+  {
+   "n": 48,
+   "tripKey": "65fcf84ab837d5b927d12ff5ffea56a81dbdd984dead895110a3b0c99300469a",
+   "rider": "Test rider 3",
+   "driver": "Test driver 2",
+   "fareNgn": "5500",
+   "fare": "4.04",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.82",
+   "toFleetOwner": "0.50",
+   "toAgent": "0.00",
+   "toWheelers": "0.72",
+   "stars": 4,
+   "txs": {
+    "lock": "d68e6f4f98e4f30a57056724ecc6d29ee0d97d44f8425ed9d2c1ca73a985ae27",
+    "arrive": "0c6542172abc52fe1c71c765a2fd804049a402921caa0b033bcd7e0f33542b6b",
+    "start": "9a1107339582008b08abb64d8c1e8f6ab7eeb67a27a9d1de2d1e83e146b17147",
+    "release": "40679a4fade8be83659594f23d02212ee1179fc5631a9c43eddd3a5b614ec75e",
+    "rate": "7dae389676c0fbefc455970c10f8a1b27d618f9de4263488157586fad2420bee"
+   }
+  },
+  {
+   "n": 49,
+   "tripKey": "f60f21a07964e695fa4dc789cf7807311d21560e703d2fb676b5f28ceb5d79b2",
+   "rider": "Test rider 4",
+   "driver": "Test driver 3",
+   "fareNgn": "2300",
+   "fare": "1.69",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.88",
+   "toFleetOwner": "0.32",
+   "toAgent": "0.06",
+   "toWheelers": "0.43",
+   "stars": 5,
+   "txs": {
+    "lock": "103095ee015ed8ce011a60e41fc8a2b4377a69b392752fe47c5b4dfa7e3281c7",
+    "arrive": "24a820be06c6ae1703d3038a31453d5a74061ef9a81e5d2fb7d025b81f942d7f",
+    "start": "07b92da0d82dc3f8f4a19c1a90580aaa8e086b89c87eeb542e5a326a4dc29dff",
+    "release": "cc24f178ab252c777e4563b79f36263b141ccb6b4b11427f1383869c21043490",
+    "rate": "7c0684f87314c9c8139ea29924710c81aa7c66690054cce5222d99d3fca56acd"
+   }
+  },
+  {
+   "n": 50,
+   "tripKey": "eee8935efdf956c8b13ba5fbd1d4ce9964e57d2c6a62112f202645adbd292c91",
+   "rider": "Test rider 5",
+   "driver": "Test driver 4",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "1.39",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.44",
+   "stars": 5,
+   "txs": {
+    "lock": "0b6ccb022576d6ef599c1a121f09aed53649878a2ce03e065cfbde6c298da794",
+    "arrive": "ddec6d241c2c0200052eb377ddfe310696e81989ff9b60fcf01205de1cd704cb",
+    "start": "2d946038fb3552eb9aee7eaeab0f0bad79c4e3b5302dfad491cfd171492986ee",
+    "release": "2187e2e10be728297861753b4aed153a7476e09d1bba18d80cfc70dacc28f936",
+    "rate": "acb02b8c652d8c980b053099cd87a84e7c12c7a51cc38fdd38876b5cd42a5812"
+   }
+  },
+  {
+   "n": 51,
+   "tripKey": "72c427dc67d5303faad5b1cea8483f4b0b5c4018fb6efb140db51683ee62ee4a",
+   "rider": "Test rider 1",
+   "driver": "Test driver 1",
+   "fareNgn": "4500",
+   "fare": "3.30",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.01",
+   "toFleetOwner": "0.54",
+   "toAgent": "0.13",
+   "toWheelers": "0.63",
+   "stars": 5,
+   "txs": {
+    "lock": "c853c7574a61685bca9c6238de0a58ec7f6645dc6955619b594468169ef51216",
+    "arrive": "14c284b8996c8918ad9540171db1f6b1615d951ce06ae462ff08bb0b3fb60e3b",
+    "start": "58efed79db3fae3fc9f25abeffbc22eb4a04b4acb0b66d189c8f91267aa467dc",
+    "release": "78dedfbfb31f372aed1f074969cc03f25224a5d302f412ea1d32bec501bcb17f",
+    "rate": "a864d8c1139a7c5dcae754f25d4c88bd5096de73a43b1d190ebd568587dde395"
+   }
+  },
+  {
+   "n": 52,
+   "tripKey": "ef81b6c8eae09cddb0021ce5b4fa6bd67e29251b7305de5d4ad27fda0928c56b",
+   "rider": "Test rider 2",
+   "driver": "Test driver 2",
+   "fareNgn": "5000",
+   "fare": "3.67",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "2.55",
+   "toFleetOwner": "0.45",
+   "toAgent": "0.00",
+   "toWheelers": "0.67",
+   "stars": 5,
+   "txs": {
+    "lock": "ab522eb3dc17882ed29f4f5e902d4a4658ca51b93d9ebd94893007c5f563f323",
+    "arrive": "ba724aae260f58e5b02e402e2e390f16d3955b733c22c8ed7712f39d422334ec",
+    "start": "6406f6693dea7eda6ad9cf5913cfdac271f0bb951909ec5b11d2d6446de1ba2b",
+    "release": "c2807b1133c7110fe467a42b28614b39d3aafa3502682881ec679a0a3bf4de5a",
+    "rate": "80f6e3c4127a21db9fca92e04d5f3d39f4c561936941505575611c46eea9b7e2"
+   }
+  },
+  {
+   "n": 53,
+   "tripKey": "5759dd56535cf32b8e477179d9efdcb853c87804480b83d87d5340cc2808fd23",
+   "rider": "Test rider 3",
+   "driver": "Test driver 3",
+   "fareNgn": "2500",
+   "fare": "1.84",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "0.97",
+   "toFleetOwner": "0.35",
+   "toAgent": "0.07",
+   "toWheelers": "0.44",
+   "stars": 4,
+   "txs": {
+    "lock": "e0f6deb350b45bcaefa370b166b2e669f7fd2aa68faad1ec5c84b516ed956e91",
+    "arrive": "38fd340ccdfe5f50537379ab8cbd8146fa358317891c80eddc05b85d1ade3e47",
+    "start": "106efb475edc903f2794d7f9bf1bcccf7bf06bc78f0fb5446b2eaa53ee0759e6",
+    "release": "1a4b0f31012b24ae7f2a2c9de590810dbbc2e4746d06861cf626aa3037909d48",
+    "rate": "b65298209478888fcbde208a5958f8306939a46db17e38bf456e72f13d17df1b"
+   }
+  },
+  {
+   "n": 54,
+   "tripKey": "98077ca6752c6a32046463d4e056f0ca8695177fa74afaee0c1d7a05b4f8b8cf",
+   "rider": "Test rider 4",
+   "driver": "Test driver 4",
+   "fareNgn": "6000",
+   "fare": "4.41",
+   "status": "RELEASED",
+   "cancelledBy": null,
+   "toRider": "0.00",
+   "toDriver": "3.64",
+   "toFleetOwner": "0.00",
+   "toAgent": "0.00",
+   "toWheelers": "0.77",
+   "stars": 5,
+   "txs": {
+    "lock": "66b2e75a7a5a5fbdf39709db14b0ef7986f96b189c1c6f160c88258805c20d52",
+    "arrive": "bb7b4130c238a474001b08a248cce3ea2996e21607b553ef50fcf9afcf85ed94",
+    "start": "67577a502c54d4959cfd79c655b6849b759546be3bdb9c2b235df9f795122a66",
+    "release": "92fabe4fb853c128ffffa40eba1e542458074ddbbe3eabeeae4aaf891a935187",
+    "rate": "32f76a0ab1e6ba58485ffbd8afd33100e04ef0826bc3402b6b107a286671f4a0"
+   }
+  }
+ ],
+ "fees": {
+  "transactions": 284,
+  "paid": 284,
+  "refused": 0,
+  "totalXlm": 4.5592882,
+  "allByThePayer": true,
+  "byKind": {
+   "trustline": {
+    "count": 1,
+    "xlm": 0.00002
+   },
+   "open-account": {
+    "count": 13,
+    "xlm": 0.00065
+   },
+   "host": {
+    "count": 7,
+    "xlm": 0.1662662
+   },
+   "set_split": {
+    "count": 3,
+    "xlm": 0.0981025
+   },
+   "lock": {
+    "count": 54,
+    "xlm": 2.6394188
+   },
+   "arrive": {
+    "count": 52,
+    "xlm": 0.0212212
+   },
+   "start": {
+    "count": 50,
+    "xlm": 0.020405
+   },
+   "release": {
+    "count": 50,
+    "xlm": 0.1463605
+   },
+   "rate": {
+    "count": 45,
+    "xlm": 1.3057034
+   },
+   "record": {
+    "count": 5,
+    "xlm": 0.1535324
+   },
+   "cancel_by_rider": {
+    "count": 4,
+    "xlm": 0.0076082
+   }
+  }
+ },
+ "held": {
+  "Test rider 1": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "91.29"
+  },
+  "Test rider 2": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "92.39"
+  },
+  "Test rider 3": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "93.93"
+  },
+  "Test rider 4": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "90.84"
+  },
+  "Test rider 5": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "90.99"
+  },
+  "Test driver 1": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "15.58"
+  },
+  "Test driver 2": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "26.80"
+  },
+  "Test driver 3": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "11.13"
+  },
+  "Test driver 4": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "23.23"
+  },
+  "Test driver 5": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "21.37"
+  },
+  "Test fleet owner 1": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "8.73"
+  },
+  "Test fleet owner 2": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "3.79"
+  },
+  "Test agent": {
+   "xlm": 0,
+   "reserves": 3,
+   "sponsored": 3,
+   "usdc": "1.80"
+  }
+ },
+ "driversOnChain": {
+  "Test driver 1": {
+   "trips": 11,
+   "ratings": 10,
+   "stars": 48
+  },
+  "Test driver 2": {
+   "trips": 10,
+   "ratings": 9,
+   "stars": 41
+  },
+  "Test driver 3": {
+   "trips": 9,
+   "ratings": 8,
+   "stars": 37
+  },
+  "Test driver 4": {
+   "trips": 10,
+   "ratings": 9,
+   "stars": 44
+  },
+  "Test driver 5": {
+   "trips": 10,
+   "ratings": 9,
+   "stars": 43
+  }
+ },
+ "checks": {
+  "Test driver 1": true,
+  "Test driver 2": true,
+  "Test driver 3": true,
+  "Test driver 4": true,
+  "Test driver 5": true,
+  "Test fleet owner 1": true,
+  "Test fleet owner 2": true,
+  "Test agent": true,
+  "Wheelers": true,
+  "Test rider 1": true,
+  "Test rider 2": true,
+  "Test rider 3": true,
+  "Test rider 4": true,
+  "Test rider 5": true,
+  "every fare adds up": true,
+  "the contract holds nothing": true
+ },
+ "released": 50,
+ "cancelled": 4
+}

@@ -7,7 +7,7 @@ export interface LoginRouterDeps {
   gateway: GatewayClient;
 }
 
-type Mode = 'phone' | 'code' | 'signin' | 'signup';
+type Mode = 'phone' | 'code' | 'name' | 'signin' | 'signup';
 
 function escapeHtml(value: string): string {
   return value
@@ -92,6 +92,16 @@ function renderPage(input: {
       <p class="switch">Didn't get it? <button type="submit" class="link">Resend code</button> · <a href="/oauth/login?sid=${sid}">Change number</a></p>
     </form>`;
 
+  const name = `
+    <form method="post" action="/oauth/login/phone/verify">
+      <input type="hidden" name="sid" value="${sid}">
+      <input type="hidden" name="phone" value="${v('phone')}">
+      <input type="hidden" name="code" value="${v('code')}">
+      <p class="sub">Enter your name to finish setting up your Wheelers account.</p>
+      <label>Full name<input name="fullName" value="${v('fullName')}" autocomplete="name" minlength="2" maxlength="80" required autofocus></label>
+      <button type="submit">Continue</button>
+    </form>`;
+
   const signin = `
     <form method="post" action="/oauth/login">
       <input type="hidden" name="sid" value="${sid}">
@@ -114,7 +124,7 @@ function renderPage(input: {
     </form>
     <p class="switch">Already have an account? <a href="/oauth/login?sid=${sid}">Sign in with WhatsApp code</a></p>`;
 
-  const body = { phone, code, signin, signup }[input.mode];
+  const body = { phone, code, name, signin, signup }[input.mode];
 
   return `<!doctype html>
 <html lang="en">
@@ -243,6 +253,7 @@ export function createLoginRouter(deps: LoginRouterDeps): Router {
 
     const phone = field(req, 'phone');
     const code = field(req, 'code').replace(/\s+/g, '');
+    const fullName = field(req, 'fullName');
     if (!phone || !/^\d{6}$/.test(code)) {
       res.status(400).type('html').send(
         renderPage({ sid, clientName: session.clientName, mode: 'code', values: { phone }, error: 'Enter the 6-digit code from WhatsApp.' }),
@@ -252,12 +263,19 @@ export function createLoginRouter(deps: LoginRouterDeps): Router {
 
     let auth: AuthResponse;
     try {
-      auth = await deps.gateway.phoneLoginVerify(phone, code);
+      auth = await deps.gateway.phoneLoginVerify(phone, code, fullName || undefined);
     } catch (error) {
       const described = describeGatewayError(error, 'Could not verify the code.');
       const locked = error instanceof GatewayError && (error.code === 'OTP_LOCKED' || error.code === 'OTP_NOT_FOUND');
+      const needsName = error instanceof GatewayError && (error.code === 'NAME_REQUIRED' || error.code === 'INVALID_NAME');
       res.status(described.status).type('html').send(
-        renderPage({ sid, clientName: session.clientName, mode: locked ? 'phone' : 'code', values: { phone }, error: described.message }),
+        renderPage({
+          sid,
+          clientName: session.clientName,
+          mode: locked ? 'phone' : needsName ? 'name' : 'code',
+          values: { phone, code, ...(fullName ? { fullName } : {}) },
+          error: described.message,
+        }),
       );
       return;
     }

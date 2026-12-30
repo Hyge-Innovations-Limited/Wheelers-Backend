@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "ClaudeInChromeDomain(localhost:3100)",
+      "ClaudeInChromeDomain(www.google.com)",
+      "mcp__claude-in-chrome__browser_batch",
+      "ClaudeInChromeDomain(localhost:3005)",
+      "ClaudeInChromeDomain(localhost:3006)",
+      "ClaudeInChromeDomain(localhost:3456)",
+      "ClaudeInChromeDomain(localhost:4591)",
+      "ClaudeInChromeDomain(console.firebase.google.com)"
+    ],
+    "deny": [
+      "Bash(git push *)",
+      "Bash(./scripts/deploy*)",
+      "Read(./.env*)"
+    ]
+  }
+}

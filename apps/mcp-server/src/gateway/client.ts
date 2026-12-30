@@ -145,8 +145,8 @@ export class GatewayClient {
     return this.post('/auth/phone/login/send-otp', { phone });
   }
 
-  phoneLoginVerify(phone: string, code: string): Promise<AuthResponse & { isNewUser: boolean }> {
-    return this.post('/auth/phone/login/verify-otp', { phone, code });
+  phoneLoginVerify(phone: string, code: string, fullName?: string): Promise<AuthResponse & { isNewUser: boolean }> {
+    return this.post('/auth/phone/login/verify-otp', { phone, code, ...(fullName ? { fullName } : {}) });
   }
 
   me(): Promise<{ user: GatewayUser }> {

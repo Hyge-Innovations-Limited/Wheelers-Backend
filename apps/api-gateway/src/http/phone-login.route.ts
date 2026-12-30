@@ -79,18 +79,25 @@ async function readStoredLoginOtp(deps: PhoneRouteDeps, phone: string): Promise<
 async function resolveUserForPhone(
   phone: string,
   onboarding: UserOnboardingDeps,
+  profileName: string,
 ): Promise<{ user: { id: string; privyDid: string; email: string | null; role: string; name: string | null; phone: string | null; username?: string | null }; created: boolean }> {
   const whatsappUser = await userClient.findByPrivyDid(buildWhatsappPrivyDid(phone));
   if (whatsappUser) {
-    return { user: whatsappUser, created: false };
+    const user = whatsappUser.name?.trim()
+      ? whatsappUser
+      : await userClient.updateProfile(whatsappUser.id, { name: profileName });
+    return { user, created: false };
   }
 
   const verifiedUser = await userClient.findByPhone(phone);
   if (verifiedUser) {
-    return { user: verifiedUser, created: false };
+    const user = verifiedUser.name?.trim()
+      ? verifiedUser
+      : await userClient.updateProfile(verifiedUser.id, { name: profileName });
+    return { user, created: false };
   }
 
-  const onboarded = await onboardWhatsappUser({ phone, deps: onboarding });
+  const onboarded = await onboardWhatsappUser({ phone, profileName, deps: onboarding });
   const user = await userClient.findById(onboarded.id);
   return { user, created: onboarded.created };
 }
@@ -191,6 +198,7 @@ export async function handlePhoneLoginVerifyOtpRoute(
 ): Promise<void> {
   let phone: string;
   let code: string;
+  let profileName: string | undefined;
   try {
     const rawBody = await readJsonBody(req);
     if (!isRecord(rawBody)) {
@@ -199,6 +207,12 @@ export async function handlePhoneLoginVerifyOtpRoute(
     }
     const rawPhone = getString(rawBody, 'phone');
     const rawCode = getString(rawBody, 'code')?.trim();
+    const rawName = getString(rawBody, 'fullName') ?? getString(rawBody, 'name');
+    profileName = rawName?.trim().replace(/\s+/g, ' ');
+    if (profileName && (profileName.length < 2 || profileName.length > 80)) {
+      sendJson(res, 400, { error: 'Enter your full name (2 to 80 characters).', code: 'INVALID_NAME' });
+      return;
+    }
     if (!rawPhone || !rawCode) {
       sendJson(res, 400, { error: 'phone and code are required' });
       return;
@@ -244,10 +258,23 @@ export async function handlePhoneLoginVerifyOtpRoute(
       return;
     }
 
+    // The first successful phone sign-in creates the account. Require a name
+    // before doing so, and also fill one on older accounts that never saved it.
+    // Keep the verified OTP available so the app can retry after collecting it.
+    const existing = await userClient.findByPrivyDid(buildWhatsappPrivyDid(phone))
+      ?? await userClient.findByPhone(phone);
+    if ((!existing || !existing.name?.trim()) && !profileName) {
+      sendJson(res, 400, {
+        error: 'Enter your full name to finish signing in.',
+        code: 'NAME_REQUIRED',
+      });
+      return;
+    }
+
     await deps.redisClient.del(otpKey(phone));
     await deps.redisClient.del(sendCountKey(phone)).catch(() => {});
 
-    const { user, created } = await resolveUserForPhone(phone, deps.onboarding);
+    const { user, created } = await resolveUserForPhone(phone, deps.onboarding, profileName ?? existing?.name ?? '');
     const accessToken = createLocalAccessToken(user.id, deps.jwtSecret);
 
     logActivity({ userId: user.id, eventType: 'phone_login', metadata: { created } });
