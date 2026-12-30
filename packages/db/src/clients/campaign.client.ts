@@ -118,9 +118,44 @@ export const ONLINE_QUEST_CAMPAIGN = {
   reminderEveryHours: 3,
 } as const;
 
+/**
+ * Crossover Night (Timi, 30 Dec 2026): "Earn a ₦3,000 Bonus! 🎉 Crossover Night ride requests are pouring in
+ * across Lagos! Stay online 6 hours daily for 7 days and earn ₦3,000. Don't miss out!" Push/in-app/SMS to
+ * verified (approved) drivers, with the same quest terms as the online quest: 6 hours online on any 7 days
+ * of the 14-day window, ₦3,000 fee credit, popup every open and reminder pushes every 3 hours.
+ */
+export const CROSSOVER_NIGHT_CAMPAIGN = {
+  slug: 'crossover-night',
+  name: 'Crossover Night',
+  pushTitle: 'Earn a ₦3,000 Bonus! 🎉',
+  pushBody: 'Crossover Night ride requests are pouring in across Lagos! Stay online 6 hours daily for 7 days and earn ₦3,000. Don\'t miss out!',
+  smsBody: 'Crossover Night: ride requests are pouring in across Lagos. Stay online 6 hours daily for 7 days and earn N3,000. Don\'t miss out!',
+  inAppTitle: 'Earn a ₦3,000 Bonus! 🎉',
+  inAppBody: 'Crossover Night ride requests are pouring in across Lagos! Stay online 6 hours daily for 7 days and earn ₦3,000. Don\'t miss out!',
+  popupEyebrow: 'CROSSOVER NIGHT 🎉',
+  popupHeadline: 'Earn ₦3,000 this Crossover Night!',
+  popupBody: 'Ride requests are pouring in across Lagos. Stay online 6 hours daily for 7 days and earn ₦3,000.',
+  popupSubline: 'Complete a ride and enjoy freebies. Don\'t miss out!',
+  popupRewardText: 'EARN ₦3,000 BONUS',
+  popupQuestText: 'Stay online 6 hours daily for 7 days and unlock your bonus.',
+  popupCtaLabel: 'VIEW MY QUEST',
+  popupDismissLabel: 'Maybe Later',
+  questTitle: 'Crossover Night ₦3,000 Bonus!',
+  questDescription: 'Stay online 6 hours daily for 7 days and earn ₦3,000.',
+  rewardAmountNgn: 3000,
+  requiredHours: 6,
+  requiredDays: 7,
+  audience: { type: 'APPROVED_DRIVERS' as const },
+  windowDays: 14,
+  rewardKind: 'FEE_CREDIT' as const,
+  popupEveryOpen: true,
+  reminderEveryHours: 3,
+} as const;
+
 export const CAMPAIGN_PRESETS = {
   [GEN_Z_FEST_CAMPAIGN.slug]: GEN_Z_FEST_CAMPAIGN,
   [ONLINE_QUEST_CAMPAIGN.slug]: ONLINE_QUEST_CAMPAIGN,
+  [CROSSOVER_NIGHT_CAMPAIGN.slug]: CROSSOVER_NIGHT_CAMPAIGN,
 } as const;
 
 /** The first and last Lagos hour a reminder may go out. */

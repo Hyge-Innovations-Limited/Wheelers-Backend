@@ -104,6 +104,38 @@ npm run campaign -- launch online-quest --confirm    # SMS + push + in-app once
 npm run campaign -- deactivate online-quest          # stops popup and reminders
 ```
 
+## Crossover Night (30 Dec 2026)
+
+Pushes the Crossover Night ₦3,000 bonus message to **verified/approved
+drivers** (SMS + push + in-app) and runs the same quest terms as the online
+quest (6 hours online on any 7 of 14 days, ₦3,000 fee credit, popup every open,
+reminder pushes every 3 hours). It is one-shot: launching twice sends nothing.
+
+```bash
+cd ~/Wheelers-Backend
+git pull origin rider-app
+npm ci --include=dev
+npm run db:generate
+npm run build
+npm run pm2:restart
+
+npm run campaign -- list                      # check what is already live first
+npm run campaign -- create crossover-night --activate
+npm run campaign -- preview crossover-night   # exact copy + audience size, sends nothing
+npm run campaign -- launch crossover-night    # dry run, sends nothing
+npm run campaign -- launch crossover-night --confirm   # sends SMS + push + in-app once
+npm run campaign -- status crossover-night
+```
+
+Pause popup/quest and reminders without deleting anything:
+
+```bash
+npm run campaign -- deactivate crossover-night
+```
+
+Note: the online quest already pays ₦3,000 for the same 6h/day rule. Use one
+active reward campaign at a time if you do not want drivers to earn both.
+
 ## Troubleshooting
 
 ```bash

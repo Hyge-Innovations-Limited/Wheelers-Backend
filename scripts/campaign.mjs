@@ -8,6 +8,9 @@
  *                                                the online quest (Timi, 29 Dec 2026): 6 h online on any 7 of
  *                                                14 days, ₦3,000 fee credit, popup on every open, a reminder
  *                                                push every 3 hours (Lagos 08:00-20:00) to drivers short of today
+ *   npm run campaign -- create crossover-night [--activate]
+ *                                                Crossover Night (Timi, 30 Dec 2026): the same quest terms
+ *                                                with the Crossover Night copy, sent to approved/verified drivers
  *   npm run campaign -- activate <slug|id>       show popup/quest and allow delivery
  *   npm run campaign -- deactivate <slug|id>     pause popup/quest and delivery
  *   npm run campaign -- preview <slug|id>        exact SMS, push, in-app and popup copy; sends nothing

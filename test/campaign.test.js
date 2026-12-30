@@ -285,6 +285,28 @@ test('online quest preset: the numbers Timi set', () => {
   assert.equal(db.GEN_Z_FEST_CAMPAIGN.reminderEveryHours, null);
 });
 
+test('crossover night preset: approved/verified drivers, Crossover copy and quest terms', () => {
+  const p = db.CROSSOVER_NIGHT_CAMPAIGN;
+  assert.equal(p.slug, 'crossover-night');
+  assert.equal(p.pushTitle, 'Earn a ₦3,000 Bonus! 🎉');
+  assert.equal(
+    p.pushBody,
+    'Crossover Night ride requests are pouring in across Lagos! Stay online 6 hours daily for 7 days and earn ₦3,000. Don\'t miss out!',
+  );
+  assert.equal(p.inAppTitle, p.pushTitle);
+  assert.equal(p.inAppBody, p.pushBody);
+  assert.equal(p.audience.type, 'APPROVED_DRIVERS');
+  assert.equal(p.requiredHours, 6);
+  assert.equal(p.requiredDays, 7);
+  assert.equal(p.windowDays, 14);
+  assert.equal(p.rewardAmountNgn, 3000);
+  assert.equal(p.rewardKind, 'FEE_CREDIT');
+  assert.equal(p.popupEveryOpen, true);
+  assert.equal(p.reminderEveryHours, 3);
+  assert.equal(db.CAMPAIGN_PRESETS['crossover-night'], p);
+  assert.ok(('Wheelers: ' + p.smsBody).length <= 160, 'SMS must stay one text');
+});
+
 test('admin campaigns switch: owners and ticked staff only; support stays out', () => {
   assert.equal(access.switchFor('GET', '/admin/campaigns'), 'campaigns');
   assert.equal(access.switchFor('POST', '/admin/campaigns'), 'campaigns');
