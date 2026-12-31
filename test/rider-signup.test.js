@@ -442,6 +442,26 @@ test('the same number signs back into the same account', async () => {
   assert.equal(second.body.user.id, first.body.user.id, 'one number is one account');
 });
 
+test('the app signs a new number in with the code alone; a page that asks for a name (MCP login) gets NAME_REQUIRED, then signs in with it', async () => {
+  // Timi, 31 Dec 2026: NAME_REQUIRED for every caller left new app riders stuck on the code screen.
+  sentMessages = [];
+  const deps = loginDeps(memoryRedis());
+  const phone = `+23484${Math.floor(10000000 + Math.random() * 89999999)}`.slice(0, 14);
+  await call(phoneLoginRoute.handlePhoneLoginSendOtpRoute, req({ phone }), deps);
+  const code = sentMessages.find((m) => !m.to.startsWith('whatsapp:')).body.match(/\b(\d{6})\b/)[1];
+
+  const asked = await call(phoneLoginRoute.handlePhoneLoginVerifyOtpRoute, req({ phone, code, askName: true }), deps);
+  assert.equal(asked.status, 400, JSON.stringify(asked.body));
+  assert.equal(asked.body.code, 'NAME_REQUIRED');
+
+  const named = await call(phoneLoginRoute.handlePhoneLoginVerifyOtpRoute, req({ phone, code, askName: true, fullName: '  Ngozi   Rider ' }), deps);
+  assert.equal(named.status, 200, JSON.stringify(named.body));
+  assert.equal(named.body.isNewUser, true);
+  const saved = await prisma.user.findUnique({ where: { id: named.body.user.id }, select: { name: true } });
+  assert.equal(saved.name, 'Ngozi Rider');
+  created.push(named.body.user.id);
+});
+
 test('a wrong code never hands out a session', async () => {
   sentMessages = [];
   const deps = loginDeps(memoryRedis());

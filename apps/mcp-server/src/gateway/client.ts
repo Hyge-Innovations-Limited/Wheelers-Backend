@@ -146,7 +146,8 @@ export class GatewayClient {
   }
 
   phoneLoginVerify(phone: string, code: string, fullName?: string): Promise<AuthResponse & { isNewUser: boolean }> {
-    return this.post('/auth/phone/login/verify-otp', { phone, code, ...(fullName ? { fullName } : {}) });
+    // askName: this login page has a name step, so a new number is asked for a name (NAME_REQUIRED) before the account is made.
+    return this.post('/auth/phone/login/verify-otp', { phone, code, askName: true, ...(fullName ? { fullName } : {}) });
   }
 
   me(): Promise<{ user: GatewayUser }> {

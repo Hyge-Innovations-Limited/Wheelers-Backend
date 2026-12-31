@@ -79,11 +79,11 @@ async function readStoredLoginOtp(deps: PhoneRouteDeps, phone: string): Promise<
 async function resolveUserForPhone(
   phone: string,
   onboarding: UserOnboardingDeps,
-  profileName: string,
+  profileName: string | undefined,
 ): Promise<{ user: { id: string; privyDid: string; email: string | null; role: string; name: string | null; phone: string | null; username?: string | null }; created: boolean }> {
   const whatsappUser = await userClient.findByPrivyDid(buildWhatsappPrivyDid(phone));
   if (whatsappUser) {
-    const user = whatsappUser.name?.trim()
+    const user = whatsappUser.name?.trim() || !profileName
       ? whatsappUser
       : await userClient.updateProfile(whatsappUser.id, { name: profileName });
     return { user, created: false };
@@ -91,7 +91,7 @@ async function resolveUserForPhone(
 
   const verifiedUser = await userClient.findByPhone(phone);
   if (verifiedUser) {
-    const user = verifiedUser.name?.trim()
+    const user = verifiedUser.name?.trim() || !profileName
       ? verifiedUser
       : await userClient.updateProfile(verifiedUser.id, { name: profileName });
     return { user, created: false };
@@ -199,6 +199,7 @@ export async function handlePhoneLoginVerifyOtpRoute(
   let phone: string;
   let code: string;
   let profileName: string | undefined;
+  let askName = false;
   try {
     const rawBody = await readJsonBody(req);
     if (!isRecord(rawBody)) {
@@ -209,6 +210,10 @@ export async function handlePhoneLoginVerifyOtpRoute(
     const rawCode = getString(rawBody, 'code')?.trim();
     const rawName = getString(rawBody, 'fullName') ?? getString(rawBody, 'name');
     profileName = rawName?.trim().replace(/\s+/g, ' ');
+    // Only a caller with a name step asks for NAME_REQUIRED (the MCP login page). The app signs in with the code
+    // alone and takes a new rider's name on the next screen (Timi, 31 Dec 2026: requiring it here left new riders
+    // stuck on the code screen with "Enter your full name to finish signing in." and no box for it).
+    askName = rawBody.askName === true;
     if (profileName && (profileName.length < 2 || profileName.length > 80)) {
       sendJson(res, 400, { error: 'Enter your full name (2 to 80 characters).', code: 'INVALID_NAME' });
       return;
@@ -258,12 +263,13 @@ export async function handlePhoneLoginVerifyOtpRoute(
       return;
     }
 
-    // The first successful phone sign-in creates the account. Require a name
-    // before doing so, and also fill one on older accounts that never saved it.
-    // Keep the verified OTP available so the app can retry after collecting it.
+    // The first successful phone sign-in creates the account. A caller with a
+    // name step (askName) gets NAME_REQUIRED first, and a name given fills one on
+    // older accounts that never saved it. The OTP stays usable so that caller can
+    // retry with the name.
     const existing = await userClient.findByPrivyDid(buildWhatsappPrivyDid(phone))
       ?? await userClient.findByPhone(phone);
-    if ((!existing || !existing.name?.trim()) && !profileName) {
+    if (askName && (!existing || !existing.name?.trim()) && !profileName) {
       sendJson(res, 400, {
         error: 'Enter your full name to finish signing in.',
         code: 'NAME_REQUIRED',
@@ -274,7 +280,7 @@ export async function handlePhoneLoginVerifyOtpRoute(
     await deps.redisClient.del(otpKey(phone));
     await deps.redisClient.del(sendCountKey(phone)).catch(() => {});
 
-    const { user, created } = await resolveUserForPhone(phone, deps.onboarding, profileName ?? existing?.name ?? '');
+    const { user, created } = await resolveUserForPhone(phone, deps.onboarding, profileName || undefined);
     const accessToken = createLocalAccessToken(user.id, deps.jwtSecret);
 
     logActivity({ userId: user.id, eventType: 'phone_login', metadata: { created } });
