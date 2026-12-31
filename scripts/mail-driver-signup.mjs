@@ -11,6 +11,8 @@
  *
  * Who: drivers whose sign-up was never sent (PENDING) or was sent back to fix (REJECTED), with an email, not hidden.
  * Not those waiting for us to check them, and not anyone this went to in the last 7 days (--again sends anyway).
+ * Not a driver who never sent anything and went to the rider side after signing up (Timi, 31 Dec 2026: they meant
+ * to ride; admin tags them "Went to Ride"): "finish registering to drive" is the wrong email for them.
  */
 import { createRequire } from 'node:module';
 
@@ -24,7 +26,7 @@ if (!process.env.DATABASE_URL) { console.error('DATABASE_URL missing — run it 
 if (testAt >= 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(TEST)) { console.error('--test needs your email: --test you@example.com'); process.exit(1); }
 if (SEND && TEST) { console.error('Pick one: --test or --send.'); process.exit(1); }
 
-const { prisma, mailBulkClient } = require('../packages/db/dist/index.js');
+const { prisma, mailBulkClient, WENT_TO_RIDE_AT } = require('../packages/db/dist/index.js');
 const { emailFor, BULK_MAX } = require('../apps/api-gateway/dist/mail/bulk.js');
 const { isEmail } = require('../apps/api-gateway/dist/mail/send.js');
 
@@ -62,6 +64,7 @@ const rows = await prisma.$queryRaw`
   LEFT JOIN "DriverKycSubmission" ks ON ks."driverId" = d.id
   WHERE d."kycStatus"::text IN ('PENDING', 'REJECTED') AND u."hiddenFromAdmin" = false
     AND COALESCE(NULLIF(TRIM(u.email), ''), NULLIF(TRIM(u."contactEmail"), '')) IS NOT NULL
+    AND NOT (d."kycStatus"::text = 'PENDING' AND ${WENT_TO_RIDE_AT} IS NOT NULL)
   ORDER BY u."createdAt" ASC`;
 
 const seen = new Set();

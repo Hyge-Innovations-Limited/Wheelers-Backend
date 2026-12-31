@@ -70,7 +70,36 @@ export type AdminUserListRow = {
    * has the referrer name "Wheelers".
    */
   referredBy: { code: string; referrerId: string; referrerName: string | null } | null;
+  /**
+   * Signed up to drive, then went to the rider side (Timi, 31 Dec 2026: "they were drivers then they went to rider
+   * screen ... we don't know they converted"). wentAt: their first rider sign-in after the account was made; movedAt:
+   * when the account was moved to a rider (npm run move-to-rider). Null for everyone else, and for a rider who
+   * signed up to drive later (their rider sign-in made the account).
+   */
+  driveToRide: { wentAt: Date | null; movedAt: Date | null } | null;
 };
+
+/**
+ * When a person who signed up to drive first signed in on the rider side: the rider sign-in (phone_login, only ever
+ * sent by the rider side's number and code) after their account was made. Never for an account WhatsApp or a rider
+ * sign-in made (whatsapp:<number>, created true, or at the very moment the account was made): that person started as a
+ * rider. `u` is the User row.
+ */
+export const WENT_TO_RIDE_AT = Prisma.sql`(
+  SELECT MIN(e."occurredAt") FROM "UserActivityEvent" e
+  WHERE e."userId" = u.id AND e."eventType" = 'phone_login' AND e."occurredAt" > u."createdAt" + interval '10 seconds'
+    -- An account made by WhatsApp or the rider sign-in is whatsapp:<number>: a rider first.
+    AND u."privyDid" NOT LIKE 'whatsapp:%'
+    AND NOT EXISTS (
+      SELECT 1 FROM "UserActivityEvent" c
+      WHERE c."userId" = u.id AND c."eventType" = 'phone_login'
+        AND (c.metadata->>'created' = 'true' OR c."occurredAt" <= u."createdAt" + interval '10 seconds')
+    )
+)`;
+/** When the account was moved from driver to rider (scripts/move-to-rider.mjs logs moved_to_rider). */
+const MOVED_TO_RIDER_AT = Prisma.sql`(
+  SELECT MAX(e."occurredAt") FROM "UserActivityEvent" e WHERE e."userId" = u.id AND e."eventType" = 'moved_to_rider'
+)`;
 
 /** The Users list's four driver tabs, by where the driver's documents are (Driver.kycStatus). */
 export type AdminDriverPapers = 'none' | 'waiting' | 'verified' | 'sent_back';
@@ -182,7 +211,9 @@ export const adminMetricsClient = {
         rf.code                              AS "referralCode",
         rf."referrerId"                      AS "referrerId",
         CASE WHEN rf."referrerId" = ${PLATFORM_USER_ID} THEN 'Wheelers'
-             ELSE COALESCE(NULLIF(TRIM(ru.name), ''), ru.username, ru.phone) END AS "referrerName"
+             ELSE COALESCE(NULLIF(TRIM(ru.name), ''), ru.username, ru.phone) END AS "referrerName",
+        CASE WHEN d.id IS NOT NULL OR ${MOVED_TO_RIDER_AT} IS NOT NULL THEN ${WENT_TO_RIDE_AT} END AS "wentToRideAt",
+        ${MOVED_TO_RIDER_AT}                 AS "movedToRiderAt"
       FROM "User" u
       LEFT JOIN "Driver" d ON d."userId" = u.id
       LEFT JOIN "Wallet" w ON w."userId" = u.id
@@ -239,6 +270,10 @@ export const adminMetricsClient = {
       referredBy: row.referralCode
         ? { code: row.referralCode as string, referrerId: row.referrerId as string, referrerName: (row.referrerName as string) ?? null }
         : null,
+      driveToRide:
+        row.wentToRideAt || row.movedToRiderAt
+          ? { wentAt: (row.wentToRideAt as Date) ?? null, movedAt: (row.movedToRiderAt as Date) ?? null }
+          : null,
     }));
 
     let papers: Record<AdminDriverPapers, number> | undefined;
@@ -471,7 +506,7 @@ export const adminMetricsClient = {
     const d7 = daysAgo(7);
     const d30 = daysAgo(30);
 
-    const [users, drivers, rides, completed, moneyRows, walletAgg, withdrawalRows, pendingKyc, unmatchedRows] =
+    const [users, drivers, rides, completed, moneyRows, walletAgg, withdrawalRows, pendingKyc, unmatchedRows, toRideRows] =
       await Promise.all([
         prisma.$queryRaw<Array<Record<string, number>>>`
           SELECT
@@ -566,6 +601,21 @@ export const adminMetricsClient = {
           WHERE status = 'CANCELLED' AND "driverId" IS NULL AND "groupRole" IS DISTINCT FROM 'TRIP'
             AND "cancelReason" IS DISTINCT FROM ${SUPERSEDED_REASON}
         `,
+        // Signed up to drive, then went to the rider side: still drivers, and those moved to riders since.
+        prisma.$queryRaw<Array<Record<string, number>>>`
+          SELECT
+            COUNT(*) FILTER (WHERE x.driver AND x.went IS NOT NULL)::int                                   AS "stillDrivers",
+            COUNT(*) FILTER (WHERE NOT x.driver AND x.moved IS NOT NULL)::int                              AS moved,
+            COUNT(*) FILTER (WHERE (x.driver AND x.went IS NOT NULL OR NOT x.driver AND x.moved IS NOT NULL) AND x.booked)::int AS booked
+          FROM (
+            SELECT EXISTS (SELECT 1 FROM "Driver" d WHERE d."userId" = u.id) AS driver,
+                   ${WENT_TO_RIDE_AT} AS went, ${MOVED_TO_RIDER_AT} AS moved,
+                   EXISTS (SELECT 1 FROM "Ride" r WHERE r."riderId" = u.id AND r."groupRole" IS DISTINCT FROM 'TRIP') AS booked
+            FROM "User" u
+            WHERE u.id <> ${PLATFORM_USER_ID} AND u."hiddenFromAdmin" = false
+              AND EXISTS (SELECT 1 FROM "UserActivityEvent" e WHERE e."userId" = u.id AND e."eventType" IN ('phone_login', 'moved_to_rider'))
+          ) x
+        `,
       ]);
 
     const rideRows = rides as Array<{
@@ -600,6 +650,7 @@ export const adminMetricsClient = {
     const d = (drivers as Array<Record<string, number>>)[0];
     const w = (walletAgg as Array<Record<string, string>>)[0];
     const unmatched = (unmatchedRows as Array<Record<string, number>>)[0] ?? { total: 0, last30d: 0 };
+    const toRide = (toRideRows as Array<Record<string, number>>)[0] ?? { stillDrivers: 0, moved: 0, booked: 0 };
 
     return {
       users: {
@@ -618,6 +669,11 @@ export const adminMetricsClient = {
         onRide: Number(d.onRide),
         new30d: Number(d.last30d),
         pendingKyc,
+        /**
+         * Signed up to drive, then went to the rider side (Timi, 31 Dec 2026). stillDrivers: still have a driver
+         * profile; movedToRiders: moved since (npm run move-to-rider); booked: of both, how many booked a ride.
+         */
+        wentToRide: { stillDrivers: Number(toRide.stillDrivers), movedToRiders: Number(toRide.moved), booked: Number(toRide.booked) },
       },
       rides: {
         // `attempted` and `total` are the same number, named twice on purpose:

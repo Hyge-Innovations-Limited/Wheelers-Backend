@@ -30,3 +30,6 @@ __pycache__/
 
 # Real quotes exported for training the pricing model: data, not code
 ml/pricing/data/
+
+# move-to-rider and other script backups: personal data, never committed
+backups/
