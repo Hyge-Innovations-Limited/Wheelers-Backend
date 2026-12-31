@@ -230,7 +230,8 @@ export async function handleRideEstimateRoute(
     });
 
     // For analytics: an app rider shown a price (the app's ride_quoted); with the ride that follows, where they stopped.
-    logActivity({
+    // Not a driver's navigation line (purpose "navigation", app 31 Dec 2026): that is a route, not a price looked at.
+    if (rawBody.purpose !== "navigation") logActivity({
       userId: user.id,
       eventType: "ride_estimate_requested",
       source: "app",
