@@ -101,6 +101,7 @@
     "names:split": "node scripts/run-with-env.cjs node scripts/split-email-names.mjs",
     "names:missing": "node scripts/run-with-env.cjs node scripts/names-missing.mjs",
     "drivers:sms": "node scripts/run-with-env.cjs node scripts/drivers-sms.mjs",
+    "signup:comeback": "node scripts/run-with-env.cjs node scripts/signup-comeback-sms.mjs",
     "campaign": "node scripts/run-with-env.cjs node scripts/campaign.mjs",
     "users:hide": "node scripts/run-with-env.cjs node scripts/users-hide.mjs",
     "mail:driver-signup": "node scripts/run-with-env.cjs node scripts/mail-driver-signup.mjs",
