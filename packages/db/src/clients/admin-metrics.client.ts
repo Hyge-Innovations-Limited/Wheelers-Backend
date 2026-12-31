@@ -64,6 +64,12 @@ export type AdminUserListRow = {
   ridesCancelled: number;
   totalSpentNgn: string;
   lastRideAt: Date | null;
+  /**
+   * Who brought them in (Timi, 31 Dec 2026: "match the referrals ... we see referred, they put the person"): the code
+   * they joined with and that code's owner. Null when they came with no code. A Wheelers-owned code (GENZFEST)
+   * has the referrer name "Wheelers".
+   */
+  referredBy: { code: string; referrerId: string; referrerName: string | null } | null;
 };
 
 /** The Users list's four driver tabs, by where the driver's documents are (Driver.kycStatus). */
@@ -172,11 +178,17 @@ export const adminMetricsClient = {
         COALESCE(r.completed, 0)::int        AS "ridesCompleted",
         COALESCE(r.cancelled, 0)::int        AS "ridesCancelled",
         COALESCE(r.spent, 0)::text           AS "totalSpentNgn",
-        r."lastRideAt"
+        r."lastRideAt",
+        rf.code                              AS "referralCode",
+        rf."referrerId"                      AS "referrerId",
+        CASE WHEN rf."referrerId" = ${PLATFORM_USER_ID} THEN 'Wheelers'
+             ELSE COALESCE(NULLIF(TRIM(ru.name), ''), ru.username, ru.phone) END AS "referrerName"
       FROM "User" u
       LEFT JOIN "Driver" d ON d."userId" = u.id
       LEFT JOIN "Wallet" w ON w."userId" = u.id
       LEFT JOIN "DriverKycSubmission" ks ON ks."driverId" = d.id
+      LEFT JOIN "Referral" rf ON rf."referredUserId" = u.id
+      LEFT JOIN "User" ru ON ru.id = rf."referrerId"
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*)                                                   AS total,
@@ -224,6 +236,9 @@ export const adminMetricsClient = {
       ridesCancelled: Number(row.ridesCancelled),
       totalSpentNgn: row.totalSpentNgn as string,
       lastRideAt: (row.lastRideAt as Date) ?? null,
+      referredBy: row.referralCode
+        ? { code: row.referralCode as string, referrerId: row.referrerId as string, referrerName: (row.referrerName as string) ?? null }
+        : null,
     }));
 
     let papers: Record<AdminDriverPapers, number> | undefined;

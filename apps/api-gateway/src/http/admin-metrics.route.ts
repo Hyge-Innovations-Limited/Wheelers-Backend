@@ -101,7 +101,11 @@ export async function handleAdminListUsersRoute(
         const row = { ...u, device: devices.get(u.id) ?? null };
         if (showIds) return row;
         const { id: _id, driverId: _driverId, ...withoutIds } = row as typeof row & { driverId?: unknown };
-        return { ...withoutIds, id: null, driverId: null };
+        const referredBy = (row as { referredBy?: { code: string; referrerName: string | null } | null }).referredBy;
+        return {
+          ...withoutIds, id: null, driverId: null,
+          ...(referredBy !== undefined ? { referredBy: referredBy && { code: referredBy.code, referrerId: null, referrerName: referredBy.referrerName } } : {}),
+        };
       }),
     });
   } catch (error) {
