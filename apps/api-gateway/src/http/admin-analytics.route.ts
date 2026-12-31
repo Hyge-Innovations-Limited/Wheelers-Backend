@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { activityClient, analyticsClient, userClient } from '@wheleers/db';
 import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { sendJson } from './utils';
+import { activityFullFor } from '../admin/activity-numbers';
 import { GUEST_USER_ID, OUTCOME_FAILED, OUTCOME_OK, OUTCOME_PROBE } from '../analytics/user-outcomes';
 
 interface AnalyticsDeps {
@@ -171,6 +172,10 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
  * `ok` is everything that worked. With it, the last 24 hours counted: how
  * many problems, how many people, how many were our fault, and the problems
  * hitting the most people.
+ *
+ * An admin not on ADMIN_ACTIVITY_FULL (admin/activity-numbers.ts) gets `limited: true`, `summary: null` and
+ * `problems` (each problem and how many people hit it, nothing else) and only rows that worked, whatever `outcome`
+ * asks: no failed rows, no counts, no probes.
  */
 export async function handleAdminAppActivityRoute(
   req: IncomingMessage,
@@ -193,26 +198,29 @@ export async function handleAdminAppActivityRoute(
   // The window looked at: `from`–`to` when a range is picked, else the last 24 hours.
   const to = moment('to');
   const since = moment('from') ?? new Date((to?.getTime() ?? Date.now()) - 24 * 60 * 60 * 1000);
+  const full = activityFullFor(auth);
   const pageCursor = moment('before');
   const before = pageCursor && to ? (pageCursor < to ? pageCursor : to) : (pageCursor ?? to);
 
   const [page, failures, probes] = await Promise.all([
     activityClient.listPage({
-      eventTypes: outcome === 'failed' ? [OUTCOME_FAILED] : undefined,
-      exceptTypes: [OUTCOME_PROBE],
+      eventTypes: outcome === 'failed' && full ? [OUTCOME_FAILED] : undefined,
+      // Limited admins never get a failed row (who it failed for), whatever they ask.
+      exceptTypes: full ? [OUTCOME_PROBE] : [OUTCOME_PROBE, OUTCOME_FAILED],
       userId: url.searchParams.get('userId') ?? undefined,
       before,
       after: since,
       limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 60,
     }),
     activityClient.listSince(OUTCOME_FAILED, since, 2000, to),
-    activityClient.listSince(OUTCOME_PROBE, since, 2000, to),
+    full ? activityClient.listSince(OUTCOME_PROBE, since, 2000, to) : Promise.resolve([]),
   ]);
   // A bot's "not found" saved before probes were told apart is not a person's problem either.
   const byPerson = <T extends { userId: string; metadata: unknown }>(row: T) =>
     !(row.userId === GUEST_USER_ID && (row.metadata as Record<string, unknown> | null)?.status === 404 && !(row.metadata as Record<string, unknown>).phone);
   // "ok" is everything but the refusals; asked for alone, they are dropped from the page.
-  const rows = (outcome === 'ok' ? page.rows.filter((row) => row.eventType !== OUTCOME_FAILED) : page.rows).filter(byPerson);
+  // A limited admin gets what worked, whichever they asked for.
+  const rows = (outcome === 'ok' || !full ? page.rows.filter((row) => row.eventType !== OUTCOME_FAILED) : page.rows).filter(byPerson);
 
   const userIds = [...new Set(rows.map((row) => row.userId).filter((id) => id !== GUEST_USER_ID))];
   const users = userIds.length ? await userClient.findManyByIds(userIds).catch(() => []) : [];
@@ -246,11 +254,56 @@ export async function handleAdminAppActivityRoute(
     const ip = text(meta.ip) ?? 'unknown';
     probeAddresses.set(ip, (probeAddresses.get(ip) ?? 0) + 1);
   }
+  const topProblems = [...problems.values()]
+    .sort((a, b) => b.people.size - a.people.size || b.count - a.count)
+    .slice(0, 6);
   const most = (counts: Map<string, number>, take: number) =>
     [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, take).map(([name, count]) => ({ name, count }));
 
+  const rowsOut = rows.map((row) => {
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    const failed = row.eventType === OUTCOME_FAILED;
+    const user = userById.get(row.userId) ?? null;
+    return {
+      id: row.id,
+      at: row.createdAt.toISOString(),
+      ok: !failed,
+      // What they entered, after what they did: "Entered a referral code: DEJI".
+      action: [text(meta.action) ?? eventWords(row.eventType), text(meta.detail)].filter(Boolean).join(': '),
+      message: failed ? (text(meta.message) ?? 'The request was refused.') : null,
+      ourFault: meta.fault === 'ours',
+      userId: user ? row.userId : null,
+      name: user?.name ?? null,
+      phone: user?.phone ?? text(meta.phone),
+      role: user?.role ?? null,
+      signedIn: row.userId !== GUEST_USER_ID,
+      where: row.source,
+      rideId: row.rideId,
+      // For whoever has to find it in the logs.
+      technical: [text(meta.method), text(meta.path), typeof meta.status === 'number' ? String(meta.status) : null].filter(Boolean).join(' ') || null,
+    };
+  });
+  const range = { from: since.toISOString(), to: (to ?? new Date()).toISOString() };
+  const paging = {
+    hasMore: page.hasMore,
+    nextBefore: page.rows.length ? page.rows[page.rows.length - 1].createdAt.toISOString() : null,
+  };
+
+  if (!full) {
+    // summary is null so an older page shows no figures (and does not break); `problems` is all they get.
+    sendJson(res, 200, {
+      limited: true,
+      range,
+      summary: null,
+      problems: topProblems.map((problem) => ({ action: problem.action, message: problem.message, people: problem.people.size })),
+      rows: rowsOut,
+      ...paging,
+    });
+    return;
+  }
+
   sendJson(res, 200, {
-    range: { from: since.toISOString(), to: (to ?? new Date()).toISOString() },
+    range,
     probes: {
       count: probes.length,
       addresses: probeAddresses.size,
@@ -265,35 +318,9 @@ export async function handleAdminAppActivityRoute(
       failed: failures.filter(byPerson).length,
       people: affected.size,
       ourFault: ours,
-      top: [...problems.values()]
-        .sort((a, b) => b.people.size - a.people.size || b.count - a.count)
-        .slice(0, 6)
-        .map((problem) => ({ action: problem.action, message: problem.message, count: problem.count, people: problem.people.size, ours: problem.ours })),
+      top: topProblems.map((problem) => ({ action: problem.action, message: problem.message, count: problem.count, people: problem.people.size, ours: problem.ours })),
     },
-    rows: rows.map((row) => {
-      const meta = (row.metadata ?? {}) as Record<string, unknown>;
-      const failed = row.eventType === OUTCOME_FAILED;
-      const user = userById.get(row.userId) ?? null;
-      return {
-        id: row.id,
-        at: row.createdAt.toISOString(),
-        ok: !failed,
-        // What they entered, after what they did: "Entered a referral code: DEJI".
-        action: [text(meta.action) ?? eventWords(row.eventType), text(meta.detail)].filter(Boolean).join(': '),
-        message: failed ? (text(meta.message) ?? 'The request was refused.') : null,
-        ourFault: meta.fault === 'ours',
-        userId: user ? row.userId : null,
-        name: user?.name ?? null,
-        phone: user?.phone ?? text(meta.phone),
-        role: user?.role ?? null,
-        signedIn: row.userId !== GUEST_USER_ID,
-        where: row.source,
-        rideId: row.rideId,
-        // For whoever has to find it in the logs.
-        technical: [text(meta.method), text(meta.path), typeof meta.status === 'number' ? String(meta.status) : null].filter(Boolean).join(' ') || null,
-      };
-    }),
-    hasMore: page.hasMore,
-    nextBefore: page.rows.length ? page.rows[page.rows.length - 1].createdAt.toISOString() : null,
+    rows: rowsOut,
+    ...paging,
   });
 }

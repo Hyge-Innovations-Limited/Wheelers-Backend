@@ -7,15 +7,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { prisma, activityClient } = require('@wheleers/db');
+const { prisma, activityClient, adminClient } = require('@wheleers/db');
+const { createLocalAccessToken } = require('../apps/api-gateway/dist/auth/local.js');
 const { outcomeOf, plainReason, describeAction, describeLiveAction, OUTCOME_FAILED, OUTCOME_OK, OUTCOME_PROBE, GUEST_USER_ID } =
   require('../apps/api-gateway/dist/analytics/user-outcomes.js');
 const { handleAdminAppActivityRoute } = require('../apps/api-gateway/dist/http/admin-analytics.route.js');
 
-const made = { users: [], events: [] };
+const made = { users: [], events: [], admins: [] };
 test.after(async () => {
   await prisma.userActivityEvent.deleteMany({ where: { id: { in: made.events } } }).catch(() => {});
   await prisma.user.deleteMany({ where: { id: { in: made.users } } }).catch(() => {});
+  await prisma.adminUser.deleteMany({ where: { id: { in: made.admins } } }).catch(() => {});
   await prisma.$disconnect();
 });
 
@@ -166,4 +168,61 @@ test('what the person entered is kept with the line: a referral code nobody has 
   assert.equal(line.action, 'Entered a referral code: DEJI');
   const top = sent.summary.top.find((problem) => problem.message === marker);
   if (top) assert.equal(top.action, 'Entered a referral code', 'counted by problem, not split by every code typed');
+});
+
+test('an admin not on ADMIN_ACTIVITY_FULL sees only problems and how many people: no failed rows, no counts, no probes (Timi, 31 Dec 2026)', async () => {
+  const SECRET = 'activity-test-secret-0123456789abcdef';
+  const makeAdmin = async (role) => {
+    const row = await adminClient.create({ username: `t${randomUUID().replace(/-/g, '').slice(0, 12)}`, passwordHash: 'x', name: `Test ${role}`, role });
+    made.admins.push(row.id);
+    return { row, token: createLocalAccessToken(row.id, SECRET, 3600) };
+  };
+  const listed = await makeAdmin('STAFF');
+  const other = await makeAdmin('OWNER');
+  const before = process.env.ADMIN_ACTIVITY_FULL;
+  process.env.ADMIN_ACTIVITY_FULL = `someone, ${listed.row.username.toUpperCase()}`;
+
+  const user = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: 'Hidden Failer', phone: `+23480${Math.floor(10000000 + Math.random() * 89999999)}` } });
+  made.users.push(user.id);
+  const say = async (eventType, metadata) => { const row = await activityClient.record({ userId: user.id, eventType, source: 'app', metadata }); made.events.push(row.id); };
+  const marker = `Limited wall ${randomUUID()}`;
+  await say(OUTCOME_FAILED, { action: 'Searched for a driver', message: marker, fault: 'ours' });
+  await say(OUTCOME_FAILED, { action: 'Searched for a driver', message: marker, fault: 'ours' });
+  await say(OUTCOME_OK, { action: 'Scheduled a ride', status: 201 });
+  const probePath = `/vendor/${randomUUID()}.php`;
+  const probe = await activityClient.record({ userId: GUEST_USER_ID, eventType: OUTCOME_PROBE, source: 'app', metadata: { method: 'GET', path: probePath, status: 404 } });
+  made.events.push(probe.id);
+
+  const ask = async (token, query) => {
+    let sent;
+    const res = { setHeader() {}, end(body) { sent = JSON.parse(body); }, statusCode: 0 };
+    await handleAdminAppActivityRoute({ headers: { authorization: `Bearer ${token}` } }, res, { adminApiKey: 'test-key', jwtSecret: SECRET }, new URL(`http://x/admin/analytics/app-activity?${query}`));
+    return { status: res.statusCode, body: sent };
+  };
+  try {
+    for (const outcome of ['failed', 'all', 'ok']) {
+      const { status, body } = await ask(other.token, `outcome=${outcome}&limit=200`);
+      assert.equal(status, 200);
+      assert.equal(body.limited, true);
+      assert.equal(body.summary, null, `${outcome}: no figures`);
+      assert.equal(body.probes, undefined, `${outcome}: no bots`);
+      assert.ok(body.rows.every((row) => row.ok === true && row.message === null), `${outcome}: no failed row`);
+      assert.ok(!body.rows.some((row) => row.name === 'Hidden Failer' && !row.ok));
+      const problem = body.problems.find((p) => p.message === marker);
+      if (problem) assert.deepEqual(Object.keys(problem).sort(), ['action', 'message', 'people'], 'how many people, nothing else');
+      if (problem) assert.equal(problem.people, 1);
+    }
+    for (const outcome of ['failed', 'all', 'ok']) {
+      const theirs = await ask(other.token, `outcome=${outcome}&userId=${user.id}`);
+      assert.deepEqual(theirs.body.rows.map((row) => row.action), ['Scheduled a ride'], `${outcome}: only what worked`);
+    }
+
+    const full = await ask(listed.token, `outcome=failed&userId=${user.id}`);
+    assert.equal(full.body.limited, undefined);
+    assert.equal(full.body.rows.filter((row) => row.message === marker).length, 2, 'a named admin sees every failed row');
+    assert.ok(full.body.summary.failed >= 2 && full.body.summary.ourFault >= 2);
+    assert.ok(full.body.probes);
+  } finally {
+    if (before === undefined) delete process.env.ADMIN_ACTIVITY_FULL; else process.env.ADMIN_ACTIVITY_FULL = before;
+  }
 });

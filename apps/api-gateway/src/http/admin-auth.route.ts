@@ -17,6 +17,8 @@ export interface AdminAuth {
   adminName: string;
   role: AdminRoleName;
   access?: AdminAccess;
+  /** The admin's sign-in name (null for the API key). */
+  username?: string | null;
 }
 
 /** May this admin use that area? Owners always; others by their switches (the role's defaults when none were read). */
@@ -379,14 +381,14 @@ export async function verifyAdminAuth(
     if (admin?.active) {
       // Support only gets the support desk (and what an owner switched on), whichever route asks.
       if (admin.role === 'SUPPORT' && !passedDoor.has(req) && !(await adminMayUsePath(admin, req.method, pathOf(req)))) return null;
-      return { adminId: admin.id, adminName: admin.name, role: admin.role, access: await accessWithGrants(admin) };
+      return { adminId: admin.id, adminName: admin.name, role: admin.role, access: await accessWithGrants(admin), username: admin.username };
     }
   }
 
   // Fall back to API key (bootstrap): it can do anything an owner can.
   const key = req.headers['x-admin-key'] as string | undefined;
   if (key === deps.adminApiKey && deps.adminApiKey) {
-    return { adminId: null, adminName: 'api-key', role: 'OWNER', access: effectiveAccess('OWNER', null) };
+    return { adminId: null, adminName: 'api-key', role: 'OWNER', access: effectiveAccess('OWNER', null), username: null };
   }
 
   return null;
