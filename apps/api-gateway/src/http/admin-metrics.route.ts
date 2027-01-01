@@ -238,7 +238,7 @@ export async function handleAdminGroupRideMetricsRoute(
   }
 }
 
-/** GET /admin/rides?status=&q=&limit=&offset= */
+/** GET /admin/rides?status=&q=&limit=&offset=&unique=1 (unique: one row per request, with tries; adds `requests`) */
 export async function handleAdminListRidesRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -253,6 +253,7 @@ export async function handleAdminListRidesRoute(
       q: url.searchParams.get('q') ?? undefined,
       limit: intParam(url, 'limit', 25),
       offset: intParam(url, 'offset', 0),
+      unique: url.searchParams.get('unique') === '1',
     });
     sendJson(res, 200, result);
   } catch (error) {

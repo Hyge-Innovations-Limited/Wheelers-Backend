@@ -940,18 +940,37 @@ export const adminMetricsClient = {
     }));
   },
 
-  /** The rides table: filterable and paged, unlike the old fixed top-20. */
+  /** The rides table: filterable and paged, unlike the old fixed top-20. `unique`: see uniqueRidePage. */
   listRides: async (options: {
     status?: string;
     q?: string;
     limit?: number;
     offset?: number;
+    unique?: boolean;
   } = {}) => {
     const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
     const offset = Math.max(options.offset ?? 0, 0);
     const q = options.q?.trim();
     // "WH-01234", "wh1234" or "#1234": the trip ID a rider or driver quotes.
     const tripNumber = q ? parseTripId(q) : null;
+
+    if (options.unique) {
+      const page = await uniqueRidePage({ status: options.status, q, tripNumber, limit, offset });
+      const found = page.ids.length
+        ? await prisma.ride.findMany({ where: { id: { in: page.ids.map((x) => x.id) } }, select: RIDE_ROW_SELECT })
+        : [];
+      const byId = new Map(found.map((r) => [r.id, r]));
+      const ordered = page.ids.flatMap((x) => (byId.has(x.id) ? [{ row: byId.get(x.id)!, tries: x.tries }] : []));
+      const items = await rideRows(ordered.map((x) => x.row));
+      return {
+        items: items.map((item, i) => ({ ...item, tries: ordered[i].tries })),
+        total: page.total,
+        requests: page.requests,
+        limit,
+        offset,
+        hasMore: offset + page.ids.length < page.total,
+      };
+    }
 
     // `live` is every status where somebody is mid-journey right now: a rider
     // waiting on bids, a driver on the way, a trip under way. An operator
@@ -986,17 +1005,34 @@ export const adminMetricsClient = {
         orderBy: { createdAt: 'desc' },
         skip: offset,
         take: limit,
-        select: {
-          id: true, tripNumber: true, riderId: true, driverId: true, status: true,
-          pickupAddress: true, destAddress: true,
-          fareEstimateNgn: true, fareFinalNgn: true, platformFeeNgn: true,
-          distanceKm: true, durationSeconds: true, cancelReason: true,
-          createdAt: true, completedAt: true, cancelledAt: true,
-          driver: { select: { id: true, user: { select: { name: true } } } },
-        },
+        select: RIDE_ROW_SELECT,
       }),
       prisma.ride.count({ where }),
     ]);
+
+    return {
+      items: await rideRows(rows),
+      total,
+      limit,
+      offset,
+      hasMore: offset + rows.length < total,
+    };
+  },
+};
+
+const RIDE_ROW_SELECT = {
+  id: true, tripNumber: true, riderId: true, driverId: true, status: true,
+  pickupAddress: true, destAddress: true,
+  fareEstimateNgn: true, fareFinalNgn: true, platformFeeNgn: true,
+  distanceKm: true, durationSeconds: true, cancelReason: true,
+  createdAt: true, completedAt: true, cancelledAt: true,
+  driver: { select: { id: true, user: { select: { name: true } } } },
+} satisfies Prisma.RideSelect;
+
+type RideRowSource = Prisma.RideGetPayload<{ select: typeof RIDE_ROW_SELECT }>;
+
+/** The rides table's rows, with each rider's name and phone (one lookup for the page). */
+async function rideRows(rows: RideRowSource[]) {
 
     // One lookup for every rider on the page, so the table shows people.
     const riderIds = [...new Set(rows.map((r) => r.riderId))];
@@ -1008,8 +1044,7 @@ export const adminMetricsClient = {
       : [];
     const riderById = new Map(riders.map((r) => [r.id, r]));
 
-    return {
-      items: rows.map((r) => ({
+    return rows.map((r) => ({
         id: r.id,
         tripId: formatTripId(r.tripNumber),
         status: r.status,
@@ -1029,11 +1064,81 @@ export const adminMetricsClient = {
         createdAt: r.createdAt,
         completedAt: r.completedAt,
         cancelledAt: r.cancelledAt,
-      })),
-      total,
-      limit,
-      offset,
-      hasMore: offset + rows.length < total,
-    };
-  },
-};
+      }));
+}
+
+/** How far apart two pickups (or two destinations) may be and still be the same trip asked again. */
+export const UNIQUE_REQUEST_METRES = 500;
+/** How long after a rider's last try a new try still counts as the same request. */
+export const UNIQUE_REQUEST_GAP_MINUTES = 120;
+
+/**
+ * "Unique requests" on admin Rides (Timi, 1 Jan 2027): a rider who searched four times for the same trip is one
+ * request. A ride joins the rider's previous one when it is within UNIQUE_REQUEST_GAP_MINUTES of it and both its
+ * pickup and its destination are within UNIQUE_REQUEST_METRES of that one's; each run of those is one request, shown
+ * by its newest ride with how many tries it took. Status and search apply to that newest ride, so Cancelled means
+ * requests that ended with no trip. Group trips' own rows are left out, as everywhere on this page.
+ */
+async function uniqueRidePage(o: { status?: string; q?: string; tripNumber: number | null; limit: number; offset: number }) {
+  const filters: Prisma.Sql[] = [Prisma.sql`rn = 1`];
+  if (o.status && o.status !== 'all') {
+    const statuses = o.status === 'live' ? [...ACTIVE_RIDE_STATUSES] : [o.status];
+    filters.push(Prisma.sql`status::text IN (${Prisma.join(statuses)})`);
+  }
+  if (o.q) {
+    const like = `%${o.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const any: Prisma.Sql[] = [
+      Prisma.sql`"pickupAddress" ILIKE ${like}`,
+      Prisma.sql`"destAddress" ILIKE ${like}`,
+      Prisma.sql`id = ${o.q}`,
+      Prisma.sql`"riderId" = ${o.q}`,
+    ];
+    if (o.tripNumber) any.push(Prisma.sql`"tripNumber" = ${o.tripNumber}`);
+    filters.push(Prisma.sql`(${Prisma.join(any, ' OR ')})`);
+  }
+  const where = Prisma.join(filters, ' AND ');
+  const chains = Prisma.sql`
+    WITH base AS (
+      SELECT id, "riderId", "createdAt", status, "pickupAddress", "destAddress", "tripNumber",
+        "pickupLat", "pickupLng", "destLat", "destLng",
+        LAG("createdAt") OVER w AS p_at,
+        LAG("pickupLat") OVER w AS p_plat, LAG("pickupLng") OVER w AS p_plng,
+        LAG("destLat") OVER w AS p_dlat, LAG("destLng") OVER w AS p_dlng
+      FROM "Ride"
+      WHERE "groupRole" IS DISTINCT FROM 'TRIP'
+      WINDOW w AS (PARTITION BY "riderId" ORDER BY "createdAt", id)
+    ), flagged AS (
+      SELECT *, CASE
+        WHEN p_at IS NULL THEN 1
+        WHEN "createdAt" - p_at > make_interval(mins => ${UNIQUE_REQUEST_GAP_MINUTES}::int) THEN 1
+        WHEN 111320 * sqrt(power("pickupLat" - p_plat, 2) + power(cos(radians("pickupLat")) * ("pickupLng" - p_plng), 2)) > ${UNIQUE_REQUEST_METRES} THEN 1
+        WHEN 111320 * sqrt(power("destLat" - p_dlat, 2) + power(cos(radians("destLat")) * ("destLng" - p_dlng), 2)) > ${UNIQUE_REQUEST_METRES} THEN 1
+        ELSE 0 END AS fresh
+      FROM base
+    ), chained AS (
+      SELECT *, SUM(fresh) OVER (PARTITION BY "riderId" ORDER BY "createdAt", id) AS chain FROM flagged
+    ), grouped AS (
+      SELECT *,
+        COUNT(*) OVER (PARTITION BY "riderId", chain) AS tries,
+        ROW_NUMBER() OVER (PARTITION BY "riderId", chain ORDER BY "createdAt" DESC, id DESC) AS rn
+      FROM chained
+    )`;
+  const rows = await prisma.$queryRaw<Array<{ id: string; tries: bigint; total: bigint; requests: bigint }>>`
+    ${chains}
+    SELECT id, tries, COUNT(*) OVER () AS total, SUM(tries) OVER () AS requests
+    FROM grouped WHERE ${where}
+    ORDER BY "createdAt" DESC, id DESC
+    LIMIT ${o.limit} OFFSET ${o.offset}`;
+  if (rows.length === 0 && o.offset > 0) {
+    // Past the last page: the window gave no counts, so count on their own.
+    const [count] = await prisma.$queryRaw<Array<{ total: bigint; requests: bigint | null }>>`
+      ${chains}
+      SELECT COUNT(*) AS total, SUM(tries) AS requests FROM grouped WHERE ${where}`;
+    return { ids: [], total: Number(count?.total ?? 0), requests: Number(count?.requests ?? 0) };
+  }
+  return {
+    ids: rows.map((r) => ({ id: r.id, tries: Number(r.tries) })),
+    total: Number(rows[0]?.total ?? 0),
+    requests: Number(rows[0]?.requests ?? 0),
+  };
+}
