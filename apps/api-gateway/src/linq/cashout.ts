@@ -336,6 +336,18 @@ export function createCashout(deps: CashoutDeps) {
     return view(await fresh(row));
   }
 
+  /**
+   * Is `to` the deposit address of this rider's own cash out, still open, not sent to yet and inside Linq's window?
+   * The wallet lets that one send go before the first $3 deposit counts (Timi, 1 Jan 2027).
+   */
+  async function isOpenDeposit(userId: string, to: string): Promise<boolean> {
+    const row = await prisma.linqPayout.findFirst({
+      where: { userId, depositAddress: to, stage: 'OPEN', sentMoveId: null, expiresAt: { gt: now() } },
+      select: { id: true },
+    });
+    return Boolean(row);
+  }
+
   /** Linq's webhook named an order: if it is a cash out, ask Linq about it. */
   async function checkByOrderId(orderId: string): Promise<boolean> {
     const row = await prisma.linqPayout.findUnique({ where: { orderId } });
@@ -356,7 +368,7 @@ export function createCashout(deps: CashoutDeps) {
     for (const row of rows) await check(row).catch((error) => console.warn('[linq] payout job', { orderId: row.orderId, error: error instanceof Error ? error.message : String(error) }));
   }
 
-  return { allowed, status, checkAccount, order, sent, one, checkByOrderId, runJobs };
+  return { allowed, status, checkAccount, order, sent, one, checkByOrderId, runJobs, isOpenDeposit };
 }
 
 export type Cashout = ReturnType<typeof createCashout>;

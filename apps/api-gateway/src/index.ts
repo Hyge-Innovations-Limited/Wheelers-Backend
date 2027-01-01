@@ -958,7 +958,9 @@ async function bootstrap(): Promise<void> {
         // prices in USDC. Quidax only where Linq is not set up at all (testnet, a laptop).
         // The half-hour rate is kept under Linq's own name, so a market rate kept before never shows once Linq is on.
         const fx = linq ? { source: "linq", ngnPerUsd: () => linq.rate() } : createFx();
-        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx, prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish,
+        // A cash out (Linq offramp) may send before the first $3 deposit counts: only to its own deposit address.
+        const cashoutTo = linq ? (userId: string, to: string) => linq.cashout.isOpenDeposit(userId, to) : undefined;
+        return createOwnWallet({ config: ownWalletConfig, chains, swaps, fx, prices: createCoinPrices(), redis: redisCommandClient, reader, tellRider, nairaFinish, cashoutTo,
           walletRate: async () => (linq ? linq.rate() : null),
         });
       })()

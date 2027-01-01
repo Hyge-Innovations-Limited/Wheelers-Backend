@@ -486,6 +486,23 @@ test('a naira deposit still finishing may swap and pay the fee wallet before the
   await assert.rejects(other.wallet.send(u2, { chain: 'stellar', signed: 'usdc-elsewhere' }), (e) => e.code === 'NOT_STARTED');
 });
 
+test('a cash out may send to its own Linq address before the first deposit counts; nowhere else', async () => {
+  const asked = [];
+  const { wallet, state } = setup({ cashoutTo: async (userId, to) => { asked.push(to); return to === 'someone'; } });
+  const user = await rider();
+  await withWallet(wallet, user);
+  state.coins.stellar = { USDC: 15_000_000n, XLM: 25_000_000n };
+  assert.equal((await wallet.send(user, { chain: 'stellar', signed: 'cash-1' })).status, 'SUBMITTED');
+  assert.deepEqual(asked, ['someone']);
+  // Not the open cash out's address: the $3 rule as before.
+  const other = setup({ cashoutTo: async () => false });
+  const u2 = await rider();
+  await withWallet(other.wallet, u2);
+  await assert.rejects(other.wallet.send(u2, { chain: 'stellar', signed: 'cash-2' }), (e) => e.code === 'NOT_STARTED');
+  // Swaps are not part of it.
+  await assert.rejects(wallet.swapQuote(user, { chain: 'stellar', from: 'XLM', units: '1000' }), (e) => e.code === 'NOT_STARTED');
+});
+
 test('what the wallet is worth: at Linq\'s rate when it answers, else the market rate as before', async () => {
   let linq = 1546.15;
   const { wallet, state } = setup({ walletRate: async () => linq });

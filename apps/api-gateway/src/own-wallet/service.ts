@@ -33,6 +33,11 @@ export interface OwnWalletDeps {
    */
   nairaFinish?: { feeAddress: string | null; finishing(userId: string): Promise<boolean> };
   /**
+   * Crypto → naira (Timi, 1 Jan 2027: "I have ₦2,246, I should be able to withdraw it"): a send to the deposit address
+   * of the rider's own open cash out goes before the first $3 deposit counts. Only that address, never any other send.
+   */
+  cashoutTo?: (userId: string, to: string) => Promise<boolean>;
+  /**
    * Naira per $1 for what the wallet is worth (Timi, 21 Dec 2026: "use Linq's rate"): what naira buys here, so a
    * deposit shows at the price it was bought. Null or absent: the half-hour market rate, as before. Ride prices in
    * USDC keep their own rate.
@@ -303,6 +308,12 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     return n.finishing(userId).catch(() => false);
   }
 
+  /** A send to the rider's own open cash out (Linq's address for it): allowed before the first deposit counts. */
+  async function cashoutStep(userId: string, chain: ChainName, to: string): Promise<boolean> {
+    if (!deps.cashoutTo || chain !== 'stellar' || !to) return false;
+    return deps.cashoutTo(userId, to).catch(() => false);
+  }
+
   async function startedOrSay(userId: string) {
     const w = await prisma.cryptoOwnWallet.findUnique({ where: { userId_network: { userId, network } } });
     if (!w?.startedAt) {
@@ -327,7 +338,7 @@ export function createOwnWallet(deps: OwnWalletDeps) {
     }
     const claimedTo = typeof body['to'] === 'string' ? body['to'] : undefined;
     const detail = await chains[chain].inspect(address, signed, claimedTo);
-    if (detail.kind === 'send' && !(await nairaStep(user.id, chain, detail.to))) await startedOrSay(user.id);
+    if (detail.kind === 'send' && !(await nairaStep(user.id, chain, detail.to)) && !(await cashoutStep(user.id, chain, detail.to))) await startedOrSay(user.id);
     if (detail.kind === 'send' && detail.units <= 0n) throw new OwnWalletError('NOT_A_SEND', 'Enter an amount above 0.', 400);
 
     return keepAndSubmit(user.id, chain, address, {

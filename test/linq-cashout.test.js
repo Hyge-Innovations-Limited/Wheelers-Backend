@@ -322,6 +322,23 @@ test('webhook and job: a signed offramp event makes us ask Linq; the job follows
   assert.equal((await prisma.linqPayout.findUnique({ where: { id: o.id } })).stage, 'DONE');
 });
 
+test('before the first $3: only an open, unsent cash out\'s own address, inside its time, lets a send go', async () => {
+  const fake = fakeLinq();
+  const linq = make(fake);
+  const u = await rider();
+  const v = await rider();
+  assert.equal(await linq.cashout.isOpenDeposit(u.id, DEPOSIT), false, 'no order yet');
+  const o = await linq.cashout.order(u, { to: 'wallet', coin: 'USDC', amountCoin: 1.48, walletAddress: u.address });
+  assert.equal(await linq.cashout.isOpenDeposit(u.id, DEPOSIT), true);
+  assert.equal(await linq.cashout.isOpenDeposit(v.id, DEPOSIT), false, 'another rider');
+  assert.equal(await linq.cashout.isOpenDeposit(u.id, u.address), false, 'another address');
+  await prisma.linqPayout.update({ where: { id: o.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  assert.equal(await linq.cashout.isOpenDeposit(u.id, DEPOSIT), false, 'out of time');
+  await prisma.linqPayout.update({ where: { id: o.id }, data: { expiresAt: new Date(Date.now() + 60_000) } });
+  await linq.cashout.sent(u, o.id, { moveId: (await move(u)).id });
+  assert.equal(await linq.cashout.isOpenDeposit(u.id, DEPOSIT), false, 'already sent: one send only');
+});
+
 test('HTTP: signed in only, own orders only, off says enabled false', async () => {
   const fake = fakeLinq();
   const { call, close } = await serve(make(fake));
