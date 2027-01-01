@@ -78,7 +78,8 @@ export type RideEventsProducer = {
   rideBooked(event: RideBookedEvent): Promise<void>;
   scheduledRideReminder(event: ScheduledRideReminderEvent): Promise<void>;
   /** One push (and the app's notification list) to each of these users, in one batch. */
-  pushUsers(params: { userIds: string[]; title: string; body: string; data: Record<string, string> }): Promise<void>;
+  /** inApp false: the push only, no row in the in-app inbox (a request that is gone in minutes). */
+  pushUsers(params: { userIds: string[]; title: string; body: string; data: Record<string, string>; inApp?: boolean }): Promise<void>;
 };
 
 export function createRideEventsProducer(producer: WheelersProducer): RideEventsProducer {
@@ -304,7 +305,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
       await producer.send(TOPICS.RIDE_EVENTS, event as any, { key: event.rideId });
     },
 
-    async pushUsers({ userIds, title, body, data }) {
+    async pushUsers({ userIds, title, body, data, inApp: toInbox = true }) {
       const timestamp = new Date().toISOString();
       const batch = [...new Set(userIds)].flatMap((userId) => {
         const push: PushSendEvent = { eventType: 'PUSH_SEND', notificationId: randomUUID(), userId, title, body, data, priority: 'high', timestamp };
@@ -314,7 +315,7 @@ export function createRideEventsProducer(producer: WheelersProducer): RideEvents
         };
         return [
           { topic: TOPICS.NOTIFICATION_EVENTS, value: push as any, options: { key: userId } },
-          { topic: TOPICS.NOTIFICATION_EVENTS, value: inApp as any, options: { key: userId } },
+          ...(toInbox ? [{ topic: TOPICS.NOTIFICATION_EVENTS, value: inApp as any, options: { key: userId } }] : []),
         ];
       });
       // Batches of 200 messages: a list of every offline driver is one call, never one huge send.

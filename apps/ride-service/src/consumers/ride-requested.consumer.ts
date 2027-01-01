@@ -24,6 +24,7 @@ import type { PendingRideMatch, RideServiceState } from '../index';
 import type { RideEventsProducer } from '../producers/ride-events.producer';
 import { matchDriver } from '../handlers/match-driver.handler';
 import { haversineKm } from '../utils/geo';
+import { createOfflineRequestAlerts } from '../handlers/offline-request-alerts';
 
 /** How long one offer card rings on a driver's phone. */
 const OFFER_TTL_MS = RIDE.OFFER_TTL_SECONDS * 1000;
@@ -51,9 +52,12 @@ export function createRideRequestedConsumer(params: {
   /** Waits between the retries of the assignment write (tests make them short). */
   assignRetryDelaysMs?: number[];
   rideEventsProducer: RideEventsProducer;
+  /** Requests for offline Always online drivers (tests pass their own). */
+  offlineAlerts?: ReturnType<typeof createOfflineRequestAlerts>;
 }): { handle: (value: unknown, ctx: MessageContext) => Promise<void>; rehydrate: () => Promise<number>; handleGroupTrip: (event: GroupTripFormedEvent | GroupTripEndedEvent) => Promise<void>; rescanEmptySearches: () => Promise<number>; wakeDueListedRides: () => Promise<number> } {
   const { state, rideEnv, rideEventsProducer } = params;
   const assignRetryDelaysMs = params.assignRetryDelaysMs ?? [250, 1_000, 3_000];
+  const offlineAlerts = params.offlineAlerts ?? createOfflineRequestAlerts({ pushUsers: (p) => rideEventsProducer.pushUsers(p) });
 
   /**
    * Group trips (Timi, 17 Nov 2026), from the group-ride events: formed, the seats' own searches stop (the trip
@@ -464,7 +468,23 @@ export function createRideRequestedConsumer(params: {
    * online their app gets the card (onDriverOnline). Never fails the search.
    */
   async function alertOfflineDrivers(event: RideRequestedEvent): Promise<void> {
-    if (event.scheduled !== true || event.groupTrip) return;
+    if (event.groupTrip) return;
+    if (event.scheduled !== true) {
+      // A ride for now: offline Always online drivers of the area, after 30 s with no bid (OFFLINE_REQUESTS).
+      offlineAlerts.consider(
+        event,
+        () => {
+          const pending = state.pendingMatchesByRideId.get(event.rideId);
+          return Boolean(pending) && !state.assignedDriversByRideId.has(event.rideId) && pending!.counterOfferDrivers.size === 0;
+        },
+        (driverId) => state.onlineDrivers.has(driverId),
+        (driverIds) => {
+          const pending = state.pendingMatchesByRideId.get(event.rideId);
+          if (pending) for (const id of driverIds) (pending.directedDriverIds ??= new Set()).add(id);
+        },
+      );
+      return;
+    }
     try {
       const offline = await driverClient.findApprovedOffline();
       if (offline.length === 0) return;
