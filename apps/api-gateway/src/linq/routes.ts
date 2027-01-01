@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { authenticateHttpUser, HttpAuthError } from '../http/authenticate';
 import { readJsonBody, readRawBody, sendJson } from '../http/utils';
 import type { RedisClient } from '../redis/client';
+import { CashoutError } from './cashout';
 import { LinqError, type Linq } from './service';
 
 /**
@@ -15,6 +16,13 @@ import { LinqError, type Linq } from './service';
  *   POST /wallet/own/naira/order/<id>/finish { step, moveId } → the phone did a finishing send/swap; the next step or done
  *   POST /wallet/own/naira/order/<id>/sent  the rider tapped "I've sent it": an unpaid deposit is set aside (a new one may start)
  *   GET  /wallet/own/naira/order/<id>    one of the rider's own orders, asked of Linq while open
+ * Crypto → naira (1 Jan 2027, LINQ_CASHOUT):
+ *   GET  /wallet/own/cashout             → { enabled, step, rates, banks, wallet, open, recent }
+ *   POST /wallet/own/cashout/account     { bankCode, accountNumber } → { accountName }: the name, from Linq
+ *   POST /wallet/own/cashout/order       { to: wallet|bank, coin, amountCoin, walletAddress, bankCode?, accountNumber? }
+ *                                        → Linq's deposit address and the naira it pays; nothing moved yet
+ *   POST /wallet/own/cashout/order/<id>/sent { moveId } → the phone sent the coin with the wallet's own send
+ *   GET  /wallet/own/cashout/order/<id>  one of the rider's own, asked of Linq while open
  * Linq:
  *   POST /linq/webhook                   signed with LINQ_WEBHOOK_SECRET; only makes us ask Linq
  */
@@ -59,6 +67,7 @@ export async function handleLinqRoute(
     return true;
   }
 
+  if (path === '/wallet/own/cashout' || path.startsWith('/wallet/own/cashout/')) return cashoutRoute(req, res, deps, path);
   if (path !== '/wallet/own/naira' && !path.startsWith('/wallet/own/naira/')) return false;
   let user: Awaited<ReturnType<typeof authenticateHttpUser>>;
   try {
@@ -148,6 +157,90 @@ export async function handleLinqRoute(
       return true;
     }
     console.error('[linq] route failed', { path, error: error instanceof Error ? error.message : String(error) });
+    sendJson(res, 500, { error: 'Try again.', code: 'FAILED' });
+    return true;
+  }
+}
+
+async function cashoutRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: { jwtSecret: string; linq: Linq | null; redis?: RedisClient | null },
+  path: string,
+): Promise<boolean> {
+  let user: Awaited<ReturnType<typeof authenticateHttpUser>>;
+  try {
+    user = await authenticateHttpUser(req, deps.jwtSecret);
+  } catch (error) {
+    sendJson(res, error instanceof HttpAuthError ? 401 : 500, { error: error instanceof HttpAuthError ? error.message : 'Try again.' });
+    return true;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  const cashout = deps.linq?.cashout ?? null;
+  if (!cashout) {
+    if (req.method === 'GET' && path === '/wallet/own/cashout') sendJson(res, 200, { enabled: false });
+    else sendJson(res, 403, { error: 'Cash out is not available yet.', code: 'NOT_AVAILABLE' });
+    return true;
+  }
+  const tooMany = () => sendJson(res, 429, { error: 'Too many tries. Try again later.', code: 'TOO_MANY' });
+  try {
+    if (path === '/wallet/own/cashout' && req.method === 'GET') {
+      sendJson(res, 200, (await cashout.status(user)) as Record<string, unknown>);
+      return true;
+    }
+    const one = /^\/wallet\/own\/cashout\/order\/([0-9a-f-]{36})$/i.exec(path);
+    if (one && req.method === 'GET') {
+      if (await overLimit(deps.redis, `linq:cash-look:${user.id}`, 30, 60)) {
+        tooMany();
+        return true;
+      }
+      sendJson(res, 200, (await cashout.one(user, one[1]!)) as Record<string, unknown>);
+      return true;
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return true;
+    }
+    let body: unknown = null;
+    try {
+      body = await readJsonBody(req, 4 * 1024);
+    } catch {
+      sendJson(res, 400, { error: 'Try again.', code: 'BAD_BODY' });
+      return true;
+    }
+    if (path === '/wallet/own/cashout/account') {
+      if (await overLimit(deps.redis, `linq:cash-account:${user.id}`, 20, 60 * 60)) {
+        tooMany();
+        return true;
+      }
+      sendJson(res, 200, (await cashout.checkAccount(user, body)) as Record<string, unknown>);
+      return true;
+    }
+    if (path === '/wallet/own/cashout/order') {
+      if (await overLimit(deps.redis, `linq:cash-order:${user.id}`, 10, 60 * 60)) {
+        tooMany();
+        return true;
+      }
+      sendJson(res, 200, (await cashout.order(user, body)) as Record<string, unknown>);
+      return true;
+    }
+    const sent = /^\/wallet\/own\/cashout\/order\/([0-9a-f-]{36})\/sent$/i.exec(path);
+    if (sent) {
+      if (await overLimit(deps.redis, `linq:cash-sent:${user.id}`, 30, 60 * 60)) {
+        tooMany();
+        return true;
+      }
+      sendJson(res, 200, (await cashout.sent(user, sent[1]!, body)) as Record<string, unknown>);
+      return true;
+    }
+    sendJson(res, 404, { error: 'Not found' });
+    return true;
+  } catch (error) {
+    if (error instanceof CashoutError) {
+      sendJson(res, error.status, { error: error.message, code: error.code });
+      return true;
+    }
+    console.error('[linq] cash out route failed', { path, error: error instanceof Error ? error.message : String(error) });
     sendJson(res, 500, { error: 'Try again.', code: 'FAILED' });
     return true;
   }

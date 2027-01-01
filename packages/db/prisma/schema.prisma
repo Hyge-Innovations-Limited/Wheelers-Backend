@@ -3157,6 +3157,48 @@ model LinqOrder {
   @@index([userId, finishState])
 }
 
+/// Crypto → naira through Linq's offramp (Timi, 1 Jan 2027): Swap (into the rider's Wheelers wallet account) or
+/// Withdraw (to a bank the rider picks). The phone sends the coin to Linq's deposit address; Linq pays the naira.
+model LinqPayout {
+  id             String    @id @default(uuid())
+  userId         String
+  /// Linq's order id.
+  orderId        String    @unique
+  /// WALLET (the rider's Wheelers wallet account) or BANK (a bank account the rider picked).
+  destination    String
+  chain          String    @default("stellar")
+  /// USDC or XLM.
+  coin           String
+  /// The rider's own Stellar address: where the coin comes from, and where Linq sends it back if it fails.
+  fromAddress    String
+  /// Linq's address for this order only.
+  depositAddress String
+  amountCoin     Float
+  /// What Linq said it pays, in naira, at the rate it locked.
+  amountNgn      Float
+  rate           Float
+  bankCode       String
+  bankName       String
+  accountNumber  String
+  accountName    String
+  /// Linq's status as it wrote it ("initiated", "processing: in bank queue", "Settled in treasury", ...).
+  status         String
+  /// OPEN, DONE (naira settled) or ENDED (no deposit in time, or failed).
+  stage          String    @default("OPEN")
+  /// The rider's own send (CryptoSend) to the deposit address, once the phone reports it.
+  sentMoveId     String?   @unique
+  sentUnits      String?
+  sentAt         DateTime?
+  /// Linq waits 10 minutes for the coin.
+  expiresAt      DateTime
+  lastCheckedAt  DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([stage, lastCheckedAt])
+}
+
 /// Every try at the crypto identity check: one Prembly session each (3 a day).
 model CryptoKycAttempt {
   id         String    @id @default(uuid())

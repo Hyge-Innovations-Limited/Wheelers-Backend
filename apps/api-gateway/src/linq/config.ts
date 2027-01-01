@@ -18,6 +18,8 @@ import { phoneKey } from '../own-wallet/config';
  *   LINQ_MARGIN_PERCENT          optional: ours on top of Linq's price (2 by default)
  *   LINQ_XLM_BUFFER_PERCENT      optional: extra XLM bought for a never-started wallet, so a falling price never
  *                                leaves the rider short; what is left after the swap is ours (3 by default)
+ *   LINQ_CASHOUT=off|testers|on  crypto → naira (Swap into the Wheelers wallet, Withdraw to a bank; Timi, 1 Jan 2027).
+ *                                off (the default): not shown. testers: the LINQ testers only. on: whoever has the Naira box
  *
  * A wrong or missing setting turns it off and says so in the log; it never stops the gateway.
  */
@@ -35,6 +37,8 @@ export interface LinqConfig {
   feeAddress: string | null;
   marginPercent: number;
   xlmBufferPercent: number;
+  /** Crypto → naira: off unless LINQ_CASHOUT says testers or on. */
+  cashout?: 'off' | LinqMode;
 }
 
 export const LINQ_DEFAULT_BASE_URL = 'https://confidential-brianna-uselinq-52e2b233.koyeb.app';
@@ -65,6 +69,9 @@ export function linqConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LinqCon
   if (marginPercent === null) return off('LINQ_MARGIN_PERCENT must be 0 to 20');
   const xlmBufferPercent = pct('LINQ_XLM_BUFFER_PERCENT', 3, 30);
   if (xlmBufferPercent === null) return off('LINQ_XLM_BUFFER_PERCENT must be 0 to 30');
+  const cashRaw = (env.LINQ_CASHOUT ?? 'off').trim().toLowerCase();
+  const cashout = cashRaw === 'testers' || cashRaw === 'on' ? cashRaw : 'off';
+  if (cashRaw && cashRaw !== cashout) console.error(`[linq] cash out off: LINQ_CASHOUT=${cashRaw} (use off, testers or on)`);
   const testersRaw = (env.LINQ_TESTERS ?? '').trim() || (env.CRYPTO_KYC_TESTERS ?? '').trim() || (env.CRYPTO_OWN_KEYS_TESTERS ?? '');
   return {
     mode: raw,
@@ -77,6 +84,7 @@ export function linqConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LinqCon
     feeAddress: feeRaw || null,
     marginPercent,
     xlmBufferPercent,
+    cashout,
   };
 }
 
@@ -85,5 +93,13 @@ export function linqAllowed(config: LinqConfig | null, user: { phone?: string | 
   if (!config) return false;
   if (user.role === 'DRIVER') return false;
   if (config.mode === 'on') return true;
+  return Boolean(user.phone && config.testers.has(phoneKey(user.phone)));
+}
+
+/** Crypto → naira: riders the Naira box allows, and only the testers while LINQ_CASHOUT=testers. */
+export function cashoutAllowed(config: LinqConfig | null, user: { phone?: string | null; role?: string | null }): boolean {
+  if (!config || !config.cashout || config.cashout === 'off') return false;
+  if (!linqAllowed(config, user)) return false;
+  if (config.cashout === 'on') return true;
   return Boolean(user.phone && config.testers.has(phoneKey(user.phone)));
 }

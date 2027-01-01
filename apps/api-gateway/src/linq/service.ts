@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@wheleers/db';
 import { KYC_DAILY_LIMIT_NGN } from '../crypto-kyc/config';
 import { linqAllowed, linqConfigFromEnv, type LinqConfig } from './config';
+import { createCashout } from './cashout';
 import { createOnramp, linqSignatureOk, onrampRate, onrampStatus, provisionCustomer, stageOf, stellarTakesUsdc, verifyCustomerNin } from './client';
 
 /**
@@ -193,6 +194,8 @@ export function createLinq(deps: LinqDeps = {}) {
   let cached: { rate: number; at: number } | null = null;
 
   const allowed = (user: User) => Boolean(config) && onMainnet && linqAllowed(config, user);
+  /** Crypto → naira (Swap into the wallet, Withdraw to a bank; 1 Jan 2027): its own switch, LINQ_CASHOUT. */
+  const cashout = createCashout({ config, onMainnet, fetchImpl, now, xlmUsd: deps.xlmUsd });
 
   async function rate(fresh = false): Promise<number | null> {
     if (!config) return null;
@@ -756,6 +759,8 @@ export function createLinq(deps: LinqDeps = {}) {
       if (!orderId) return;
       const row = await prisma.linqOrder.findUnique({ where: { orderId } });
       if (row) await check(row);
+      // Not a deposit: it may be a cash out (the offramp's webhooks use the same names).
+      else await cashout.checkByOrderId(orderId);
     })().catch((error) => console.warn('[linq] webhook', { error: error instanceof Error ? error.message : String(error) }));
     return { status: 200, done };
   }
@@ -770,9 +775,10 @@ export function createLinq(deps: LinqDeps = {}) {
       take: 25,
     });
     for (const row of rows) await check(row).catch((error) => console.warn('[linq] job', { orderId: row.orderId, error: error instanceof Error ? error.message : String(error) }));
+    await cashout.runJobs();
   }
 
-  return { config, allowed, status, confirmNin, handOverNin, quote, order, finish, sent, orderNow, webhook, runJobs, rate };
+  return { config, allowed, status, confirmNin, handOverNin, quote, order, finish, sent, orderNow, webhook, runJobs, rate, cashout };
 }
 
 export type Linq = ReturnType<typeof createLinq>;

@@ -929,7 +929,7 @@ async function bootstrap(): Promise<void> {
       console.error("[linq] off: the crypto wallet is not on mainnet (Linq has no testnet)");
       return null;
     }
-    console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret) });
+    console.info("[linq] on", { mode: service.config.mode, testers: service.config.testers.size, webhook: Boolean(service.config.webhookSecret), cashout: service.config.cashout ?? "off" });
     return service;
   })();
   const ownWallet = ownWalletConfig
@@ -1641,7 +1641,7 @@ async function bootstrap(): Promise<void> {
       if (handled) return;
     }
 
-    if (url.pathname === "/linq/webhook" || url.pathname === "/wallet/own/naira" || url.pathname.startsWith("/wallet/own/naira/")) {
+    if (url.pathname === "/linq/webhook" || url.pathname === "/wallet/own/naira" || url.pathname.startsWith("/wallet/own/naira/") || url.pathname === "/wallet/own/cashout" || url.pathname.startsWith("/wallet/own/cashout/")) {
       const handled = await handleLinqRoute(req, res, { jwtSecret: gatewayEnv.JWT_SECRET, linq, redis: redisCommandClient }, url);
       if (handled) return;
     }

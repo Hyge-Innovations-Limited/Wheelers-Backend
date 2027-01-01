@@ -161,3 +161,112 @@ export function stageOf(status: string): 'OPEN' | 'DONE' | 'ENDED' {
   if (s === 'failed' || s === 'expired' || s === 'fiat refunded') return 'ENDED';
   return 'OPEN';
 }
+
+/*
+ * Crypto → naira (Timi, 1 Jan 2027: Swap into the Wheelers wallet, Withdraw to a bank). Linq's B2B offramp as its docs
+ * (llms-full.txt) say on 1 Jan 2027:
+ *   GET  /b2b/rate                     NGN per USD Linq pays for USDC (display only; the order locks its own)
+ *   POST /b2b/verifybank               { bankCode, accountNumber } → { accountName, bankName, accountNumber, bankCode }
+ *   POST /b2b/offramp                  the order: a deposit address of its own, 10 minutes to send
+ *   GET  /b2b/status?id=               initiated → processing… → disbursed → "Settled in treasury" | timeout… | failed
+ * Webhooks (same signature): order.processing, order.completed, order.failed, with the order's id as orderId.
+ */
+
+/** Circle's USDC on Stellar mainnet, as Linq names it in coinType ("USDC:<issuer>"). */
+export const STELLAR_USDC_ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+
+/** NGN per USD Linq pays for USDC right now. */
+export async function offrampRate(config: LinqConfig, fetchImpl: typeof fetch = fetch): Promise<LinqAnswer<number>> {
+  const a = await call(config, '/b2b/rate', { method: 'GET' }, fetchImpl);
+  if (!a.ok) return a;
+  const rate = num(isObject(a.data) ? a.data.rate : a.data);
+  if (rate === null || rate < 100 || rate > 100_000) return { ok: false, status: null, detail: 'Linq gave no usable rate.' };
+  return { ok: true, data: rate };
+}
+
+export async function verifyBank(config: LinqConfig, bankCode: string, accountNumber: string, fetchImpl: typeof fetch = fetch): Promise<LinqAnswer<{ accountName: string; bankName: string | null }>> {
+  const a = await call(config, '/b2b/verifybank', { method: 'POST', body: { bankCode, accountNumber } }, fetchImpl);
+  if (!a.ok) return a;
+  const d = isObject(a.data) ? a.data : {};
+  const accountName = str(d.accountName);
+  if (!accountName) return { ok: false, status: 400, detail: 'Linq found no name for the account.' };
+  // It must be the account we asked about.
+  if (str(d.accountNumber) && str(d.accountNumber) !== accountNumber) return { ok: false, status: null, detail: 'Linq answered about another account.' };
+  return { ok: true, data: { accountName: accountName.slice(0, 120), bankName: str(d.bankName) } };
+}
+
+export interface LinqOfframpOrder {
+  id: string;
+  depositAddress: string;
+  amountCoin: number;
+  amountNgn: number;
+  rate: number;
+  status: string;
+}
+
+export async function createOfframp(
+  config: LinqConfig,
+  order: {
+    coin: 'USDC' | 'XLM';
+    amountCoin: number;
+    bankCode: string;
+    accountNumber: string;
+    bankName: string;
+    accountName: string;
+    refundAddress: string;
+    customerRef: string;
+    idempotencyKey: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<LinqAnswer<LinqOfframpOrder>> {
+  const a = await call(config, '/b2b/offramp', {
+    method: 'POST',
+    body: {
+      amountStableCoin: order.amountCoin,
+      chain: 'stellar',
+      coin: order.coin === 'XLM' ? 'xlm' : 'usdc',
+      bankAccount: order.accountNumber,
+      bankCode: order.bankCode,
+      bankName: order.bankName,
+      accountName: order.accountName,
+      currency: 'NGN',
+      idempotencyKey: order.idempotencyKey,
+      // What arrives is paid at the locked rate, so a few stroops off never strands the order.
+      manualDeposit: true,
+      refundAddress: order.refundAddress,
+      customerRef: order.customerRef,
+    },
+  }, fetchImpl);
+  if (!a.ok) return a;
+  const d = isObject(a.data) ? a.data : {};
+  const id = str(d.id);
+  const depositAddress = str(d.walletAddress);
+  const amountNgn = num(d.amountNGN);
+  const rate = num(d.rate);
+  // Only ever show an address on the chain and coin we asked for (Linq's docs: check both before showing it).
+  const wantType = order.coin === 'XLM' ? '' : `USDC:${STELLAR_USDC_ISSUER}`;
+  const coinType = typeof d.coinType === 'string' ? d.coinType.trim() : null;
+  if (str(d.chain)?.toLowerCase() !== 'stellar' || coinType !== wantType) return { ok: false, status: null, detail: 'Linq gave an order on another chain or coin.' };
+  if (!id || !depositAddress || !/^G[A-Z2-7]{55}$/.test(depositAddress) || amountNgn === null || amountNgn <= 0 || rate === null || rate <= 0) {
+    return { ok: false, status: null, detail: 'Linq gave an order we could not read.' };
+  }
+  return { ok: true, data: { id, depositAddress, amountCoin: num(d.amountStableCoin) ?? order.amountCoin, amountNgn, rate, status: str(d.status) ?? 'initiated' } };
+}
+
+export async function offrampStatus(config: LinqConfig, id: string, fetchImpl: typeof fetch = fetch): Promise<LinqAnswer<{ status: string; amountNgn: number | null; amountCoin: number | null }>> {
+  const a = await call(config, `/b2b/status?id=${encodeURIComponent(id)}`, { method: 'GET' }, fetchImpl);
+  if (!a.ok) return a;
+  const d = isObject(a.data) ? a.data : {};
+  if (str(d.id) && str(d.id) !== id) return { ok: false, status: null, detail: 'Linq answered about another order.' };
+  const status = str(d.status);
+  if (!status) return { ok: false, status: null, detail: 'Linq gave no status.' };
+  return { ok: true, data: { status, amountNgn: num(d.amountNGN), amountCoin: num(d.amountStableCoin) } };
+}
+
+/** Our stage from an offramp status: naira settled is DONE; no deposit, or failed (refunded if sent), is ENDED. */
+export function payoutStage(status: string): 'OPEN' | 'DONE' | 'ENDED' {
+  const s = status.trim().toLowerCase();
+  if (s.startsWith('settled')) return 'DONE';
+  if (s.startsWith('timeout') || s === 'failed' || s.startsWith('failed')) return 'ENDED';
+  return 'OPEN';
+}
