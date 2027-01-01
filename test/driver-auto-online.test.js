@@ -142,9 +142,29 @@ test('GET before consent: disabled, timestamps null, server mode off by default,
       mode: 'off',
       previouslyOnline: false,
       readiness: null,
+      wakeNow: false,
     });
   } finally {
     if (was === undefined) delete process.env.AUTO_ONLINE; else process.env.AUTO_ONLINE = was;
+  }
+});
+
+test('GET wakeNow: only while AUTO_ONLINE=on and inside AUTO_ONLINE_HOURS', async () => {
+  const d = await driver();
+  const was = { mode: process.env.AUTO_ONLINE, hours: process.env.AUTO_ONLINE_HOURS };
+  try {
+    process.env.AUTO_ONLINE = 'on';
+    process.env.AUTO_ONLINE_HOURS = '0-24';
+    assert.equal((await getAuto(d.token)).body.wakeNow, true);
+    process.env.AUTO_ONLINE = 'shadow';
+    assert.equal((await getAuto(d.token)).body.wakeNow, false);
+    process.env.AUTO_ONLINE = 'on';
+    const h = (new Date().getUTCHours() + 1) % 24; // Lagos hour now
+    process.env.AUTO_ONLINE_HOURS = `${(h + 1) % 24}-${(h + 2) % 24}`; // an hour that is not now
+    assert.equal((await getAuto(d.token)).body.wakeNow, false);
+  } finally {
+    if (was.mode === undefined) delete process.env.AUTO_ONLINE; else process.env.AUTO_ONLINE = was.mode;
+    if (was.hours === undefined) delete process.env.AUTO_ONLINE_HOURS; else process.env.AUTO_ONLINE_HOURS = was.hours;
   }
 });
 

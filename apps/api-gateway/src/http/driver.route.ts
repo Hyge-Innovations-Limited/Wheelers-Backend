@@ -13,6 +13,7 @@ import { listedRidesNear, openRequestsForOffline } from '../rides/scheduled-list
 import { assertDriverApproved, DriverKycError, DriverPapersError } from '../rides/driver-kyc-gate';
 import { previouslyOnlineForDrivers } from '../drivers/driver-online-history';
 import { autoOnlineMode } from '../drivers/auto-online-mode';
+import { inWakeHours, wakeHours } from '../drivers/auto-online-job';
 import {
   driverGoOffline,
   driverGoOnline,
@@ -550,6 +551,9 @@ export async function handleDriverAutoOnlineRoute(
         mode: autoOnlineMode(),
         previouslyOnline: previously,
         readiness: driver.autoOnlineReadiness ?? null,
+        // A phone woken in the background (silent push, iPhone geofence) goes online by itself only while this is
+        // true: mode on and inside AUTO_ONLINE_HOURS, the same hours the wake job sends in.
+        wakeNow: autoOnlineMode() === 'on' && inWakeHours(new Date(), wakeHours()),
       });
       return;
     }
