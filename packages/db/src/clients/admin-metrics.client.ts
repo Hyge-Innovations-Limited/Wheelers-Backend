@@ -76,6 +76,10 @@ export type AdminUserListRow = {
    * when the account was moved to a rider (npm run move-to-rider). Null for everyone else, and for a rider who
    * signed up to drive later (their rider sign-in made the account).
    */
+  /** Drivers: their first and latest time online (now while online) and hours online in all; null = never came online. */
+  driverFirstOnlineAt: Date | null;
+  driverLastOnlineAt: Date | null;
+  driverOnlineHours: number | null;
   driveToRide: { wentAt: Date | null; movedAt: Date | null } | null;
 };
 
@@ -213,7 +217,10 @@ export const adminMetricsClient = {
         CASE WHEN rf."referrerId" = ${PLATFORM_USER_ID} THEN 'Wheelers'
              ELSE COALESCE(NULLIF(TRIM(ru.name), ''), ru.username, ru.phone) END AS "referrerName",
         CASE WHEN d.id IS NOT NULL OR ${MOVED_TO_RIDER_AT} IS NOT NULL THEN ${WENT_TO_RIDE_AT} END AS "wentToRideAt",
-        ${MOVED_TO_RIDER_AT}                 AS "movedToRiderAt"
+        ${MOVED_TO_RIDER_AT}                 AS "movedToRiderAt",
+        sh."firstAt"                         AS "driverFirstOnlineAt",
+        sh."lastAt"                          AS "driverLastOnlineAt",
+        sh.hours                             AS "driverOnlineHours"
       FROM "User" u
       LEFT JOIN "Driver" d ON d."userId" = u.id
       LEFT JOIN "Wallet" w ON w."userId" = u.id
@@ -230,6 +237,16 @@ export const adminMetricsClient = {
         FROM "Ride" ride
         WHERE ride."riderId" = u.id AND ride."groupRole" IS DISTINCT FROM 'TRIP'
       ) r ON TRUE
+      -- Came online (Timi, 1 Jan 2027: did the drivers people referred ever come online?): every Go online opens a
+      -- DriverShift (driver-shift.client.ts). An open shift counts up to now.
+      LEFT JOIN LATERAL (
+        SELECT
+          MIN(s."startedAt")                                                              AS "firstAt",
+          MAX(COALESCE(s."endedAt", NOW()))                                               AS "lastAt",
+          ROUND((SUM(EXTRACT(EPOCH FROM (COALESCE(s."endedAt", NOW()) - s."startedAt"))) / 3600)::numeric, 1) AS hours
+        FROM "DriverShift" s
+        WHERE s."driverId" = d.id
+      ) sh ON TRUE
       ${where}
       ORDER BY ${orderBy}
       LIMIT ${limit} OFFSET ${offset}
@@ -270,6 +287,9 @@ export const adminMetricsClient = {
       referredBy: row.referralCode
         ? { code: row.referralCode as string, referrerId: row.referrerId as string, referrerName: (row.referrerName as string) ?? null }
         : null,
+      driverFirstOnlineAt: (row.driverFirstOnlineAt as Date) ?? null,
+      driverLastOnlineAt: (row.driverLastOnlineAt as Date) ?? null,
+      driverOnlineHours: row.driverOnlineHours === null || row.driverOnlineHours === undefined ? null : Number(row.driverOnlineHours),
       driveToRide:
         row.wentToRideAt || row.movedToRiderAt
           ? { wentAt: (row.wentToRideAt as Date) ?? null, movedAt: (row.movedToRiderAt as Date) ?? null }
