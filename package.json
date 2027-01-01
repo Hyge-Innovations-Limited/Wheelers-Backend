@@ -103,6 +103,7 @@
     "drivers:sms": "node scripts/run-with-env.cjs node scripts/drivers-sms.mjs",
     "drivers:notify": "node scripts/run-with-env.cjs node scripts/drivers-notify.mjs",
     "drivers:online-check": "node scripts/run-with-env.cjs node scripts/drivers-online-check.mjs",
+    "drivers:auto-online-reset": "node scripts/run-with-env.cjs node scripts/drivers-auto-online-reset.mjs",
     "signup:comeback": "node scripts/run-with-env.cjs node scripts/signup-comeback-sms.mjs",
     "campaign": "node scripts/run-with-env.cjs node scripts/campaign.mjs",
     "users:hide": "node scripts/run-with-env.cjs node scripts/users-hide.mjs",
