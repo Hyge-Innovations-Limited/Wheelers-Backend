@@ -113,6 +113,7 @@ import { handleDriverPhoneRoute } from "./http/driver-phone.route";
 import { handleSupportChatRoute } from "./http/support-chat.route";
 import { startPaperReminderJob } from "./drivers/paper-notify";
 import { startLifecycleJob } from "./lifecycle/job";
+import { startAutoOnlineJob } from "./drivers/auto-online-job";
 import { handleDriverCampaignRoute } from "./http/driver-campaign.route";
 import { handleAdminCampaignRoute } from "./http/admin-campaign.route";
 import { startCampaignJob } from "./campaign/job";
@@ -3465,6 +3466,8 @@ async function bootstrap(): Promise<void> {
   const stopPaperReminders = startPaperReminderJob({ publisher }, leader.isLeader, () => lagosToday());
   // Mr James's in-app messages (26 Dec 2026): LIFECYCLE_MESSAGES off (default) | preview | on; every 5 minutes, one process.
   const stopLifecycleJob = startLifecycleJob({ publisher }, leader.isLeader);
+  // Always online (1 Jan 2027): silent wakes for consented drivers; AUTO_ONLINE off (default) | shadow | on, one process.
+  const stopAutoOnlineJob = startAutoOnlineJob({ publisher }, leader.isLeader);
   // Driver campaigns: batch SMS/push delivery and online-quest reconciliation/payout, one process.
   const stopCampaignJob = startCampaignJob({ publisher }, leader.isLeader);
   // Face checks past their 2 minutes end (the ride goes back to the search); frames older than 30 days are deleted.
@@ -3588,6 +3591,7 @@ async function bootstrap(): Promise<void> {
     stopWeatherJob();
     stopPaperReminders();
     stopLifecycleJob();
+    stopAutoOnlineJob();
     stopCampaignJob();
     stopPricingSync();
     stopHealthJobs();
