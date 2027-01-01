@@ -1850,6 +1850,8 @@ async function bootstrap(): Promise<void> {
       }
       await handlePostDriverLocationRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
+        redisClient: redisCommandClient,
+        publisher,
       });
       return;
     }

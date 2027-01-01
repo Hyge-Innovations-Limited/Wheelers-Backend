@@ -617,3 +617,56 @@ test("socket driver:online source 'auto': refused after a Go Offline tap or in t
   await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng }, auth(off), fakePublisher(), fakeRedis());
   assert.equal((await rowOf(off.id)).autoOnlineOffByDriverAt, null);
 });
+
+/* ── Heartbeat brings a Yes driver back (Timi, 1 Jan 2027, option C) ───── */
+
+test('a heartbeat from a Yes driver the server took offline puts them back online; never for the others', async () => {
+  const { driverPresence } = require('@wheleers/db');
+  const postLocation = (token, deps) => call(driverRoutes.handlePostDriverLocationRoute, 'POST', { token, body: { lat: HOME.lat, lng: HOME.lng }, deps });
+  const onlines = (pub, d) => pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE' && e.driverId === d.id);
+  const yes = { autoOnlineAt: new Date(Date.now() - 86_400_000) };
+  const ds = {
+    back: await driver(yes),
+    notYes: await driver(),
+    paused: await driver({ ...yes, autoOnlinePausedUntil: new Date(Date.now() + 3_600_000) }),
+    pending: await driver({ ...yes, kycStatus: 'PENDING' }),
+    onRide: await driver({ ...yes, status: 'ON_RIDE' }),
+  };
+  process.env.AUTO_ONLINE = 'on';
+  try {
+    const pub = fakePublisher();
+    for (const d of Object.values(ds)) {
+      await driverPresence.remove(d.id).catch(() => {});
+      assert.equal((await postLocation(d.token, { publisher: pub, redisClient: fakeRedis() })).status, 200);
+    }
+    const [event] = onlines(pub, ds.back);
+    assert.ok(event, 'back online');
+    assert.equal(event.lat, HOME.lat);
+    for (const key of ['notYes', 'paused', 'pending', 'onRide']) assert.equal(onlines(pub, ds[key]).length, 0, key);
+
+    // Online (the event's consumer marks the row): the next heartbeat is a plain heartbeat, no second online.
+    await setFlags(ds.back.id, { status: 'ONLINE' });
+    const again = fakePublisher();
+    await postLocation(ds.back.token, { publisher: again, redisClient: fakeRedis() });
+    assert.equal(onlines(again, ds.back).length, 0);
+
+    // AUTO_ONLINE off: nothing.
+    process.env.AUTO_ONLINE = 'off';
+    const d = await driver(yes);
+    await driverPresence.remove(d.id).catch(() => {});
+    const offPub = fakePublisher();
+    await postLocation(d.token, { publisher: offPub, redisClient: fakeRedis() });
+    assert.equal(onlines(offPub, d).length, 0);
+  } finally {
+    delete process.env.AUTO_ONLINE;
+    for (const d of Object.values(ds)) await driverPresence.remove(d.id).catch(() => {});
+  }
+});
+
+test('a Yes driver\'s Go Offline tap never blocks Always online; an ordinary driver\'s still does', async () => {
+  const yes = await driver({ autoOnlineAt: new Date() });
+  const plain = await driver();
+  assert.equal((await postOffline(yes.token, { reason: 'manual' }, { publisher: fakePublisher(), redisClient: fakeRedis() })).body.offByDriverAt, null);
+  assert.equal((await rowOf(yes.id)).autoOnlineOffByDriverAt, null);
+  assert.ok((await postOffline(plain.token, { reason: 'manual' }, { publisher: fakePublisher(), redisClient: fakeRedis() })).body.offByDriverAt);
+});

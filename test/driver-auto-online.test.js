@@ -267,10 +267,14 @@ test('manual offline sets offByDriverAt once; accidental reasons are accepted an
   const on = await putAuto(manual.token, { enabled: true });
   assert.equal(on.status, 200);
   assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
-  await postOffline(manual.token, { reason: 'manual' });
-  assert.ok((await getAuto(manual.token)).body.offByDriverAt);
+  // Said Yes (Timi, 1 Jan 2027, option C): a Go Offline tap never sets it; only turning Always online off stops it.
+  const yesOff = await postOffline(manual.token, { reason: 'manual' });
+  assert.equal(yesOff.body.offByDriverAt, null);
+  assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
   await putAuto(manual.token, { enabled: false });
   assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
+  await postOffline(manual.token, { reason: 'manual' });
+  assert.ok((await getAuto(manual.token)).body.offByDriverAt, 'Always online off: the tap counts again');
 });
 
 test('POST offline rejects an unknown or missing reason', async () => {
@@ -516,6 +520,7 @@ test('a driverId in the payload is ignored: only the bearer driver is changed', 
   assert.equal((await prisma.driver.findUnique({ where: { id: other.id } })).autoOnlineAt, null);
   assert.ok((await prisma.driver.findUnique({ where: { id: me.id } })).autoOnlineAt);
 
+  await putAuto(me.token, { enabled: false }); // a Yes driver's tap never sets the flag (option C)
   const off = await postOffline(me.token, { ...forged, reason: 'manual' });
   assert.equal(off.status, 200);
   assert.equal((await prisma.driver.findUnique({ where: { id: other.id } })).autoOnlineOffByDriverAt, null);

@@ -1,7 +1,7 @@
 import { meterLocation } from '../health/location-meter';
 import { calculateRideFees, formatTripId } from '@wheleers/config';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { cleanFreeText, driverClient, driverLocationClient, prisma, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
+import { cleanFreeText, driverClient, driverLocationClient, driverPresence, prisma, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
 import type { Prisma } from '@wheleers/db';
 import { notifyAlwaysOnlineOn, type NotifyDeps } from '../drivers/auto-online-notify';
 import { authenticateHttpUser, HttpAuthError, authenticateHttpToken } from './authenticate';
@@ -17,6 +17,7 @@ import { inWakeHours, wakeHours } from '../drivers/auto-online-job';
 import {
   driverGoOffline,
   driverGoOnline,
+  reviveAlwaysOnline,
   DriverOnlineError,
   type DriverEventPublisher,
 } from '../drivers/driver-online';
@@ -368,6 +369,11 @@ export async function handlePostDriverLocationRoute(
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
       sendJson(res, 400, { error: 'lat and lng are required numbers.' });
       return;
+    }
+    // Taken offline while the phone still sends (network gap, app swiped away): a Yes driver comes back online.
+    // Only when presence is gone (the offline sweep removes it), so a normal heartbeat costs no extra read.
+    if (!(await driverPresence.get(driver.id).catch(() => null))) {
+      await reviveAlwaysOnline({ userId, driverId: driver.id, lat, lng, redis: deps.redisClient, publisher: deps.publisher }).catch(() => false);
     }
     await meterLocation(() => driverClient.updateLocation(driver.id, lat, lng));
     sendJson(res, 200, { ok: true });

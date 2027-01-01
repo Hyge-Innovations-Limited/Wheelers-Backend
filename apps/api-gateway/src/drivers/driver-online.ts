@@ -6,6 +6,7 @@ import { noteGroupTripDriver } from '../rides/group-trip';
 import { noteFaceCheckDriver } from '../face/face-check';
 import type { RedisClient } from '../redis/client';
 import { noteDriverThere } from './auto-pause';
+import { autoOnlineMode } from './auto-online-mode';
 
 /**
  * Going online and offline, shared by the driver socket (`driver:online` /
@@ -119,14 +120,51 @@ export async function clearOnlineDedupe(redis: RedisClient | undefined, driverId
   }
 }
 
-/** Record the driver's own Go Offline: the first timestamp of this spell is kept. */
+/**
+ * Record the driver's own Go Offline: the first timestamp of this spell is kept. Not for a driver who said Yes to
+ * Always online (Timi, 1 Jan 2027, option C: bring them back straight away; only turning Always online off in
+ * Settings stops it). Null for them.
+ */
 export async function markDriverOffByDriver(driverId: string, now = new Date()): Promise<Date | null> {
   const [row] = await prisma.$queryRaw<Array<{ autoOnlineOffByDriverAt: Date | null }>>`
     UPDATE "Driver"
     SET "autoOnlineOffByDriverAt" = COALESCE("autoOnlineOffByDriverAt", ${now})
-    WHERE "id" = ${driverId}
+    WHERE "id" = ${driverId} AND "autoOnlineAt" IS NULL
     RETURNING "autoOnlineOffByDriverAt"`;
   return row?.autoOnlineOffByDriverAt ?? null;
+}
+
+/**
+ * A heartbeat from a phone the server took offline (Timi, 1 Jan 2027: "he gave us permission, keep him online"):
+ * a driver who said Yes, approved, with AUTO_ONLINE=on, whose phone is still sending its position, goes back online
+ * (source auto, so the pause still holds). The phone is alive and sending, so this is a real driver, never a ghost;
+ * requests reach them as pushes until the app is opened. True when it put them online.
+ */
+export async function reviveAlwaysOnline(input: {
+  userId: string;
+  driverId: string;
+  lat: number;
+  lng: number;
+  redis?: RedisClient;
+  publisher?: DriverEventPublisher;
+}): Promise<boolean> {
+  if (!input.publisher || autoOnlineMode() !== 'on') return false;
+  const row = await prisma.driver.findUnique({
+    where: { id: input.driverId },
+    select: { status: true, kycStatus: true, autoOnlineAt: true, autoOnlineOffByDriverAt: true, autoOnlinePausedUntil: true, vehiclePlate: true, vehicleModel: true },
+  });
+  if (!row || row.status !== 'OFFLINE' || row.kycStatus !== 'APPROVED' || !row.autoOnlineAt) return false;
+  try {
+    await driverGoOnline({
+      userId: input.userId, driverId: input.driverId, lat: input.lat, lng: input.lng, source: 'auto', dedupe: true,
+      profile: row, redis: input.redis, publisher: input.publisher,
+    });
+    console.info('[driver] back online from a heartbeat (Always online)', { driverId: input.driverId });
+    return true;
+  } catch {
+    // Paused, papers missing, or the publish failed: the next heartbeat tries again.
+    return false;
+  }
 }
 
 export interface DriverOnlineInput {
