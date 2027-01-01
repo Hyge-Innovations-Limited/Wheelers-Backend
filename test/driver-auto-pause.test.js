@@ -19,7 +19,7 @@ const realConsole = { ...console };
 test.beforeEach(() => {
   console.log = console.info = console.warn = () => {};
   process.env.AUTO_ONLINE = 'on';
-  delete process.env.AUTO_ONLINE_PASS_PAUSE;
+  process.env.AUTO_ONLINE_PASS_PAUSE = '5';
 });
 test.afterEach(() => {
   Object.assign(console, realConsole);
@@ -167,10 +167,11 @@ test('a bid, a decline or their own Go online starts the run again', async () =>
   assert.equal(w.redis.hashes.has(`autopause:shown:${d.id}`), false);
 });
 
-test('not counted: AUTO_ONLINE not on, AUTO_ONLINE_PASS_PAUSE=0, no Yes, watch-only, mid-trip, for later', async () => {
+test('not counted: AUTO_ONLINE not on, AUTO_ONLINE_PASS_PAUSE unset or 0, no Yes, watch-only, mid-trip, for later', async () => {
   const cases = [
     [{ env: { AUTO_ONLINE: 'shadow' } }],
     [{ env: { AUTO_ONLINE_PASS_PAUSE: '0' } }],
+    [{ env: { AUTO_ONLINE_PASS_PAUSE: '' } }],
     [{ driver: { autoOnlineAt: null } }],
     [{ offer: { watchOnly: true } }],
     [{ offer: { afterCurrentTrip: true } }],
@@ -184,15 +185,15 @@ test('not counted: AUTO_ONLINE not on, AUTO_ONLINE_PASS_PAUSE=0, no Yes, watch-o
     assert.equal(w.driverEvents.length, 0, JSON.stringify(c));
     assert.equal(w.redis.hashes.size, 0, JSON.stringify(c));
     process.env.AUTO_ONLINE = 'on';
-    delete process.env.AUTO_ONLINE_PASS_PAUSE;
+    process.env.AUTO_ONLINE_PASS_PAUSE = '5';
   }
 });
 
 test('AUTO_ONLINE_PASS_PAUSE sets how many; already paused by another process: paused once', async () => {
-  assert.equal(pause.passPauseLimit({}), 5);
+  assert.equal(pause.passPauseLimit({}), 0, 'off unless the server sets it');
   assert.equal(pause.passPauseLimit({ AUTO_ONLINE_PASS_PAUSE: '3' }), 3);
   assert.equal(pause.passPauseLimit({ AUTO_ONLINE_PASS_PAUSE: '0' }), 0);
-  assert.equal(pause.passPauseLimit({ AUTO_ONLINE_PASS_PAUSE: 'x' }), 5);
+  assert.equal(pause.passPauseLimit({ AUTO_ONLINE_PASS_PAUSE: 'x' }), 0);
 
   process.env.AUTO_ONLINE_PASS_PAUSE = '2';
   const d = await driver({ autoOnlinePausedUntil: at(60) });

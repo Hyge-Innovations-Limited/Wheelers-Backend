@@ -15,7 +15,7 @@ import type { RedisClient } from '../redis/client';
  * before it closed went away by itself and is not counted. Requests for later, requests shown mid-trip and
  * requests a driver over the cash limit can only watch are not counted either.
  *
- * AUTO_ONLINE_PASS_PAUSE: how many in a row (default 5; 0 = off). Only while AUTO_ONLINE=on.
+ * AUTO_ONLINE_PASS_PAUSE: how many in a row. Unset or 0 = off (Timi, 1 Jan 2027: no pause for now). Only while AUTO_ONLINE=on.
  */
 
 export const PAUSE_MS = 2 * 60 * 60_000;
@@ -27,9 +27,9 @@ export const PAUSED_PUSH = { title: 'We paused your requests', body: "Tap to go 
 
 export function passPauseLimit(env: Record<string, string | undefined> = process.env): number {
   const raw = (env['AUTO_ONLINE_PASS_PAUSE'] ?? '').trim();
-  if (raw === '') return 5;
+  if (raw === '') return 0;
   const n = Number(raw);
-  return Number.isInteger(n) && n >= 0 ? n : 5;
+  return Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
 type Send = (...args: string[]) => Promise<unknown>;
