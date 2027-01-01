@@ -590,3 +590,31 @@ test('a racing socket online and HTTP manual online publish only once', async ()
   assert.equal(httpRes.status, 200);
   assert.equal(pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE').length, 1);
 });
+
+/* ── socket source 'auto' (the app's restore on launch and its reconnects) ─ */
+
+test("socket driver:online source 'auto': refused after a Go Offline tap or in the pause, flags kept; no source stays manual", async () => {
+  const auth = (d) => ({ userId: d.userId, driverId: d.id, role: 'DRIVER' });
+  const off = await driver({ autoOnlineOffByDriverAt: new Date() });
+  await assert.rejects(
+    handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng, source: 'auto' }, auth(off), fakePublisher(), fakeRedis()),
+    (error) => error.code === 'OFF_BY_DRIVER',
+  );
+  assert.ok((await rowOf(off.id)).autoOnlineOffByDriverAt, 'an automatic online never clears the tap');
+
+  const paused = await driver({ autoOnlinePausedUntil: new Date(Date.now() + 60 * 60_000) });
+  await assert.rejects(
+    handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng, source: 'auto' }, auth(paused), fakePublisher(), fakeRedis()),
+    (error) => error.code === 'PAUSED',
+  );
+
+  const free = await driver();
+  const pub = fakePublisher();
+  const ok = await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng, source: 'auto' }, auth(free), pub, fakeRedis());
+  assert.equal(ok.type, 'driver:online:accepted');
+  assert.equal(pub.events[0].eventType, 'DRIVER_ONLINE');
+
+  // An old app (no source) is a tap: it clears the flag as before.
+  await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng }, auth(off), fakePublisher(), fakeRedis());
+  assert.equal((await rowOf(off.id)).autoOnlineOffByDriverAt, null);
+});

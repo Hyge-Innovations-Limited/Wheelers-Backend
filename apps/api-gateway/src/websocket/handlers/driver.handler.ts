@@ -54,13 +54,15 @@ export async function handleDriverMessage(
 
   if (type === 'driver:online') {
     // Same body as POST /drivers/me/online: approval/papers gate, token driver,
-    // pinned position, profile car fallback, DRIVER_ONLINE event. Socket Go Online is manual.
+    // pinned position, profile car fallback, DRIVER_ONLINE event. A Go Online tap is manual (old apps send no
+    // source); the app's own restore on launch and its reconnects send source 'auto', which a Go Offline tap or
+    // the 2 h pause refuses (OFF_BY_DRIVER / PAUSED) instead of clearing.
     const result = await driverGoOnline({
       userId: auth.userId,
       driverId: auth.driverId,
       lat: getNumber(payload, 'lat'),
       lng: getNumber(payload, 'lng'),
-      source: 'manual',
+      source: payload['source'] === 'auto' ? 'auto' : 'manual',
       vehiclePlate: getString(payload, 'vehiclePlate'),
       vehicleModel: getString(payload, 'vehicleModel'),
       groupTrips: payload['groupTrips'] === true,
