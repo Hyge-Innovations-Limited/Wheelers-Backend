@@ -128,6 +128,7 @@ import type { CatchupItem } from '../whatsapp-flows/page-catchup';
 import type { RidePageChatEvent } from '../http/ride-page.route';
 import type { DriverKycStorage } from '../storage/driver-kyc-storage';
 import type { GatewayPublisher } from '../websocket/publisher';
+import { noteOfferShown } from '../drivers/auto-pause';
 import { getSearchStatus, noteOfferSent, noteOfferedDriverUser, offeredDriverUsers, wasNotified } from '../rides/search-status';
 import { noteDeclined, noteFinishingSent, situationForRide, type SearchSituation } from '../rides/search-situation';
 import { autoAcceptOffAtStart, autoAcceptPriceChanged, autoAcceptToldChat, autoBookedDriver, clearAutoAcceptBooked, tryAutoAccept, type AutoAcceptDeps } from '../rides/auto-accept';
@@ -1364,6 +1365,17 @@ export async function handleRideEvent(
   if (event.eventType === 'RIDE_OFFER_SENT') {
     // A group trip goes only to driver apps that can drive one (an older app would win a trip it cannot move).
     if (await readTrip(deps.redisClient, event.rideId).catch(() => null) && !(await drivesGroupTrips(deps.redisClient, event.driverUserId))) return;
+    // Always online (step 5): 5 requests in a row closed with no answer pauses the driver 2 h; this one is then not shown.
+    const autoPause = await noteOfferShown({
+      redis: deps.redisClient,
+      publisher: deps.publisher,
+      tell: (userId, type, payload) => registry.sendToUser(userId, type, payload),
+    }, {
+      driverId: event.driverId, driverUserId: event.driverUserId, rideId: event.rideId,
+      closesAt: event.bidsCloseAt ?? event.expiresAt, watchOnly: event.watchOnly, afterCurrentTrip: event.afterCurrentTrip,
+      scheduled: event.scheduled,
+    });
+    if (autoPause.paused) return;
     // Drivers commit a car and half an hour to this request — it carries a
     // person, not just coordinates. Cached per rider: one broadcast fans out
     // to up to five drivers and must not cost five identical lookups.

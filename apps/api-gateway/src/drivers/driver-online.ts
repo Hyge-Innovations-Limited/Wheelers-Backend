@@ -5,6 +5,7 @@ import { assertDriverApproved } from '../rides/driver-kyc-gate';
 import { noteGroupTripDriver } from '../rides/group-trip';
 import { noteFaceCheckDriver } from '../face/face-check';
 import type { RedisClient } from '../redis/client';
+import { noteDriverThere } from './auto-pause';
 
 /**
  * Going online and offline, shared by the driver socket (`driver:online` /
@@ -200,6 +201,8 @@ export async function driverGoOnline(input: DriverOnlineInput): Promise<DriverOn
       },
       data: { autoOnlineOffByDriverAt: null, autoOnlinePausedUntil: null },
     });
+    // Their own Go online also starts the run of passed requests again (step 5, auto-pause).
+    await noteDriverThere(input.redis, driverId);
   }
 
   const event = DriverOnlineEvent.parse({

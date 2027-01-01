@@ -55,6 +55,7 @@ import { assertInServiceArea } from '../../utils/service-area';
 import { LIVE_TRIP_STATUSES, MAX_ADDRESS_CHARS, TRIP_MAX_STOPS } from '../../rides/live-trip';
 import { overLimit } from '../../trip-chat/limits';
 import { approvalOf } from '../../stellar-mainnet/approvals';
+import { noteDriverThere } from '../../drivers/auto-pause';
 
 interface LatLngAddress {
   lat: number;
@@ -1265,6 +1266,8 @@ export async function handleRideMessage(
     // Analytics (not awaited, never fails the bid): this driver answered the request with a bid.
     void studioCaptureClient.noteResponse(acceptRideId, driverRowId, 'bid');
     if (bidRowId) void studioCaptureClient.noteBidDevice(bidRowId, auth.userId);
+    // Always online: a bid means they are there; the run of passed requests starts again.
+    void noteDriverThere(redis, driver.id);
 
     return {
       type: 'driver:accept:accepted',
@@ -1295,6 +1298,8 @@ export async function handleRideMessage(
     await publisher.publishRideEvent(event);
     // Analytics (not awaited): a driver who said no (a timeout is no answer, not a decline).
     if (event.reason === 'manual_reject') void studioCaptureClient.noteResponse(event.rideId, rejectingDriverId, 'declined');
+    // A decline is an answer (they are there); a timeout is not.
+    if (event.reason === 'manual_reject') void noteDriverThere(redis, rejectingDriverId);
 
     return {
       type: 'driver:reject:accepted',
