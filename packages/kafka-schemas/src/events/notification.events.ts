@@ -19,6 +19,9 @@ export const PushSendEvent = BaseNotificationEvent.extend({
   data:        z.record(z.string(), z.string()).optional(), // deep-link params for the app
   priority:    z.enum(['normal', 'high']).default('normal'),
   // high priority = driver ride request (wakes screen), normal = everything else
+  // Silent wake (always-online drivers): data-only { type: 'auto_online' }, high priority, iOS
+  // content-available, no title/body/sound. Absent/false = the visible push above, unchanged.
+  silent:      z.boolean().optional(),
 });
 
 // SMS fallback — used when user has no push token (web users, opt-outs).

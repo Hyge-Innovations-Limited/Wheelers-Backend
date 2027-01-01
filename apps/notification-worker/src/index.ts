@@ -95,6 +95,6 @@ async function handlePushSend(
     },
     event.userId,
     devices.map((device: NotificationDevice) => ({ expoPushToken: device.expoPushToken, androidChannelId: device.androidChannelId })),
-    { title: event.title, body: event.body, data: event.data, priority: event.priority },
+    { title: event.title, body: event.body, data: event.data, priority: event.priority, silent: event.silent === true },
   );
 }

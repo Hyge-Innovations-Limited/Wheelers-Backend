@@ -26,7 +26,10 @@ const RECEIPT_HINTS: Record<string, string> = {
 };
 
 export interface PushDevice { expoPushToken: string; /** Android channel the app declared; absent for apps that did not. */ androidChannelId?: string | null }
-export interface PushMessage { title: string; body: string; data?: Record<string, unknown>; priority?: string }
+export interface PushMessage { title: string; body: string; data?: Record<string, unknown>; priority?: string; /** Silent wake: data-only, nothing shown. */ silent?: boolean }
+
+/** The data every silent push carries: the driver app's wake handler acts only on this type. */
+export const SILENT_PUSH_TYPE = 'auto_online';
 export interface PushDeps {
   fetch: typeof fetch;
   accessToken?: string;
@@ -65,11 +68,17 @@ export async function sendPush(deps: PushDeps, userId: string, devices: PushDevi
     headers: headers(deps.accessToken),
     body: JSON.stringify(devices.map((device) => ({
       to: device.expoPushToken,
-      title: message.title,
-      body: message.body,
-      data: message.data,
-      priority: message.priority === 'high' ? 'high' : 'default',
-      sound: 'default',
+      ...(message.silent
+        // Data-only: no title/body/sound, so the phone shows nothing and the app's background task runs.
+        // High priority so Android does not hold it in doze; content-available so iOS wakes the app.
+        ? { data: { ...message.data, type: SILENT_PUSH_TYPE }, priority: 'high', _contentAvailable: true }
+        : {
+            title: message.title,
+            body: message.body,
+            data: message.data,
+            priority: message.priority === 'high' ? 'high' : 'default',
+            sound: 'default',
+          }),
       // Only for a phone that created that channel; a channel it lacks would drop the push.
       ...(device.androidChannelId ? { channelId: device.androidChannelId } : {}),
     }))),
@@ -90,7 +99,7 @@ export async function sendPush(deps: PushDeps, userId: string, devices: PushDevi
     }
     await handleError(deps, userId, device.expoPushToken, ticket.details?.error, ticket.message, 'ticket');
   }));
-  deps.log(`${TAG} push sent -> user=${userId} phones=${devices.length} accepted=${waiting.size}`);
+  deps.log(`${TAG} ${message.silent ? 'silent push' : 'push'} sent -> user=${userId} phones=${devices.length} accepted=${waiting.size}`);
 
   if (waiting.size > 0) {
     deps.later(() => checkReceipts(deps, userId, waiting).catch((error) => {
