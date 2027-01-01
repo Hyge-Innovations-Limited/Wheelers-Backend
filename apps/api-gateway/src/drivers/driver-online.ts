@@ -67,8 +67,10 @@ return 0
 `;
 
 /**
- * App-open and a wake racing each other should publish one DRIVER_ONLINE, not
- * two. The key is in Redis (shared by every gateway process) and lasts ten
+ * HTTP only (dedupe: true): two background wakes racing each other should publish one DRIVER_ONLINE, not
+ * two. The socket never dedupes: every reconnect re-announces online, and that is what makes ride-service
+ * re-send the requests missed while the socket was down (ride-service onDriverOnline).
+ * The key is in Redis (shared by every gateway process) and lasts ten
  * seconds. A manual tap is never swallowed by an earlier automatic one, but
  * a repeated tap of the same kind is a duplicate. The check-and-set is one
  * atomic script so two racing requests cannot both claim it.
@@ -139,6 +141,8 @@ export interface DriverOnlineInput {
   vehicleModel?: string;
   groupTrips?: boolean;
   faceChecks?: boolean;
+  /** Skip a repeat within 10 s (HTTP). The socket leaves it off: each reconnect must publish. */
+  dedupe?: boolean;
   /** Loaded Driver row when the caller has one (HTTP, for source auto's blocks). */
   profile?: DriverOnlineProfile | null;
   redis?: RedisClient;
@@ -216,7 +220,7 @@ export async function driverGoOnline(input: DriverOnlineInput): Promise<DriverOn
     timestamp,
   });
 
-  const publish = await claimOnlinePublish(input.redis, driverId, input.source);
+  const publish = input.dedupe === true ? await claimOnlinePublish(input.redis, driverId, input.source) : true;
   if (publish) {
     try {
       await input.publisher.publishDriverEvent(event);

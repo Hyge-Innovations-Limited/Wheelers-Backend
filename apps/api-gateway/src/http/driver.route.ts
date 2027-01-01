@@ -692,6 +692,7 @@ export async function handlePostDriverOnlineRoute(
       lat: point.lat,
       lng: point.lng,
       source,
+      dedupe: true,
       profile: driver,
       redis: deps.redisClient,
       publisher: deps.publisher ?? { publishDriverEvent: async () => undefined },

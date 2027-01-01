@@ -573,22 +573,21 @@ test('racing online requests publish once; manual after auto still publishes; of
   assert.equal(pub2.events.filter((e) => e.eventType === 'DRIVER_ONLINE').length, 3, 'online after offline publishes');
 });
 
-test('a racing socket online and HTTP manual online publish only once', async () => {
+test('the socket publishes every driver:online, as before: a reconnect seconds later still re-announces (missed requests are re-sent)', async () => {
   const d = await driver();
   const redis = fakeRedis();
   const pub = fakePublisher();
-  const socketCall = handleDriverMessage(
-    'driver:online',
-    { lat: HOME.lat, lng: HOME.lng },
-    { userId: d.userId, driverId: d.id, role: 'DRIVER' },
-    pub,
-    redis,
-  );
-  const httpCall = postOnline(d.token, { ...HOME, source: 'manual' }, { publisher: pub, redisClient: redis });
-  const [socketRes, httpRes] = await Promise.all([socketCall, httpCall]);
-  assert.deepEqual(socketRes, { type: 'driver:online:accepted', payload: { driverId: d.id } });
+  const auth = { userId: d.userId, driverId: d.id, role: 'DRIVER' };
+  const first = await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng }, auth, pub, redis);
+  assert.deepEqual(first, { type: 'driver:online:accepted', payload: { driverId: d.id } });
+  await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng }, auth, pub, redis);
+  await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng, source: 'auto' }, auth, pub, redis);
+  assert.equal(pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE').length, 3, 'tap, reconnect, auto reconnect');
+  // After an HTTP wake, the app's socket still announces itself.
+  const httpRes = await postOnline(d.token, { ...HOME, source: 'auto' }, { publisher: pub, redisClient: redis });
   assert.equal(httpRes.status, 200);
-  assert.equal(pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE').length, 1);
+  await handleDriverMessage('driver:online', { lat: HOME.lat, lng: HOME.lng, source: 'auto' }, auth, pub, redis);
+  assert.equal(pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE').length, 5);
 });
 
 /* ── socket source 'auto' (the app's restore on launch and its reconnects) ─ */
