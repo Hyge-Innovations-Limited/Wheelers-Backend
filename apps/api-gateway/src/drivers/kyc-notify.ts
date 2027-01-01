@@ -4,6 +4,7 @@ import type { NotificationEvent } from '@wheleers/kafka-schemas';
 import { textDriver } from '../sms/driver-sms';
 import { KYC_FIELD_LABELS, type KycField } from './kyc-fields';
 import { APPROVED_MESSAGE } from '../lifecycle/messages';
+import { inviteOnApproval } from './auto-online-notify';
 
 export type KycNotifyDeps = {
   publisher?: { publishNotificationEvent(event: NotificationEvent): Promise<void> };
@@ -72,4 +73,6 @@ export async function notifyKycDecision(deps: KycNotifyDeps, driverId: string, d
         ? `Your sign-up needs ${decision.fields.length} fixes. Open the Wheelers app to see what to send again.`
         : 'Your sign-up needs a fix. Open the Wheelers app to see what to send again.';
   await textDriver(driverId, sms, decision.outcome === 'APPROVED' ? 'kyc_approved' : 'kyc_rejected');
+  // Always online (AUTO_ONLINE=on): an approved driver who has not said Yes is invited once now (never throws).
+  if (decision.outcome === 'APPROVED') await inviteOnApproval(deps, driverId);
 }

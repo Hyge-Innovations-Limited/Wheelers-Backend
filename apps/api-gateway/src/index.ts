@@ -1882,6 +1882,7 @@ async function bootstrap(): Promise<void> {
       await handleDriverAutoOnlineRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
         redisClient: redisCommandClient,
+        notifier: publisher,
       });
       return;
     }

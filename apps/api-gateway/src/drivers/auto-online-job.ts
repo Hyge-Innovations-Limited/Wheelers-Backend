@@ -4,6 +4,8 @@ import type { NotificationEvent } from '@wheleers/kafka-schemas';
 import { autoOnlineMode, type AutoOnlineMode } from './auto-online-mode';
 import { previouslyOnlineForDrivers } from './driver-online-history';
 import { textDriver } from '../sms/driver-sms';
+// Each file uses the other's functions only when called, never while loading, so the cycle is safe.
+import { runInvitePass } from './auto-online-notify';
 
 /**
  * The always-online wake job (plan 2027-01-01-always-online-drivers, step 4). Every 5 minutes, on the one
@@ -308,7 +310,10 @@ export function startAutoOnlineJob(deps: AutoOnlineDeps, shouldRun: () => Promis
       if (!(await shouldRun().catch(() => false))) return;
       running = true;
       try {
-        await runAutoOnlinePass(deps, new Date());
+        const now = new Date();
+        await runAutoOnlinePass(deps, now);
+        // 08:00 Lagos: the Always online invites (step 6).
+        await runInvitePass(deps, now);
       } catch (error) {
         console.warn('[auto-online] pass failed', { error: error instanceof Error ? error.message : String(error) });
       } finally {

@@ -3,6 +3,7 @@ import { calculateRideFees, formatTripId } from '@wheleers/config';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { cleanFreeText, driverClient, driverLocationClient, prisma, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
 import type { Prisma } from '@wheleers/db';
+import { notifyAlwaysOnlineOn, type NotifyDeps } from '../drivers/auto-online-notify';
 import { authenticateHttpUser, HttpAuthError, authenticateHttpToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
@@ -26,6 +27,8 @@ interface DriverRouteDeps {
   redisClient?: RedisClient;
   /** Driver online/offline events. Absent in narrow route tests: state changes still happen. */
   publisher?: DriverEventPublisher;
+  /** Pushes and in-app notes (the "Always online is on" message). Absent: nothing is sent. */
+  notifier?: NotifyDeps['publisher'];
 }
 
 /**
@@ -584,6 +587,10 @@ export async function handleDriverAutoOnlineRoute(
       enabled: record.enabled,
       consentedAt: row?.autoOnlineAt?.toISOString() ?? null,
     });
+    // The Yes was just given (the timestamp is this request's): say what it does, once ever (step 6).
+    if (record.enabled && row?.autoOnlineAt?.getTime() === now.getTime()) {
+      await notifyAlwaysOnlineOn({ publisher: deps.notifier }, userId, now);
+    }
   } catch (error) {
     sendDriverRouteError(res, `${req.method} /drivers/me/auto-online`, error, 'Could not update Always online.');
   }
