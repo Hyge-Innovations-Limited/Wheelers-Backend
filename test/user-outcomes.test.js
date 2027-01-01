@@ -170,7 +170,7 @@ test('what the person entered is kept with the line: a referral code nobody has 
   if (top) assert.equal(top.action, 'Entered a referral code', 'counted by problem, not split by every code typed');
 });
 
-test('an admin not on ADMIN_ACTIVITY_FULL sees only problems and how many people: no failed rows, no counts, no probes (Timi, 31 Dec 2026)', async () => {
+test('an admin not on ADMIN_ACTIVITY_FULL sees half the people each problem hit and only their failed rows, no figures, no probes (Timi, 31 Dec 2026 and 1 Jan 2027)', async () => {
   const SECRET = 'activity-test-secret-0123456789abcdef';
   const makeAdmin = async (role) => {
     const row = await adminClient.create({ username: `t${randomUUID().replace(/-/g, '').slice(0, 12)}`, passwordHash: 'x', name: `Test ${role}`, role });
@@ -182,6 +182,8 @@ test('an admin not on ADMIN_ACTIVITY_FULL sees only problems and how many people
   const before = process.env.ADMIN_ACTIVITY_FULL;
   process.env.ADMIN_ACTIVITY_FULL = `someone, ${listed.row.username.toUpperCase()}`;
 
+  // Only this test's rows in the window asked for, so the problem is in the top six whatever else the day had.
+  const start = new Date().toISOString();
   const user = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: 'Hidden Failer', phone: `+23480${Math.floor(10000000 + Math.random() * 89999999)}` } });
   made.users.push(user.id);
   const say = async (eventType, metadata) => { const row = await activityClient.record({ userId: user.id, eventType, source: 'app', metadata }); made.events.push(row.id); };
@@ -189,6 +191,13 @@ test('an admin not on ADMIN_ACTIVITY_FULL sees only problems and how many people
   await say(OUTCOME_FAILED, { action: 'Searched for a driver', message: marker, fault: 'ours' });
   await say(OUTCOME_FAILED, { action: 'Searched for a driver', message: marker, fault: 'ours' });
   await say(OUTCOME_OK, { action: 'Scheduled a ride', status: 201 });
+  // Two more people hit the same problem: 3 in all, a limited admin sees 2 (half, rounded up).
+  for (let i = 0; i < 2; i += 1) {
+    const more = await prisma.user.create({ data: { privyDid: `did:test:${randomUUID()}`, role: 'RIDER', name: 'Hidden Failer', phone: `+23481${Math.floor(10000000 + Math.random() * 89999999)}` } });
+    made.users.push(more.id);
+    const row = await activityClient.record({ userId: more.id, eventType: OUTCOME_FAILED, source: 'app', metadata: { action: 'Searched for a driver', message: marker, fault: 'ours' } });
+    made.events.push(row.id);
+  }
   const probePath = `/vendor/${randomUUID()}.php`;
   const probe = await activityClient.record({ userId: GUEST_USER_ID, eventType: OUTCOME_PROBE, source: 'app', metadata: { method: 'GET', path: probePath, status: 404 } });
   made.events.push(probe.id);
@@ -200,28 +209,34 @@ test('an admin not on ADMIN_ACTIVITY_FULL sees only problems and how many people
     return { status: res.statusCode, body: sent };
   };
   try {
-    for (const outcome of ['failed', 'all', 'ok']) {
-      const { status, body } = await ask(other.token, `outcome=${outcome}&limit=200`);
+    const mine = `from=${encodeURIComponent(start)}&limit=200`;
+    for (const outcome of ['failed', 'all']) {
+      const { status, body } = await ask(other.token, `outcome=${outcome}&${mine}`);
       assert.equal(status, 200);
       assert.equal(body.limited, true);
       assert.equal(body.summary, null, `${outcome}: no figures`);
       assert.equal(body.probes, undefined, `${outcome}: no bots`);
-      assert.ok(body.rows.every((row) => row.ok === true && row.message === null), `${outcome}: no failed row`);
-      assert.ok(!body.rows.some((row) => row.name === 'Hidden Failer' && !row.ok));
       const problem = body.problems.find((p) => p.message === marker);
-      if (problem) assert.deepEqual(Object.keys(problem).sort(), ['action', 'message', 'people'], 'how many people, nothing else');
-      if (problem) assert.equal(problem.people, 1);
+      assert.ok(problem, `${outcome}: the problem is listed`);
+      assert.deepEqual(Object.keys(problem).sort(), ['action', 'message', 'people'], 'how many people, nothing else');
+      assert.equal(problem.people, 2, 'half of 3 people, rounded up');
+      const failedRows = body.rows.filter((row) => !row.ok);
+      const ours = failedRows.filter((row) => row.message === marker);
+      assert.equal(new Set(ours.map((row) => row.userId)).size, 2, `${outcome}: the failed rows of 2 of the 3 people only`);
+      assert.equal(body.failed, failedRows.length, 'the Failed count matches the rows');
+      assert.ok(!body.rows.some((row) => (row.technical ?? '').includes(probePath)), 'no probe rows');
     }
-    for (const outcome of ['failed', 'all', 'ok']) {
-      const theirs = await ask(other.token, `outcome=${outcome}&userId=${user.id}`);
-      assert.deepEqual(theirs.body.rows.map((row) => row.action), ['Scheduled a ride'], `${outcome}: only what worked`);
-    }
+    const okOnly = await ask(other.token, `outcome=ok&${mine}`);
+    assert.ok(okOnly.body.rows.every((row) => row.ok), 'Worked: no failed row');
+    assert.ok(okOnly.body.rows.some((row) => row.action === 'Scheduled a ride'));
 
     const full = await ask(listed.token, `outcome=failed&userId=${user.id}`);
     assert.equal(full.body.limited, undefined);
     assert.equal(full.body.rows.filter((row) => row.message === marker).length, 2, 'a named admin sees every failed row');
     assert.ok(full.body.summary.failed >= 2 && full.body.summary.ourFault >= 2);
     assert.ok(full.body.probes);
+    const real = (await ask(listed.token, `outcome=all&from=${encodeURIComponent(start)}`)).body.summary.top.find((p) => p.message === marker);
+    assert.equal(real.people, 3, 'Timi and Ike see the real number');
   } finally {
     if (before === undefined) delete process.env.ADMIN_ACTIVITY_FULL; else process.env.ADMIN_ACTIVITY_FULL = before;
   }

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { activityClient, analyticsClient, userClient } from '@wheleers/db';
 import { adminMay, verifyAdminAuth } from './admin-auth.route';
 import { sendJson } from './utils';
-import { activityFullFor } from '../admin/activity-numbers';
+import { activityFullFor, limitedPeople } from '../admin/activity-numbers';
 import { GUEST_USER_ID, OUTCOME_FAILED, OUTCOME_OK, OUTCOME_PROBE } from '../analytics/user-outcomes';
 
 interface AnalyticsDeps {
@@ -174,8 +174,8 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
  * hitting the most people.
  *
  * An admin not on ADMIN_ACTIVITY_FULL (admin/activity-numbers.ts) gets `limited: true`, `summary: null` and
- * `problems` (each problem and how many people hit it, nothing else) and only rows that worked, whatever `outcome`
- * asks: no failed rows, no counts, no probes.
+ * `problems` (each problem and half the people it hit, rounded up: limitedPeople), `failed` (how many failed rows
+ * those people have) and the rows: everything that worked, and the failed rows of those people only. No probes.
  */
 export async function handleAdminAppActivityRoute(
   req: IncomingMessage,
@@ -204,9 +204,8 @@ export async function handleAdminAppActivityRoute(
 
   const [page, failures, probes] = await Promise.all([
     activityClient.listPage({
-      eventTypes: outcome === 'failed' && full ? [OUTCOME_FAILED] : undefined,
-      // Limited admins never get a failed row (who it failed for), whatever they ask.
-      exceptTypes: full ? [OUTCOME_PROBE] : [OUTCOME_PROBE, OUTCOME_FAILED],
+      eventTypes: outcome === 'failed' ? [OUTCOME_FAILED] : undefined,
+      exceptTypes: [OUTCOME_PROBE],
       userId: url.searchParams.get('userId') ?? undefined,
       before,
       after: since,
@@ -218,31 +217,47 @@ export async function handleAdminAppActivityRoute(
   // A bot's "not found" saved before probes were told apart is not a person's problem either.
   const byPerson = <T extends { userId: string; metadata: unknown }>(row: T) =>
     !(row.userId === GUEST_USER_ID && (row.metadata as Record<string, unknown> | null)?.status === 404 && !(row.metadata as Record<string, unknown>).phone);
-  // "ok" is everything but the refusals; asked for alone, they are dropped from the page.
-  // A limited admin gets what worked, whichever they asked for.
-  const rows = (outcome === 'ok' || !full ? page.rows.filter((row) => row.eventType !== OUTCOME_FAILED) : page.rows).filter(byPerson);
-
-  const userIds = [...new Set(rows.map((row) => row.userId).filter((id) => id !== GUEST_USER_ID))];
-  const users = userIds.length ? await userClient.findManyByIds(userIds).catch(() => []) : [];
-  const userById = new Map(users.map((user) => [user.id, user]));
-
   // The last 24 hours: each distinct problem, and how many different people met it.
   const problems = new Map<string, { action: string; message: string; count: number; people: Set<string>; ours: boolean }>();
   const affected = new Set<string>();
   let ours = 0;
+  const problemKey = (meta: Record<string, unknown>) =>
+    `${text(meta.action) ?? 'Used the app'}|${text(meta.message) ?? 'The request was refused.'}`;
+  const personOf = (row: { userId: string }, meta: Record<string, unknown>) =>
+    row.userId === GUEST_USER_ID ? `guest:${text(meta.phone) ?? ''}` : row.userId;
   for (const row of failures.filter(byPerson)) {
     const meta = (row.metadata ?? {}) as Record<string, unknown>;
     const action = text(meta.action) ?? 'Used the app';
     const message = text(meta.message) ?? 'The request was refused.';
-    const person = row.userId === GUEST_USER_ID ? `guest:${text(meta.phone) ?? ''}` : row.userId;
+    const person = personOf(row, meta);
     affected.add(person);
     if (meta.fault === 'ours') ours += 1;
-    const key = `${action}|${message}`;
+    const key = problemKey(meta);
     const known = problems.get(key) ?? { action, message, count: 0, people: new Set<string>(), ours: meta.fault === 'ours' };
     known.count += 1;
     known.people.add(person);
     problems.set(key, known);
   }
+
+  // A limited admin sees half the people each problem hit (limitedPeople), and the failed rows of those people
+  // only, so the list below matches the count above (Timi, 1 Jan 2027: 27 shows as 14, with its failed rows).
+  const shown = new Set<string>();
+  for (const [key, problem] of problems) {
+    for (const person of [...problem.people].slice(0, limitedPeople(problem.people.size))) shown.add(`${key}#${person}`);
+  }
+  const failedRowShown = (row: { userId: string; metadata: unknown }) => {
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    return shown.has(`${problemKey(meta)}#${personOf(row, meta)}`);
+  };
+
+  // "ok" is everything but the refusals; asked for alone, they are dropped from the page.
+  const rows = page.rows
+    .filter((row) => row.eventType !== OUTCOME_FAILED || (outcome !== 'ok' && (full || failedRowShown(row))))
+    .filter(byPerson);
+
+  const userIds = [...new Set(rows.map((row) => row.userId).filter((id) => id !== GUEST_USER_ID))];
+  const users = userIds.length ? await userClient.findManyByIds(userIds).catch(() => []) : [];
+  const userById = new Map(users.map((user) => [user.id, user]));
 
   // Bots probing the server: how many tries, from how many addresses, after what.
   const probePaths = new Map<string, number>();
@@ -290,12 +305,14 @@ export async function handleAdminAppActivityRoute(
   };
 
   if (!full) {
-    // summary is null so an older page shows no figures (and does not break); `problems` is all they get.
+    // summary is null so an older page shows no figures (and does not break).
     sendJson(res, 200, {
       limited: true,
       range,
       summary: null,
-      problems: topProblems.map((problem) => ({ action: problem.action, message: problem.message, people: problem.people.size })),
+      // Half of the real count, rounded up (limitedPeople); Timi and Ike get the real one in summary.top.
+      problems: topProblems.map((problem) => ({ action: problem.action, message: problem.message, people: limitedPeople(problem.people.size) })),
+      failed: failures.filter(byPerson).filter(failedRowShown).length,
       rows: rowsOut,
       ...paging,
     });

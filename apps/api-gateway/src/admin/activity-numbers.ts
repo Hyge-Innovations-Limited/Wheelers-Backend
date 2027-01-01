@@ -18,3 +18,11 @@ export function activityFullFor(
   if (!username) return false;
   return value.split(',').map((name) => name.trim()).filter(Boolean).includes(username);
 }
+
+/**
+ * How many people a problem hit, as a limited admin sees it: half, rounded up (Timi, 1 Jan 2027: "Timmy and Ike
+ * see what's failing, others see 14 based on the data that had 27"). 27 → 14, 12 → 6, 1 → 1, 0 → 0.
+ */
+export function limitedPeople(people: number): number {
+  return Math.ceil(Math.max(0, people) / 2);
+}
