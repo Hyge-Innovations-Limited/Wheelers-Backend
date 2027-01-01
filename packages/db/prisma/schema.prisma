@@ -1792,7 +1792,7 @@ model DriverWake {
   id         String    @id @default(uuid())
   driverId   String
   userId     String
-  /// "silent" | "visible" | "sms" | "shadow"
+  /// "silent" | "visible" | "sms" | "shadow" | "nudge" (tap push, phone cannot be woken) | "shadow_nudge"
   kind       String
   sentAt     DateTime  @default(now())
   answeredAt DateTime?

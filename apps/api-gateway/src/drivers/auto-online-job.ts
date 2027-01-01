@@ -14,6 +14,10 @@ import { runInvitePass } from './auto-online-notify';
  * (it then goes online over HTTP). After 6 unanswered silent wakes: one visible "tap to go online" push and one
  * SMS, each at most once a Lagos day.
  *
+ * Phones that cannot be woken (app 1.0.9 and older, no background wake handler): a plain "tap to go online" push
+ * instead, at most every 2 hours and 4 a Lagos day (Timi, 1 Jan 2027). The tap opens the app, which goes online
+ * itself. It stops by itself once the store build reports the phone wakeable.
+ *
  * AUTO_ONLINE: off (default, nothing runs) | shadow (record would-wake rows, send nothing) | on.
  * AUTO_ONLINE_HOURS: Lagos hours the job wakes in, "6-23" (06:00 up to 23:00). AUTO_ONLINE_MAX_WAKES: per pass (200).
  */
@@ -30,6 +34,10 @@ export const WAKE_KEEP_DAYS = 30;
 const BATCH = 500;
 
 export const FALLBACK_PUSH = { title: 'Riders are searching', body: 'Tap to go online.' };
+/** The push for a phone that cannot be woken: spacing and a daily cap, so drivers do not turn notifications off. */
+export const NUDGE_PUSH = { title: 'Get ride requests', body: 'Tap to go online.' };
+export const NUDGE_EVERY_MS = 2 * 60 * MIN;
+export const NUDGES_PER_DAY = 4;
 export const FALLBACK_SMS = 'Riders are searching near you. Open the Wheelers app to go online.';
 
 export type WakeHours = { start: number; end: number };
@@ -90,23 +98,33 @@ export type WakeHistory = {
   unanswered: number;
   visibleToday: boolean;
   smsToday: boolean;
+  /** Tap-to-go-online pushes for a phone that cannot be woken (kind nudge, or shadow_nudge in shadow). */
+  nudgesToday?: number;
+  lastNudgeAt?: Date | null;
 };
 
-export type SkipReason = 'not_approved' | 'not_consented' | 'off_by_driver' | 'paused' | 'on_ride' | 'fresh' | 'not_capable' | 'no_device' | 'spacing';
+export type SkipReason = 'not_approved' | 'not_consented' | 'off_by_driver' | 'paused' | 'on_ride' | 'fresh' | 'not_capable' | 'no_device' | 'spacing' | 'nudged_today';
 
 export function readinessOf(value: unknown): Readiness {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Readiness) : null;
 }
 
 /** The rule for one driver: wake, or the reason not to. Pure, so every rule is tested on its own. */
-export function wakeDecision(d: Candidate, facts: { hasDevice: boolean; history: WakeHistory }, now: Date): 'wake' | SkipReason {
+export function wakeDecision(d: Candidate, facts: { hasDevice: boolean; history: WakeHistory }, now: Date): 'wake' | 'nudge' | SkipReason {
   if (d.kycStatus !== 'APPROVED') return 'not_approved';
   if (!d.autoOnlineAt) return 'not_consented';
   if (d.autoOnlineOffByDriverAt) return 'off_by_driver';
   if (d.autoOnlinePausedUntil && d.autoOnlinePausedUntil.getTime() > now.getTime()) return 'paused';
   if (d.status === 'ON_RIDE') return 'on_ride';
   if (d.lastSeenAt && now.getTime() - d.lastSeenAt.getTime() < PRESENCE_FRESH_MS) return 'fresh';
-  if (readinessOf(d.autoOnlineReadiness)?.backgroundCapable !== true) return 'not_capable';
+  if (readinessOf(d.autoOnlineReadiness)?.backgroundCapable !== true) {
+    // Cannot be woken: a push they tap instead, spaced and capped.
+    if (!facts.hasDevice) return 'no_device';
+    if ((facts.history.nudgesToday ?? 0) >= NUDGES_PER_DAY) return 'nudged_today';
+    const last = facts.history.lastNudgeAt;
+    if (last && now.getTime() - last.getTime() < NUDGE_EVERY_MS) return 'spacing';
+    return 'nudge';
+  }
   if (!facts.hasDevice) return 'no_device';
   // The hour backoff starts once today's fallback went; the pass that sends the fallback keeps the 15 minutes.
   const backoff = facts.history.unanswered >= UNANSWERED_BEFORE_FALLBACK && facts.history.visibleToday;
@@ -132,7 +150,7 @@ async function markAnswered(now: Date): Promise<number> {
       ) AS at
       FROM "DriverWake" w2
       JOIN "Driver" d ON d.id = w2."driverId"
-      WHERE w2."answeredAt" IS NULL AND w2."sentAt" >= ${since} AND w2."kind" IN ('silent', 'visible', 'sms', 'shadow')
+      WHERE w2."answeredAt" IS NULL AND w2."sentAt" >= ${since} AND w2."kind" IN ('silent', 'visible', 'sms', 'shadow', 'nudge', 'shadow_nudge')
     ) ans
     WHERE w.id = ans.id AND ans.at IS NOT NULL`;
 }
@@ -148,7 +166,7 @@ async function histories(driverIds: string[], kind: 'silent' | 'shadow', now: Da
   });
   const counting = new Set<string>();
   for (const id of driverIds) {
-    out.set(id, { lastWakeAt: null, unanswered: 0, visibleToday: false, smsToday: false });
+    out.set(id, { lastWakeAt: null, unanswered: 0, visibleToday: false, smsToday: false, nudgesToday: 0, lastNudgeAt: null });
     counting.add(id);
   }
   for (const row of rows) {
@@ -156,6 +174,10 @@ async function histories(driverIds: string[], kind: 'silent' | 'shadow', now: Da
     if (!h) continue;
     if (row.kind === 'visible' && row.sentAt >= today) h.visibleToday = true;
     if (row.kind === 'sms' && row.sentAt >= today) h.smsToday = true;
+    if (row.kind === 'nudge' || row.kind === 'shadow_nudge') {
+      if (row.sentAt >= today) h.nudgesToday = (h.nudgesToday ?? 0) + 1;
+      if (!h.lastNudgeAt) h.lastNudgeAt = row.sentAt;
+    }
     if (row.kind === 'silent' || row.kind === 'visible' || row.kind === 'shadow') {
       if (!h.lastWakeAt && (row.kind === kind || row.kind === 'visible')) h.lastWakeAt = row.sentAt;
     }
@@ -166,7 +188,7 @@ async function histories(driverIds: string[], kind: 'silent' | 'shadow', now: Da
   return out;
 }
 
-export type PassResult = { mode: AutoOnlineMode; woken: number; visible: number; sms: number; skipped: Record<string, number>; answered: number };
+export type PassResult = { mode: AutoOnlineMode; woken: number; visible: number; sms: number; nudged: number; skipped: Record<string, number>; answered: number };
 
 export type AutoOnlineDeps = {
   publisher?: { publishNotificationEvent(event: NotificationEvent): Promise<void> };
@@ -174,7 +196,7 @@ export type AutoOnlineDeps = {
   text?: (driverId: string, body: string, why: string) => Promise<boolean>;
 };
 
-async function record(d: Candidate, kind: 'silent' | 'visible' | 'sms' | 'shadow', now: Date): Promise<string | null> {
+async function record(d: Candidate, kind: 'silent' | 'visible' | 'sms' | 'shadow' | 'nudge' | 'shadow_nudge', now: Date): Promise<string | null> {
   const r = readinessOf(d.autoOnlineReadiness);
   try {
     const row = await prisma.driverWake.create({
@@ -209,7 +231,7 @@ export async function runAutoOnlinePass(
   mode: AutoOnlineMode = autoOnlineMode(),
   options: { hours?: WakeHours; maxWakes?: number } = {},
 ): Promise<PassResult> {
-  const result: PassResult = { mode, woken: 0, visible: 0, sms: 0, skipped: {}, answered: 0 };
+  const result: PassResult = { mode, woken: 0, visible: 0, sms: 0, nudged: 0, skipped: {}, answered: 0 };
   if (mode === 'off') return result;
 
   result.answered = await markAnswered(now);
@@ -218,7 +240,7 @@ export async function runAutoOnlinePass(
 
   const cap = options.maxWakes ?? maxWakes();
   const kind = mode === 'on' ? 'silent' : 'shadow';
-  const due: Array<{ d: Candidate; history: WakeHistory; before: boolean }> = [];
+  const due: Array<{ d: Candidate; history: WakeHistory; before: boolean; nudge: boolean }> = [];
   let cursor: string | undefined;
   for (;;) {
     const page: Candidate[] = await prisma.driver.findMany({
@@ -246,7 +268,7 @@ export async function runAutoOnlinePass(
     for (const d of page) {
       const h = history.get(d.id)!;
       const decision = wakeDecision(d, { hasDevice: withDevice.has(d.userId), history: h }, now);
-      if (decision === 'wake') due.push({ d, history: h, before: before.get(d.id) ?? false });
+      if (decision === 'wake' || decision === 'nudge') due.push({ d, history: h, before: before.get(d.id) ?? false, nudge: decision === 'nudge' });
       else result.skipped[decision] = (result.skipped[decision] ?? 0) + 1;
     }
     if (page.length < BATCH) break;
@@ -257,7 +279,23 @@ export async function runAutoOnlinePass(
   if (due.length > cap) result.skipped['cap'] = due.length - cap;
   const text = deps.text ?? textDriver;
 
-  for (const { d, history } of due.slice(0, cap)) {
+  for (const { d, history, nudge } of due.slice(0, cap)) {
+    if (nudge) {
+      if (mode === 'shadow') {
+        if (await record(d, 'shadow_nudge', now)) result.nudged += 1; // would send; logged only
+        continue;
+      }
+      // Recorded first, as the wakes: a crash mid-send never sends twice inside the 2 hours.
+      if (await record(d, 'nudge', now)) {
+        const ok = await publish(deps, {
+          eventType: 'PUSH_SEND', notificationId: randomUUID(), userId: d.userId,
+          title: NUDGE_PUSH.title, body: NUDGE_PUSH.body,
+          data: { type: 'auto_online', open: 'driver_home' }, priority: 'high', timestamp: now.toISOString(),
+        }, d.id);
+        if (ok) result.nudged += 1;
+      }
+      continue;
+    }
     const fallback = history.unanswered >= UNANSWERED_BEFORE_FALLBACK;
     if (mode === 'shadow') {
       if (await record(d, 'shadow', now)) result.woken += 1;
@@ -293,9 +331,9 @@ export async function runAutoOnlinePass(
     }
   }
 
-  if (result.woken || result.visible || result.sms || Object.keys(result.skipped).length) {
+  if (result.woken || result.visible || result.sms || result.nudged || Object.keys(result.skipped).length) {
     console.info(`[auto-online] ${mode === 'shadow' ? 'shadow (nothing sent)' : 'pass'}`, {
-      woken: result.woken, visible: result.visible, sms: result.sms, answered: result.answered, skipped: result.skipped,
+      woken: result.woken, visible: result.visible, sms: result.sms, nudged: result.nudged, answered: result.answered, skipped: result.skipped,
     });
   }
   return result;

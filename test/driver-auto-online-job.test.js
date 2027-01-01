@@ -80,8 +80,16 @@ test('wakeDecision: each rule on its own', () => {
   assert.equal(decide({ status: 'ONLINE', lastSeenAt: new Date(NOW.getTime() - 60_000) }), 'fresh');
   assert.equal(decide({ status: 'ONLINE', lastSeenAt: new Date(NOW.getTime() - 100_000) }), 'wake', 'online on paper, silent for 100 s');
   assert.equal(decide({ lastSeenAt: null }), 'wake', 'never seen');
-  assert.equal(decide({ autoOnlineReadiness: { ...READY, backgroundCapable: false } }), 'not_capable');
-  assert.equal(decide({ autoOnlineReadiness: null }), 'not_capable');
+  // A phone that cannot be woken gets the tap push instead: 2 hours apart, 4 a Lagos day.
+  const oldPhone = { autoOnlineReadiness: { ...READY, backgroundCapable: false } };
+  assert.equal(decide(oldPhone), 'nudge');
+  assert.equal(decide({ autoOnlineReadiness: null }), 'nudge', 'said Yes, no report yet');
+  assert.equal(decide(oldPhone, { hasDevice: false }), 'no_device');
+  assert.equal(decide(oldPhone, { history: { ...fresh, lastNudgeAt: at(-119), nudgesToday: 1 } }), 'spacing');
+  assert.equal(decide(oldPhone, { history: { ...fresh, lastNudgeAt: at(-120), nudgesToday: 3 } }), 'nudge');
+  assert.equal(decide(oldPhone, { history: { ...fresh, lastNudgeAt: at(-300), nudgesToday: 4 } }), 'nudged_today');
+  assert.equal(decide({ ...oldPhone, autoOnlineOffByDriverAt: at(-5) }), 'off_by_driver', 'a Go Offline tap still wins');
+  assert.equal(decide({ ...oldPhone, status: 'ONLINE', lastSeenAt: new Date(NOW.getTime() - 60_000) }), 'fresh', 'online: nothing');
   assert.equal(decide({}, { hasDevice: false }), 'no_device');
   assert.equal(decide({}, { history: { ...fresh, lastWakeAt: at(-14) } }), 'spacing');
   assert.equal(decide({}, { history: { ...fresh, lastWakeAt: at(-15) } }), 'wake');
@@ -149,7 +157,14 @@ test('on: a silent wake for the eligible; every skip rule respected; accidental 
     assert.equal(row.brand, 'Tecno');
     assert.equal(row.platform, 'android');
   }
-  for (const d of [tappedOff, paused, online, onTrip, oldApp, noPhone, noYes, pending]) {
+  // The phone that cannot be woken: the tap push, not a silent one.
+  const [nudge] = mine(w.events, oldApp);
+  assert.equal(nudge.silent, undefined);
+  assert.equal(nudge.title, job.NUDGE_PUSH.title);
+  assert.equal(nudge.body, job.NUDGE_PUSH.body);
+  assert.deepEqual(nudge.data, { type: 'auto_online', open: 'driver_home' });
+  assert.deepEqual((await wakes(oldApp)).map((x) => x.kind), ['nudge']);
+  for (const d of [tappedOff, paused, online, onTrip, noPhone, noYes, pending]) {
     assert.equal(mine(w.events, d).length, 0);
     assert.equal((await wakes(d)).length, 0);
   }
@@ -185,6 +200,28 @@ test('6 unanswered: one visible push and one SMS a day, then an hour between wak
   assert.equal(later.length, 3, 'an hour later: silent only, the visible and SMS were today');
   assert.equal(later[2].silent, true);
   assert.equal(w.texts.length, 1);
+});
+
+test('phone that cannot be woken: tap push every 2 hours, 4 a day, none in shadow', async () => {
+  const d = await driver({ autoOnlineReadiness: { ...READY, backgroundCapable: false } });
+  const w = world();
+  await pass(w, NOW); // 10:00 Lagos
+  await pass(w, at(60));
+  assert.equal(mine(w.events, d).length, 1, 'not again within 2 hours');
+  for (const h of [2, 4, 6, 8, 10]) await pass(w, at(h * 60));
+  const sent = mine(w.events, d);
+  assert.equal(sent.length, 4, '4 a Lagos day');
+  assert.ok(sent.every((e) => e.title === job.NUDGE_PUSH.title && e.silent === undefined));
+  assert.equal(w.texts.filter((t) => t.driverId === d.id).length, 0, 'no SMS for these');
+  await pass(w, new Date('2027-01-02T06:00:00Z')); // 07:00 Lagos the next day
+  assert.equal(mine(w.events, d).length, 5, 'a new day');
+
+  const s = await driver({ autoOnlineReadiness: { ...READY, backgroundCapable: false } });
+  const shadow = world();
+  const result = await pass(shadow, NOW, 'shadow');
+  assert.equal(mine(shadow.events, s).length, 0);
+  assert.ok(result.nudged >= 1);
+  assert.deepEqual((await wakes(s)).map((x) => x.kind), ['shadow_nudge']);
 });
 
 test('SMS that fails is tried again next pass', async () => {
