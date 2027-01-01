@@ -137,6 +137,16 @@ model Driver {
   appOpenLat           Float?
   appOpenLng           Float?
   appOpenSeenAt        DateTime?
+  /// Always online (Timi, 1 Jan 2027): when the approved driver said Yes (null = not consented). The wake job and
+  /// app-open auto-online put them online when riders nearby are searching. Cleared when they turn Always online off.
+  autoOnlineAt           DateTime?
+  /// Set when the driver taps Go Offline: they stay offline until they tap Go Online themselves. Accidental offline
+  /// (app closed, crash, battery killer, no network) never sets it, so those phones are still woken.
+  autoOnlineOffByDriverAt DateTime?
+  /// The 2 h "not there" auto-pause (server-set only): the wake job skips the driver until it passes.
+  autoOnlinePausedUntil  DateTime?
+  /// Last readiness report from the driver's phone: platform, OS, brand, app version, permissions, background capable.
+  autoOnlineReadiness    Json?
   vehicleMake          String?
   vehicleModel         String?
   vehiclePlate         String?
@@ -171,6 +181,7 @@ model Driver {
   interstateDepartures InterstateDeparture[] @relation("DriverInterstateDepartures")
   locationPoints       DriverLocationPoint[]
   shifts               DriverShift[]
+  wakes                DriverWake[]
   dispatchContacts     DispatchContact[]
   /// Set by an admin: this driver can no longer post on the Feed (they still see it).
   feedBlockedAt        DateTime?
@@ -179,6 +190,7 @@ model Driver {
   @@index([status])
   @@index([kycStatus])
   @@index([verifiedPhone])
+  @@index([autoOnlineAt])
 }
 
 model DriverKycSubmission {
@@ -1772,6 +1784,26 @@ model DriverShift {
   @@index([driverId, startedAt])
   @@index([startedAt])
   @@index([endedAt])
+}
+
+/// One wake attempt for an always-online driver (silent push, visible push, SMS or a shadow record): keeps the
+/// 15 min per-driver spacing, unanswered count and answered rate per platform/brand. Pruned after 30 days.
+model DriverWake {
+  id         String    @id @default(uuid())
+  driverId   String
+  userId     String
+  /// "silent" | "visible" | "sms" | "shadow"
+  kind       String
+  sentAt     DateTime  @default(now())
+  answeredAt DateTime?
+  platform   String?
+  brand      String?
+  osVersion  String?
+  appVersion String?
+  driver     Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, sentAt])
+  @@index([sentAt])
 }
 
 /// An operator reaching out to a driver from the dispatch panel — a phone call

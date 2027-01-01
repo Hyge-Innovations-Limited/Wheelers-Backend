@@ -1,15 +1,9 @@
 import { meterLocation } from '../../health/location-meter';
-import { driverClient, driverLocationClient, pinnedPosition, rideClient } from '@wheleers/db';
+import { driverClient, driverLocationClient, rideClient } from '@wheleers/db';
 import type { RedisClient } from '../../redis/client';
-import { noteGroupTripDriver } from '../../rides/group-trip';
-import { noteFaceCheckDriver } from '../../face/face-check';
 import { LIVE_TRIP_STATUSES } from '../../rides/live-trip';
-import {
-  DriverOfflineEvent,
-  DriverOnlineEvent,
-  GpsUpdateEvent,
-} from '@wheleers/kafka-schemas';
-import { assertDriverApproved } from '../../rides/driver-kyc-gate';
+import { driverGoOffline, driverGoOnline } from '../../drivers/driver-online';
+import { GpsUpdateEvent } from '@wheleers/kafka-schemas';
 import type { GatewayAuthContext } from '../../types';
 import { getNumber, getString } from '../../utils/object';
 import type { GatewayPublisher } from '../publisher';
@@ -59,59 +53,46 @@ export async function handleDriverMessage(
   const timestamp = new Date().toISOString();
 
   if (type === 'driver:online') {
-    // Not approved (KYC not done, in review or rejected): never on shift.
-    await assertDriverApproved(auth.userId);
-    // The car comes from the driver's profile when the app does not send it.
-    // It used to default to "UNKNOWN", which rode all the way to the rider's
-    // "Driver is here. Look for the UNKNOWN, plate UNKNOWN."
-    const sentPlate = getString(payload, 'vehiclePlate');
-    const sentModel = getString(payload, 'vehicleModel');
-    const profile = sentPlate && sentModel ? null : await driverClient.findByUserId(auth.userId).catch(() => null);
-    const event = DriverOnlineEvent.parse({
-      eventType: 'DRIVER_ONLINE',
-      driverId: resolveDriverId(payload, auth),
+    // Same body as POST /drivers/me/online: approval/papers gate, token driver,
+    // pinned position, profile car fallback, DRIVER_ONLINE event. Socket Go Online is manual.
+    const result = await driverGoOnline({
       userId: auth.userId,
-      // A test driver held at a spot (DRIVER_TEST_PINS) goes online there.
-      ...pinnedPosition(resolveDriverId(payload, auth), requireNumber(payload, 'lat'), requireNumber(payload, 'lng')),
-      vehiclePlate: sentPlate ?? profile?.vehiclePlate ?? '',
-      vehicleModel: sentModel ?? profile?.vehicleModel ?? '',
+      driverId: auth.driverId,
+      lat: getNumber(payload, 'lat'),
+      lng: getNumber(payload, 'lng'),
+      source: 'manual',
+      vehiclePlate: getString(payload, 'vehiclePlate'),
+      vehicleModel: getString(payload, 'vehicleModel'),
+      groupTrips: payload['groupTrips'] === true,
+      faceChecks: payload['faceChecks'] === true,
+      redis,
+      publisher,
       timestamp,
     });
-
-    await publisher.publishDriverEvent(event);
-    // This app drives group trips (the group screen, a code per rider): it may be sent one.
-    if (redis && payload['groupTrips'] === true) await noteGroupTripDriver(redis, auth.userId).catch(() => undefined);
-    // This app scans the driver's face before a ride (face/face-check.ts).
-    if (redis && payload['faceChecks'] === true) await noteFaceCheckDriver(redis, auth.userId);
 
     return {
       type: 'driver:online:accepted',
       payload: {
-        driverId: event.driverId,
+        driverId: result.driverId,
       },
     };
   }
 
   if (type === 'driver:offline') {
-    const event = DriverOfflineEvent.parse({
-      eventType: 'DRIVER_OFFLINE',
+    // Same body as POST /drivers/me/offline: a manual tap records off-by-driver;
+    // app_closed / inactivity / admin never do.
+    const result = await driverGoOffline({
       driverId: resolveDriverId(payload, auth),
-      reason: getString(payload, 'reason') === 'app_closed'
-        ? 'app_closed'
-        : getString(payload, 'reason') === 'inactivity'
-          ? 'inactivity'
-          : getString(payload, 'reason') === 'admin'
-            ? 'admin'
-            : 'manual',
+      rawReason: getString(payload, 'reason'),
+      publisher,
+      redis,
       timestamp,
     });
-
-    await publisher.publishDriverEvent(event);
 
     return {
       type: 'driver:offline:accepted',
       payload: {
-        driverId: event.driverId,
+        driverId: result.driverId,
       },
     };
   }

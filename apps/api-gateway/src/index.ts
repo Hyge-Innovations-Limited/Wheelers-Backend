@@ -78,6 +78,10 @@ import {
   handleGetDriverBidsRoute,
   handleGetScheduledRequestsRoute,
   handlePostOfflineRequestsRoute,
+  handleDriverAutoOnlineRoute,
+  handlePostDriverOnlineRoute,
+  handlePostDriverOfflineRoute,
+  handlePostDriverReadinessRoute,
 } from "./http/driver.route";
 import {
   handleDriverKycPhotoRoute,
@@ -1865,6 +1869,56 @@ async function bootstrap(): Promise<void> {
       }
       await handlePostDriverStandbyLocationRoute(req, res, {
         jwtSecret: gatewayEnv.JWT_SECRET,
+      });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/auto-online") {
+      if (req.method !== "GET" && req.method !== "PUT") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handleDriverAutoOnlineRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+        redisClient: redisCommandClient,
+      });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/online") {
+      if (req.method !== "POST") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handlePostDriverOnlineRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+        redisClient: redisCommandClient,
+        publisher,
+      });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/offline") {
+      if (req.method !== "POST") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handlePostDriverOfflineRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+        redisClient: redisCommandClient,
+        publisher,
+      });
+      return;
+    }
+
+    if (url.pathname === "/drivers/me/readiness") {
+      if (req.method !== "POST") {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handlePostDriverReadinessRoute(req, res, {
+        jwtSecret: gatewayEnv.JWT_SECRET,
+        redisClient: redisCommandClient,
       });
       return;
     }

@@ -1,19 +1,31 @@
 import { meterLocation } from '../health/location-meter';
 import { calculateRideFees, formatTripId } from '@wheleers/config';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { driverClient, driverLocationClient, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
+import { cleanFreeText, driverClient, driverLocationClient, prisma, rideClient, userClient, walletClient, driverBidClient } from '@wheleers/db';
+import type { Prisma } from '@wheleers/db';
 import { authenticateHttpUser, HttpAuthError, authenticateHttpToken } from './authenticate';
 import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
 import { payingStatusEnabled, payingWindow, readPaying } from '../rides/paying-status';
 import { loadDriverActiveRideSnapshot } from '../websocket/driver-ride-sync';
 import { listedRidesNear, openRequestsForOffline } from '../rides/scheduled-listing';
-import { assertDriverApproved } from '../rides/driver-kyc-gate';
+import { assertDriverApproved, DriverKycError, DriverPapersError } from '../rides/driver-kyc-gate';
+import { previouslyOnlineForDrivers } from '../drivers/driver-online-history';
+import { autoOnlineMode } from '../drivers/auto-online-mode';
+import {
+  driverGoOffline,
+  driverGoOnline,
+  DriverOnlineError,
+  type DriverEventPublisher,
+} from '../drivers/driver-online';
+import { overLimit } from '../trip-chat/limits';
 
 interface DriverRouteDeps {
   jwtSecret: string;
   /** For the bids list's "rider is paying" state (DRIVER_PAYING_STATUS_ENABLED). Absent: not added. */
   redisClient?: RedisClient;
+  /** Driver online/offline events. Absent in narrow route tests: state changes still happen. */
+  publisher?: DriverEventPublisher;
 }
 
 /**
@@ -436,6 +448,289 @@ export async function handlePostDriverStandbyLocationRoute(
     sendJson(res, 200, { ok: true });
   } catch (error) {
     sendDriverRouteError(res, 'POST /drivers/me/standby-location', error, 'Could not update location.');
+  }
+}
+
+/* ── Always online (Timi, 1 Jan 2027) ─────────────────────────────────── */
+
+const AUTO_ONLINE_RATE_WINDOW_SECONDS = 60;
+const OFFLINE_REASONS = new Set(['manual', 'app_closed', 'inactivity', 'admin']);
+
+async function limited(deps: DriverRouteDeps, key: string, max: number): Promise<boolean> {
+  if (!deps.redisClient) return false;
+  return overLimit(deps.redisClient, key, max, AUTO_ONLINE_RATE_WINDOW_SECONDS);
+}
+
+function tooManyRequests(res: ServerResponse): void {
+  sendJson(res, 429, { error: 'Too many requests. Try again in a minute.', code: 'RATE_LIMITED' });
+}
+
+function objectBody(body: unknown): Record<string, unknown> | null {
+  return body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+}
+
+function readinessText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = Array.from(cleanFreeText(value.slice(0, max * 4)).replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
+  return cleaned || null;
+}
+
+export type DriverReadiness = {
+  platform: string;
+  osVersion: string;
+  brand: string;
+  appVersion: string;
+  locationAlways: boolean;
+  locationPrecise: boolean;
+  notifications: boolean;
+  batteryUnrestricted: boolean | null;
+  backgroundCapable: boolean;
+  reportedAt: string;
+};
+
+function parseReadiness(body: unknown, now: Date): DriverReadiness | null {
+  const record = objectBody(body);
+  if (!record) return null;
+  const platform = readinessText(record.platform, 20);
+  const osVersion = readinessText(record.osVersion, 20);
+  const brand = readinessText(record.brand, 40);
+  const appVersion = readinessText(record.appVersion, 20);
+  if (!platform || !osVersion || !brand || !appVersion) return null;
+  for (const key of ['locationAlways', 'locationPrecise', 'notifications', 'backgroundCapable'] as const) {
+    if (typeof record[key] !== 'boolean') return null;
+  }
+  const batteryUnrestricted = record.batteryUnrestricted;
+  if (batteryUnrestricted !== null && typeof batteryUnrestricted !== 'boolean') return null;
+  return {
+    platform: platform.toLowerCase(),
+    osVersion,
+    brand,
+    appVersion,
+    locationAlways: record.locationAlways as boolean,
+    locationPrecise: record.locationPrecise as boolean,
+    notifications: record.notifications as boolean,
+    batteryUnrestricted,
+    backgroundCapable: record.backgroundCapable as boolean,
+    // The server's clock, not the phone's: a phone with the wrong date cannot make a report look fresh.
+    reportedAt: now.toISOString(),
+  };
+}
+
+// GET /drivers/me/auto-online — the app checks this on open and after sign-in.
+// PUT /drivers/me/auto-online { enabled } — the one Yes tap (or turning it off in Settings). Enabling keeps the
+// first consent timestamp and clears off-by-driver + the pause; disabling clears everything.
+export async function handleDriverAutoOnlineRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const { userId } = authenticateHttpToken(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(userId);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+
+    if (req.method === 'GET') {
+      if (await limited(deps, `driver:auto-online:get:${driver.id}`, 120)) {
+        tooManyRequests(res);
+        return;
+      }
+      const previously = (await previouslyOnlineForDrivers([driver])).get(driver.id) ?? false;
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, {
+        enabled: driver.autoOnlineAt !== null,
+        consentedAt: driver.autoOnlineAt?.toISOString() ?? null,
+        offByDriverAt: driver.autoOnlineOffByDriverAt?.toISOString() ?? null,
+        pausedUntil: driver.autoOnlinePausedUntil?.toISOString() ?? null,
+        mode: autoOnlineMode(),
+        previouslyOnline: previously,
+        readiness: driver.autoOnlineReadiness ?? null,
+      });
+      return;
+    }
+
+    if (req.method !== 'PUT') {
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
+    if (await limited(deps, `driver:auto-online:put:${driver.id}`, 30)) {
+      tooManyRequests(res);
+      return;
+    }
+    const record = objectBody(await readJsonBody(req, 4_096).catch(() => null));
+    if (typeof record?.enabled !== 'boolean') {
+      sendJson(res, 400, { error: 'enabled must be true or false.' });
+      return;
+    }
+    const now = new Date();
+    const [row] = record.enabled
+      ? await prisma.$queryRaw<Array<{ autoOnlineAt: Date | null }>>`
+          UPDATE "Driver"
+          SET "autoOnlineAt" = COALESCE("autoOnlineAt", ${now}),
+              "autoOnlineOffByDriverAt" = NULL,
+              "autoOnlinePausedUntil" = NULL
+          WHERE "id" = ${driver.id}
+          RETURNING "autoOnlineAt"`
+      : await prisma.$queryRaw<Array<{ autoOnlineAt: Date | null }>>`
+          UPDATE "Driver"
+          SET "autoOnlineAt" = NULL,
+              "autoOnlineOffByDriverAt" = NULL,
+              "autoOnlinePausedUntil" = NULL
+          WHERE "id" = ${driver.id}
+          RETURNING "autoOnlineAt"`;
+    sendJson(res, 200, {
+      enabled: record.enabled,
+      consentedAt: row?.autoOnlineAt?.toISOString() ?? null,
+    });
+  } catch (error) {
+    sendDriverRouteError(res, `${req.method} /drivers/me/auto-online`, error, 'Could not update Always online.');
+  }
+}
+
+// POST /drivers/me/offline { reason } — the driver tapped Go Offline (reason 'manual') stays offline until they
+// tap Go Online themselves. app_closed / inactivity / admin are accepted for parity with the socket and never set
+// the flag (accidental offline is still woken). No pause durations and no public pause route.
+export async function handlePostDriverOfflineRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const { userId } = authenticateHttpToken(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(userId);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+    if (await limited(deps, `driver:offline:${driver.id}`, 30)) {
+      tooManyRequests(res);
+      return;
+    }
+    const record = objectBody(await readJsonBody(req, 4_096).catch(() => null));
+    const reason = typeof record?.reason === 'string' ? record.reason : null;
+    if (!reason || !OFFLINE_REASONS.has(reason)) {
+      sendJson(res, 400, { error: 'reason must be manual, app_closed, inactivity or admin.' });
+      return;
+    }
+    // Shared with the socket's driver:offline: publishes DRIVER_OFFLINE, and only a manual tap sets
+    // offByDriverAt. Accidental reasons keep reporting whatever off-by-driver state already existed.
+    const result = await driverGoOffline({
+      driverId: driver.id,
+      rawReason: reason,
+      publisher: deps.publisher,
+      redis: deps.redisClient,
+    });
+    const offByDriverAt = reason === 'manual' ? result.offByDriverAt : driver.autoOnlineOffByDriverAt;
+    if (reason === 'manual') {
+      console.info('[driver] went offline', { userId: driver.userId, reason });
+    }
+    sendJson(res, 200, { offline: true, offByDriverAt: offByDriverAt?.toISOString() ?? null });
+  } catch (error) {
+    sendDriverRouteError(res, 'POST /drivers/me/offline', error, 'Could not record going offline.');
+  }
+}
+
+function readOnlinePoint(body: unknown): { lat: number; lng: number } | null {
+  const record = objectBody(body);
+  if (!record) return null;
+  const lat = record.lat;
+  const lng = record.lng;
+  if (typeof lat !== 'number' || !Number.isFinite(lat) || Math.abs(lat) > 90) return null;
+  if (typeof lng !== 'number' || !Number.isFinite(lng) || Math.abs(lng) > 180) return null;
+  return { lat, lng };
+}
+
+function isNotApprovedError(error: unknown): error is Error {
+  if (error instanceof DriverKycError || error instanceof DriverPapersError) return true;
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return code === 'KYC_REQUIRED' || code === 'PAPERS_REQUIRED';
+}
+
+// POST /drivers/me/online { lat, lng, source: 'manual'|'auto' } — the same go-online body as the socket.
+// manual clears offByDriverAt and pausedUntil and proceeds; auto is refused 409 while either blocks.
+// The driver always comes from the bearer token; lat/lng and source are all this route reads from the body.
+export async function handlePostDriverOnlineRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const { userId } = authenticateHttpToken(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(userId);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+    if (await limited(deps, `driver:online:${driver.id}`, 30)) {
+      tooManyRequests(res);
+      return;
+    }
+    const record = objectBody(await readJsonBody(req, 4_096).catch(() => null));
+    const point = readOnlinePoint(record);
+    const source = record?.source;
+    if (!point || (source !== 'manual' && source !== 'auto')) {
+      sendJson(res, 400, { error: 'lat, lng and source (manual or auto) are required.' });
+      return;
+    }
+
+    const result = await driverGoOnline({
+      userId,
+      driverId: driver.id,
+      lat: point.lat,
+      lng: point.lng,
+      source,
+      profile: driver,
+      redis: deps.redisClient,
+      publisher: deps.publisher ?? { publishDriverEvent: async () => undefined },
+      timestamp: new Date().toISOString(),
+    });
+    sendJson(res, 200, { accepted: true, driverId: result.driverId });
+  } catch (error) {
+    if (isNotApprovedError(error)) {
+      sendJson(res, 403, { code: 'NOT_APPROVED', error: error.message });
+      return;
+    }
+    if (error instanceof DriverOnlineError) {
+      sendJson(res, 409, { code: error.code, error: error.message });
+      return;
+    }
+    sendDriverRouteError(res, 'POST /drivers/me/online', error, 'Could not go online.');
+  }
+}
+
+// POST /drivers/me/readiness — the phone's permissions and app version, stored on the driver for the wake job
+// and admin readiness. 204; 400 on junk; rate-limited per driver (called on open, not per heartbeat).
+export async function handlePostDriverReadinessRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: DriverRouteDeps,
+): Promise<void> {
+  try {
+    const { userId } = authenticateHttpToken(req, deps.jwtSecret);
+    const driver = await driverClient.findByUserId(userId);
+    if (!driver) {
+      sendJson(res, 404, { error: 'No driver profile found.' });
+      return;
+    }
+    if (await limited(deps, `driver:readiness:${driver.id}`, 60)) {
+      tooManyRequests(res);
+      return;
+    }
+    const readiness = parseReadiness(await readJsonBody(req, 4_096).catch(() => null), new Date());
+    if (!readiness) {
+      sendJson(res, 400, { error: 'Send a valid readiness report.' });
+      return;
+    }
+    await prisma.driver.update({
+      where: { id: driver.id },
+      data: { autoOnlineReadiness: readiness as unknown as Prisma.InputJsonValue },
+    });
+    res.statusCode = 204;
+    res.end();
+  } catch (error) {
+    sendDriverRouteError(res, 'POST /drivers/me/readiness', error, 'Could not save readiness.');
   }
 }
 

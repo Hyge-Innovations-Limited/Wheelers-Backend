@@ -1,0 +1,273 @@
+import { driverClient, pinnedPosition, prisma } from '@wheleers/db';
+import { DriverOfflineEvent, DriverOnlineEvent } from '@wheleers/kafka-schemas';
+import type { DriverEvent } from '@wheleers/kafka-schemas';
+import { assertDriverApproved } from '../rides/driver-kyc-gate';
+import { noteGroupTripDriver } from '../rides/group-trip';
+import { noteFaceCheckDriver } from '../face/face-check';
+import type { RedisClient } from '../redis/client';
+
+/**
+ * Going online and offline, shared by the driver socket (`driver:online` /
+ * `driver:offline`) and the HTTP routes (`POST /drivers/me/online` / `offline`).
+ * They must run the same approved/papers gate, publish the same Kafka events
+ * and record the same off-by-driver state (Timi, 1 Jan 2027: if a driver taps
+ * Go Offline, leave them offline until they tap Go Online themselves; an
+ * accidental offline is still wake-able).
+ */
+
+export type DriverOnlineSource = 'manual' | 'auto';
+
+export type DriverEventPublisher = {
+  publishDriverEvent(event: DriverEvent): Promise<void>;
+};
+
+export type DriverOnlineProfile = {
+  vehiclePlate?: string | null;
+  vehicleModel?: string | null;
+  autoOnlineOffByDriverAt?: Date | null;
+  autoOnlinePausedUntil?: Date | null;
+};
+
+export class DriverOnlineError extends Error {
+  readonly code: 'OFF_BY_DRIVER' | 'PAUSED';
+
+  constructor(code: 'OFF_BY_DRIVER' | 'PAUSED', message: string) {
+    super(message);
+    this.name = 'DriverOnlineError';
+    this.code = code;
+  }
+}
+
+export type DriverOfflineReason = 'manual' | 'app_closed' | 'inactivity' | 'admin';
+
+/** Only the reasons the app sends; anything else is a manual tap, as the socket has always read it. */
+export function normalizeDriverOfflineReason(value: unknown): DriverOfflineReason {
+  return value === 'app_closed' || value === 'inactivity' || value === 'admin' ? value : 'manual';
+}
+
+export const ONLINE_DEDUPE_SECONDS = 10;
+
+export function onlineDedupeKey(driverId: string): string {
+  return `driver:online:published:${driverId}`;
+}
+
+const CLAIM_ONLINE_SCRIPT = `
+local current = redis.call('get', KEYS[1])
+if not current then
+  redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2])
+  return 1
+end
+if current == ARGV[1] then return 0 end
+if current == 'auto' and ARGV[1] == 'manual' then
+  redis.call('set', KEYS[1], 'manual', 'EX', ARGV[2])
+  return 1
+end
+return 0
+`;
+
+/**
+ * App-open and a wake racing each other should publish one DRIVER_ONLINE, not
+ * two. The key is in Redis (shared by every gateway process) and lasts ten
+ * seconds. A manual tap is never swallowed by an earlier automatic one, but
+ * a repeated tap of the same kind is a duplicate. The check-and-set is one
+ * atomic script so two racing requests cannot both claim it.
+ */
+async function claimOnlinePublish(
+  redis: RedisClient | undefined,
+  driverId: string,
+  source: DriverOnlineSource,
+): Promise<boolean> {
+  if (!redis) return true;
+  const key = onlineDedupeKey(driverId);
+  try {
+    const store = redis as RedisClient & { send?: (...args: string[]) => Promise<unknown> };
+    if (typeof store.send === 'function') {
+      const claimed = await store.send('EVAL', CLAIM_ONLINE_SCRIPT, '1', key, source, String(ONLINE_DEDUPE_SECONDS)).catch(() => null);
+      if (claimed === 1 || claimed === '1') return true;
+      if (claimed === 0 || claimed === '0') return false;
+    }
+    // A narrow test fake with no EVAL: same rule, without the atomicity Redis gives.
+    const existing = (await redis.get(key)) ?? null;
+    if (existing === source) return false;
+    if (existing !== null && !(source === 'manual' && existing === 'auto')) return false;
+    if (existing === 'auto' && source === 'manual') {
+      await redis.set(key, 'manual', ONLINE_DEDUPE_SECONDS);
+      return true;
+    }
+    if (await redis.setIfNotExists(key, source, ONLINE_DEDUPE_SECONDS)) return true;
+    const after = (await redis.get(key)) ?? null;
+    if (after === 'auto' && source === 'manual') {
+      await redis.set(key, 'manual', ONLINE_DEDUPE_SECONDS);
+      return true;
+    }
+    return false;
+  } catch {
+    // Redis down never stops a driver going online.
+    return true;
+  }
+}
+
+export async function clearOnlineDedupe(redis: RedisClient | undefined, driverId: string): Promise<void> {
+  if (!redis) return;
+  try {
+    await redis.del(onlineDedupeKey(driverId));
+  } catch {
+    /* at worst the next online is deduped for ten seconds */
+  }
+}
+
+/** Record the driver's own Go Offline: the first timestamp of this spell is kept. */
+export async function markDriverOffByDriver(driverId: string, now = new Date()): Promise<Date | null> {
+  const [row] = await prisma.$queryRaw<Array<{ autoOnlineOffByDriverAt: Date | null }>>`
+    UPDATE "Driver"
+    SET "autoOnlineOffByDriverAt" = COALESCE("autoOnlineOffByDriverAt", ${now})
+    WHERE "id" = ${driverId}
+    RETURNING "autoOnlineOffByDriverAt"`;
+  return row?.autoOnlineOffByDriverAt ?? null;
+}
+
+export interface DriverOnlineInput {
+  userId: string;
+  /** The signed-in driver's row id. Socket auth has it; HTTP reads it from the token's Driver. */
+  driverId?: string | null;
+  lat?: number;
+  lng?: number;
+  source: DriverOnlineSource;
+  /** Socket payload may send the car; HTTP uses the profile (does not pass these). */
+  vehiclePlate?: string;
+  vehicleModel?: string;
+  groupTrips?: boolean;
+  faceChecks?: boolean;
+  /** Loaded Driver row when the caller has one (HTTP, for source auto's blocks). */
+  profile?: DriverOnlineProfile | null;
+  redis?: RedisClient;
+  publisher: DriverEventPublisher;
+  timestamp?: string;
+  now?: Date;
+}
+
+export interface DriverOnlineResult {
+  driverId: string;
+  event: DriverOnlineEvent;
+  published: boolean;
+}
+
+export async function driverGoOnline(input: DriverOnlineInput): Promise<DriverOnlineResult> {
+  const now = input.now ?? new Date();
+  const timestamp = input.timestamp ?? now.toISOString();
+
+  // Not approved (KYC not done, in review or rejected), or required papers missing: never on shift.
+  // The same errors (KYC_REQUIRED / PAPERS_REQUIRED) go back to the socket; HTTP maps them to 403 NOT_APPROVED.
+  await assertDriverApproved(input.userId);
+
+  const driverId = input.driverId;
+  if (!driverId) {
+    throw new Error('No driver profile found for this account.');
+  }
+
+  let profile = input.profile;
+  const needsProfile = profile === undefined && (
+    input.source === 'auto' ||
+    !(input.vehiclePlate && input.vehicleModel)
+  );
+  if (needsProfile) {
+    profile = await driverClient.findByUserId(input.userId).catch(() => null);
+  }
+
+  const lat = input.lat;
+  const lng = input.lng;
+  if (typeof lat !== 'number' || !Number.isFinite(lat)) {
+    throw new Error('Missing required field: lat');
+  }
+  if (typeof lng !== 'number' || !Number.isFinite(lng)) {
+    throw new Error('Missing required field: lng');
+  }
+
+  if (input.source === 'auto') {
+    if (profile?.autoOnlineOffByDriverAt) {
+      throw new DriverOnlineError('OFF_BY_DRIVER', 'You turned off Always online. Tap Go online to come back online.');
+    }
+    const pausedUntil = profile?.autoOnlinePausedUntil;
+    if (pausedUntil && pausedUntil.getTime() > now.getTime()) {
+      throw new DriverOnlineError('PAUSED', 'We paused your requests. Tap Go online when you are ready.');
+    }
+  } else {
+    // A manual Go Online ends both blocks. Done after the approval/papers check, never before it.
+    await prisma.driver.updateMany({
+      where: {
+        id: driverId,
+        OR: [{ autoOnlineOffByDriverAt: { not: null } }, { autoOnlinePausedUntil: { not: null } }],
+      },
+      data: { autoOnlineOffByDriverAt: null, autoOnlinePausedUntil: null },
+    });
+  }
+
+  const event = DriverOnlineEvent.parse({
+    eventType: 'DRIVER_ONLINE',
+    driverId,
+    userId: input.userId,
+    // A test driver held at a spot (DRIVER_TEST_PINS) goes online there.
+    ...pinnedPosition(driverId, lat, lng),
+    vehiclePlate: input.vehiclePlate ?? profile?.vehiclePlate ?? '',
+    vehicleModel: input.vehicleModel ?? profile?.vehicleModel ?? '',
+    timestamp,
+  });
+
+  const publish = await claimOnlinePublish(input.redis, driverId, input.source);
+  if (publish) {
+    try {
+      await input.publisher.publishDriverEvent(event);
+    } catch (error) {
+      await clearOnlineDedupe(input.redis, driverId);
+      throw error;
+    }
+  }
+
+  // These flags describe the app that said online (not auto-online), renewed each time.
+  if (input.redis && input.groupTrips === true) {
+    await noteGroupTripDriver(input.redis, input.userId).catch(() => undefined);
+  }
+  if (input.redis && input.faceChecks === true) {
+    await noteFaceCheckDriver(input.redis, input.userId);
+  }
+
+  return { driverId, event, published: publish };
+}
+
+export interface DriverOfflineInput {
+  driverId: string;
+  rawReason?: unknown;
+  publisher?: DriverEventPublisher;
+  redis?: RedisClient;
+  timestamp?: string;
+  now?: Date;
+}
+
+export interface DriverOfflineResult {
+  driverId: string;
+  event: DriverOfflineEvent;
+  offByDriverAt: Date | null;
+}
+
+export async function driverGoOffline(input: DriverOfflineInput): Promise<DriverOfflineResult> {
+  const now = input.now ?? new Date();
+  const timestamp = input.timestamp ?? now.toISOString();
+  const reason = normalizeDriverOfflineReason(input.rawReason);
+  const event = DriverOfflineEvent.parse({
+    eventType: 'DRIVER_OFFLINE',
+    driverId: input.driverId,
+    reason,
+    timestamp,
+  });
+
+  let offByDriverAt: Date | null = null;
+  if (reason === 'manual') {
+    // Driver tapped Go Offline: auto-online leaves them offline until they tap Go Online themselves.
+    // App closed / silence / admin never set this (accidental offline is still wake-able).
+    offByDriverAt = await markDriverOffByDriver(input.driverId, now);
+  }
+  await clearOnlineDedupe(input.redis, input.driverId);
+  if (input.publisher) await input.publisher.publishDriverEvent(event);
+
+  return { driverId: input.driverId, event, offByDriverAt };
+}

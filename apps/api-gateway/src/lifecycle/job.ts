@@ -3,6 +3,7 @@ import { prisma } from '@wheleers/db';
 import type { NotificationEvent } from '@wheleers/kafka-schemas';
 import { LIFECYCLE_MESSAGES, type LifecycleKey } from './messages';
 import { driverMessageDue, riderMessageDue, type DriverFacts, type RiderFacts, type Sent } from './rules';
+import { previouslyOnlineForDrivers } from '../drivers/driver-online-history';
 
 /**
  * Mr James's in-app messages, sent by one process every 5 minutes (Timi, 26 Dec 2026: "do mr james msg").
@@ -66,13 +67,14 @@ export async function lifecycleDue(now: Date): Promise<Due[]> {
   if (approved.length > 0) {
     const ids = approved.map((d) => d.id);
     const since15 = new Date(now.getTime() - 15 * D);
-    const [shiftCounts, lastShifts, recentShifts, allShifts, tripStats, recentTrips] = await Promise.all([
+    const [shiftCounts, lastShifts, recentShifts, allShifts, tripStats, recentTrips, onlineHistory] = await Promise.all([
       prisma.driverShift.groupBy({ by: ['driverId'], where: { driverId: { in: ids } }, _count: { _all: true } }),
       prisma.driverShift.groupBy({ by: ['driverId'], where: { driverId: { in: ids } }, _max: { startedAt: true, endedAt: true } }),
       prisma.driverShift.findMany({ where: { driverId: { in: ids }, OR: [{ endedAt: null }, { endedAt: { gte: since15 } }] }, select: { driverId: true, startedAt: true, endedAt: true } }),
       prisma.driverShift.findMany({ where: { driverId: { in: ids } }, select: { driverId: true, startedAt: true, endedAt: true } }),
       prisma.ride.groupBy({ by: ['driverId'], where: { driverId: { in: ids }, status: 'COMPLETED' }, _count: { _all: true }, _min: { completedAt: true }, _max: { completedAt: true } }),
       prisma.ride.findMany({ where: { driverId: { in: ids }, status: 'COMPLETED', completedAt: { gte: since15 } }, select: { driverId: true, completedAt: true } }),
+      previouslyOnlineForDrivers(approved),
     ]);
     const count = new Map(shiftCounts.map((s) => [s.driverId, s._count._all] as const));
     const last = new Map(lastShifts.map((s) => [s.driverId, s._max] as const));
@@ -84,8 +86,8 @@ export async function lifecycleDue(now: Date): Promise<Due[]> {
       const shifts = count.get(d.id) ?? 0;
       const lastShift = last.get(d.id);
       const shiftOpen = recentShifts.some((s) => s.driverId === d.id && s.endedAt === null);
-      // Online before shifts were recorded (or a trip done): they have been online, last seen then.
-      const beenOnline = shifts > 0 || (stat?._count._all ?? 0) > 0 || d.lastSeenAt !== null;
+      // Shared rule with the Always online API and wake job (shifts, lastSeenAt, any ride, online point, online now).
+      const beenOnline = onlineHistory.get(d.id) ?? false;
       const lastOnlineAt = shiftOpen ? now : (lastShift?.endedAt ?? lastShift?.startedAt ?? d.lastSeenAt ?? null);
       const facts: DriverFacts = {
         userId: d.userId,
