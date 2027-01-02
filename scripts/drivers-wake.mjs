@@ -50,10 +50,13 @@ try {
   // What would make the phone refuse to go online even when it wakes (the app checks the same).
   const blocks = [];
   if (d.kycStatus !== 'APPROVED') blocks.push('not approved');
-  if (!d.autoOnlineAt) blocks.push('Always online is off on his account');
-  if (d.autoOnlineOffByDriverAt) blocks.push('marked tapped off (npm run drivers:auto-online-reset -- --apply)');
-  if (d.autoOnlinePausedUntil && d.autoOnlinePausedUntil > new Date()) blocks.push(`paused until ${d.autoOnlinePausedUntil.toISOString()}`);
-  if (autoOnlineMode() !== 'on') blocks.push(`AUTO_ONLINE is ${autoOnlineMode()}`);
+  // --visible is a push he taps: going online is then his own tap, so Always online need not be on.
+  if (!visible) {
+    if (!d.autoOnlineAt) blocks.push('Always online is off on his account (--visible still works: he taps it)');
+    if (d.autoOnlineOffByDriverAt) blocks.push('marked tapped off (npm run drivers:auto-online-reset -- --apply)');
+    if (d.autoOnlinePausedUntil && d.autoOnlinePausedUntil > new Date()) blocks.push(`paused until ${d.autoOnlinePausedUntil.toISOString()}`);
+    if (autoOnlineMode() !== 'on') blocks.push(`AUTO_ONLINE is ${autoOnlineMode()}`);
+  }
   if (!visible && !inWakeHours(new Date(), wakeHours())) blocks.push('outside AUTO_ONLINE_HOURS (the phone will not go online)');
   if (!visible && r.backgroundCapable !== true) blocks.push('phone cannot be woken (app before 1.0.10): use --visible');
   if (r.platform === 'android' && r.batteryUnrestricted !== true) console.log('Note: battery is not Unrestricted on this phone; Xiaomi/Tecno/Infinix may drop the wake.');
