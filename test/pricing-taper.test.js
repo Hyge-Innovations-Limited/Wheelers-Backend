@@ -73,3 +73,45 @@ test('100% is no taper; the outer cap, when on, still holds', () => {
   const top = price({ ...live, outerCapNgn: 17000 }, 80, area('alimosho')).suggestedFareNgn;
   for (const km of [25, 38, 55, 80]) assert.ok(price(capped, km, area('alimosho')).suggestedFareNgn <= top, `${km} km under the cap`);
 });
+
+/* ── Where the taper ends (Timi, 2 Jan 2027: taper 18 20 took 80 km from ₦39,400 to ₦18,700) ───── */
+
+const ended = { ...live, taperKm: 18, taperPercent: 20, taperEndKm: 40 };
+
+test('the end: no end as before; an end at or under the start, or not a number, is no end', () => {
+  assert.equal(config.normalizePricingSettings({}).taperEndKm, null);
+  assert.equal(config.normalizePricingSettings({ taperKm: 18, taperEndKm: 40 }).taperEndKm, 40);
+  assert.equal(config.normalizePricingSettings({ taperKm: 18, taperEndKm: 18 }).taperEndKm, null);
+  assert.equal(config.normalizePricingSettings({ taperKm: 18, taperEndKm: '40' }).taperEndKm, null);
+  assert.equal(config.normalizePricingSettings({ taperKm: null, taperEndKm: 40 }).taperEndKm, null, 'taper off: no end');
+  for (const km of [25, 55, 80]) {
+    assert.deepEqual(price({ ...taper, taperEndKm: null }, km), price(taper, km), `${km} km, no end: as before`);
+  }
+});
+
+test('up to the end: the taper as before; past it, the naira taken off at the end and no more', () => {
+  const noEnd = { ...ended, taperEndKm: null };
+  for (const km of [18, 25, 34.5, 40]) assert.equal(price(ended, km).suggestedFareNgn, price(noEnd, km).suggestedFareNgn, `${km} km: same as no end`);
+  for (const km of [45, 55, 80, 100]) {
+    const full = price(live, km).suggestedFareNgn;
+    const at18 = price(live, 18, YABA, minutesFor(km) * (18 / km)).suggestedFareNgn;
+    const at40 = price(live, 40, YABA, minutesFor(km) * (40 / km)).suggestedFareNgn;
+    const want = Math.ceil(Math.round((full - 0.8 * (at40 - at18)) * 100) / 100 / 50) * 50;
+    const got = price(ended, km).suggestedFareNgn;
+    assert.equal(got, want, `${km} km`);
+    assert.ok(got > price(noEnd, km).suggestedFareNgn, `${km} km dearer than with no end`);
+    assert.ok(got < full, `${km} km still cheaper than no taper`);
+  }
+});
+
+test('with an end: never lifts a price, and a longer trip never shows less than a shorter one, to 120 km', () => {
+  for (const origin of [YABA, area('alimosho'), area('ikorodu')]) {
+    let last = 0;
+    for (let km = 10; km <= 120; km = Math.round((km + 0.5) * 10) / 10) {
+      const p = price(ended, km, origin).suggestedFareNgn;
+      assert.ok(p <= price(live, km, origin).suggestedFareNgn, `${km} km not lifted`);
+      assert.ok(p + 50 >= last, `${km} km (${p}) not under a shorter trip (${last})`);
+      last = Math.max(last, p);
+    }
+  }
+});

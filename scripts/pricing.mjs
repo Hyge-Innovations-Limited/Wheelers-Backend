@@ -79,6 +79,7 @@
 //   npm run pricing short 30 8 14 [save]     short trips up 30%: the full 30% under 8 km, fading to nothing by 14 km
 //                                            (shows the prices before and after; "save" uses it). short 0 save: off
 //   npm run pricing taper 30 40 [save]      past 30 km, each further km costs only 40% of what it would (no cap):
+//   npm run pricing taper 18 20 40 [save]   ...only up to 40 km: each km after it at its full price again (a fixed amount off)
 //                                            replays the last 14 days of real trips with it, cap on and cap off. taper off save: off
 //   npm run pricing cut 25 9 6 [save]        medium and long trips 25% under what they show now: the full 25% from
 //                                            9 km, fading in from 6 km, short trips untouched; last of all. cut 0 save: off
@@ -146,7 +147,7 @@ async function status() {
   console.log(`Under Linc: ${settings.lincBelowPercent === null ? 'off' : `never more than ${100 - settings.lincBelowPercent}% of Linc's price`}  (npm run pricing linc below 3 | off)`);
   console.log(`Every price raised: ${settings.raisePercent > 0 ? `${settings.raisePercent}%, after every rule (₦10,000 shows as ${naira(Math.ceil(Math.round(10000 * (1 + settings.raisePercent / 100) * 100) / 100 / 50) * 50)})` : 'off'}  (npm run pricing raise 10 | 0)`);
   console.log(`Short trips raised: ${settings.shortRaisePercent > 0 ? `${settings.shortRaisePercent}% under ${settings.shortRaiseKm} km, fading to nothing by ${settings.shortRaiseEndKm} km` : 'off'}  (npm run pricing short 30 8 14 [save] | short 0 save)`);
-  console.log(`Long-trip taper: ${settings.taperKm === null ? 'off' : `past ${settings.taperKm} km each further km costs ${settings.taperPercent}% of what it would`}  (npm run pricing taper 30 40 [save] | taper off save)`);
+  console.log(`Long-trip taper: ${settings.taperKm === null ? 'off' : `past ${settings.taperKm} km each further km costs ${settings.taperPercent}% of what it would${settings.taperEndKm !== null ? `, up to ${settings.taperEndKm} km (full price for each km after)` : ''}`}  (npm run pricing taper 18 20 40 [save] | taper off save)`);
   console.log(`Medium and long trips cut: ${settings.longCutPercent > 0 ? `${settings.longCutPercent}% from ${settings.longCutKm} km${settings.longCutStartKm < settings.longCutKm ? `, fading in from ${settings.longCutStartKm} km` : ''}${settings.longCutFarPercent === null ? '' : `; from ${settings.longCutFarKm} km ${settings.longCutFarPercent}%`}` : 'off'}  (npm run pricing cut 10 9 6 [save] | cut far 5 25 20 [save] | cut 0 save)`);
   console.log(`Long trips dropped: ${settings.longDropPercent > 0 ? `${settings.longDropPercent}% from ${settings.longDropKm} km${settings.longDropStartKm < settings.longDropKm ? `, fading in from ${settings.longDropStartKm} km` : ''}` : 'off'}  (npm run pricing drop 20 30 20 [save] | drop 0 save)`);
   console.log(`Driver top bid: ${settings.driverBidCapPercent === null ? 'the old ceiling (150% of the recommended rate)' : `${settings.driverBidCapPercent}% over the price the rider was shown`}  (npm run pricing bid cap 25 [save] | bid cap off save)`);
@@ -1232,11 +1233,17 @@ const commands = {
     const words = rest.filter((w) => w !== 'save');
     const saving = rest.includes('save');
     const { settings } = await pricingClient.loadSettings();
-    const said = (s) => (s.taperKm === null ? 'off' : `past ${s.taperKm} km, each further km at ${s.taperPercent}% of its price`);
+    const said = (s) => (s.taperKm === null ? 'off' : `past ${s.taperKm} km, each further km at ${s.taperPercent}% of its price${s.taperEndKm !== null ? `, up to ${s.taperEndKm} km (full price for each km after)` : ''}`);
     if (words.length === 0) { console.log(`Long-trip taper: ${said(settings)}. Try: npm run pricing taper 30 40`); return; }
     const change = words[0] === 'off'
       ? { taperKm: null }
-      : { taperKm: number(words[0], 'the km the taper starts from'), taperPercent: words[1] === undefined ? settings.taperPercent : number(words[1], 'the share of each further km, in %') };
+      : {
+        taperKm: number(words[0], 'the km the taper starts from'),
+        taperPercent: words[1] === undefined ? settings.taperPercent : number(words[1], 'the share of each further km, in %'),
+        // npm run pricing taper 18 20 40: the taper ends at 40 km; "taper 18 20" alone runs on to every length.
+        taperEndKm: words[2] === undefined || words[2] === 'none' ? null : number(words[2], 'the km the taper ends at'),
+      };
+    if (change.taperKm !== null && change.taperEndKm !== null && !(change.taperEndKm > change.taperKm && change.taperEndKm <= 200)) throw new Error(`The end must be past the start, at most 200 km: npm run pricing taper ${change.taperKm} ${change.taperPercent} ${change.taperKm + 20}`);
     if (change.taperKm !== null && !(change.taperKm >= 5 && change.taperKm <= 100)) throw new Error('Say the km between 5 and 100: npm run pricing taper 30 40');
     if (change.taperKm !== null && !(change.taperPercent >= 0 && change.taperPercent <= 100)) throw new Error('Say the share in %, 0 to 100: npm run pricing taper 30 40');
     const now = config.normalizePricingSettings({ ...settings, taperKm: null });
@@ -1270,7 +1277,7 @@ const commands = {
       let drop = null;
       config.setPricingSettings(noCap);
       let last = 0;
-      for (let km = change.taperKm - 3; km <= change.taperKm + 40; km += 0.5) {
+      for (let km = change.taperKm - 3; km <= Math.max(change.taperKm + 40, (change.taperEndKm ?? 0) + 40, 100); km += 0.5) {
         const p = config.calculateSuggestedFare(km, { durationSeconds: Math.round(km * 2.5 + 4) * 60, trafficRatio: 1, origin: { lat: ikorodu.center[0], lng: ikorodu.center[1] } }).suggestedFareNgn;
         if (p + 50 < last && !drop) drop = { km, p, last };
         last = Math.max(last, p);
@@ -1278,7 +1285,7 @@ const commands = {
       console.log(drop ? `Note: ${drop.km} km shows ${naira(drop.p)}, under a shorter trip's ${naira(drop.last)}.` : 'A longer trip never shows less than a shorter one (cap off, from Ikorodu, every 500 m).');
       config.setPricingSettings(settings);
     }
-    if (!saving) { console.log(`Nothing saved. To use it: npm run pricing taper ${change.taperKm === null ? 'off' : `${change.taperKm} ${change.taperPercent}`} save${change.taperKm === null ? '' : '  (the outer cap stays as it is: npm run pricing outer cap off to drop it)'}`); return; }
+    if (!saving) { console.log(`Nothing saved. To use it: npm run pricing taper ${change.taperKm === null ? 'off' : `${change.taperKm} ${change.taperPercent}${change.taperEndKm !== null ? ` ${change.taperEndKm}` : ''}`} save${change.taperKm === null ? '' : '  (the outer cap stays as it is: npm run pricing outer cap off to drop it)'}`); return; }
     return save(() => change, (s) => (s.taperKm === null ? 'No long-trip taper: long trips are priced as before.' : `Long trips now taper: ${said(s)}. The lowest offer and the top bid sit around the new price.`));
   },
   minimum: async () => {
@@ -1294,7 +1301,7 @@ const commands = {
 
 const run = commands[command];
 if (!run) {
-  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | short PERCENT [KM] [END_KM] [save] | long PERCENT [KM] [START_KM] [save] | taper KM PERCENT [save] | taper off save | cut PERCENT [KM] [START_KM] [save] | cut far PERCENT [KM] [START_KM] [save] | drop PERCENT [KM] [START_KM] [save] | bid cap PERCENT|off [save] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | indrive band BELOW ABOVE [save] | indrive band figures BASE KM MINUTE [save] | indrive band off | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
+  console.log('Use: npm run pricing [status | floor|traffic|demand on|off | areas | area KEY PICKUP [DROPOFF] | area-fit [save] | model-on | model-off | quotes | try KM MINUTES [AREA] | discount N | closest N | premium N | ceiling N|off | extra N | margin PERCENT | lift N | curve [fit [save] | on | off] | holiday [list | add DATE | remove DATE | restore DATE] | rain [on | off | now] | surge [on | off | max N | min N] | simulate [KM MINUTES] | period morning|afternoon|evening|night N|MIN-MAX|off | report [DAYS] | raise PERCENT | short PERCENT [KM] [END_KM] [save] | long PERCENT [KM] [START_KM] [save] | taper KM PERCENT [END_KM] [save] | taper off save | cut PERCENT [KM] [START_KM] [save] | cut far PERCENT [KM] [START_KM] [save] | drop PERCENT [KM] [START_KM] [save] | bid cap PERCENT|off [save] | trials SHARE | sample KM MINUTES PRICE [rush|quiet] [AREA] [at=YYYY-MM-DDTHH:MM] | samples | fit [save] | indrive quiet|rush BASE KM MINUTE | indrive band BELOW ABOVE [save] | indrive band figures BASE KM MINUTE [save] | indrive band off | linc [on | off | above N | sample KM MIN PRICE [at=…] | fit [save]]]');
 } else {
   await run().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; });
 }

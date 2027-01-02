@@ -694,6 +694,12 @@ export type PricingSettings = {
   taperKm: number | null;
   taperPercent: number;
   /**
+   * Where the taper ends (Timi, 2 Jan 2027: taper 18 20 brought 34.5 km to Bolt's price but 80 km fell from ₦39,400
+   * to ₦18,700). Past it each further km costs its full price again, from the tapered price at taperEndKm: a fixed
+   * naira amount off, so the price keeps rising with the km. Null: the taper runs on to every length, as before.
+   */
+  taperEndKm: number | null;
+  /**
    * Medium, long and very long trips down by this share of the price shown today (Timi, 26 Dec 2026: "25% under
    * what we have currently, not inDrive", "not all, median and long with very long"): nothing under
    * longCutStartKm, the full share from longCutKm, a straight line between. The very last rule, after the inDrive
@@ -821,6 +827,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   longRaiseStartKm: 10,
   taperKm: null,
   taperPercent: 40,
+  taperEndKm: null,
   longCutPercent: 0,
   longCutKm: 10,
   longCutStartKm: 6,
@@ -1083,6 +1090,11 @@ export function normalizePricingSettings(value: unknown): PricingSettings {
       ? null
       : Math.round(finite(v.taperKm, 30, 5, 100) * 10) / 10,
     taperPercent: Math.round(finite(v.taperPercent, d.taperPercent, 0, 100) * 10) / 10,
+    // Only past the start; anything else (or not a number) leaves no end.
+    taperEndKm: typeof v.taperEndKm !== 'number' || !Number.isFinite(v.taperEndKm)
+      || typeof v.taperKm !== 'number' || !Number.isFinite(v.taperKm) || v.taperEndKm <= v.taperKm
+      ? null
+      : Math.round(finite(v.taperEndKm, 40, 5, 200) * 10) / 10,
     ...longCutFrom(v as Record<string, unknown>, d),
     ...longDropFrom(v as Record<string, unknown>, d),
     // A saved value that is not a number leaves the old ceiling (never switched on at a guess).
@@ -1792,17 +1804,26 @@ export function calculateSuggestedFare(distanceKm: number, factors: RateFactors 
   // taper starts from what that shorter trip really shows. It only ever lowers a price.
   if (settings.taperKm !== null && distanceKm > settings.taperKm && !pricingTaperDepth) {
     const share = settings.taperPercent / 100;
+    // The same trip cut short at a km (same ends, same hour, minutes in proportion), untapered.
+    const shortTrip = (km: number): number => calculateSuggestedFare(km, {
+      ...factors,
+      durationSeconds: factors.durationSeconds === undefined ? undefined : Math.round(factors.durationSeconds * (km / distanceKm)),
+    }).suggestedFareNgn;
+    const endKm = settings.taperEndKm !== null && settings.taperEndKm > settings.taperKm && distanceKm > settings.taperEndKm ? settings.taperEndKm : null;
     let atTaperNgn: number;
+    let atEndNgn: number | null = null;
     pricingTaperDepth = true;
     try {
-      atTaperNgn = calculateSuggestedFare(settings.taperKm, {
-        ...factors,
-        durationSeconds: factors.durationSeconds === undefined ? undefined : Math.round(factors.durationSeconds * (settings.taperKm / distanceKm)),
-      }).suggestedFareNgn;
+      atTaperNgn = shortTrip(settings.taperKm);
+      if (endKm !== null) atEndNgn = shortTrip(endKm);
     } finally {
       pricingTaperDepth = false;
     }
-    const taperedNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(atTaperNgn + share * (suggestedFareNgn - atTaperNgn)), FARE_ROUNDING_INCREMENT));
+    // Past the end: the naira the taper took off at its end, and no more (each further km at its full price).
+    const rawNgn = atEndNgn === null
+      ? atTaperNgn + share * (suggestedFareNgn - atTaperNgn)
+      : suggestedFareNgn - (1 - share) * Math.max(0, atEndNgn - atTaperNgn);
+    const taperedNgn = Math.max(MIN_FARE_NGN, roundUpToIncrement(round2(rawNgn), FARE_ROUNDING_INCREMENT));
     if (taperedNgn < suggestedFareNgn) { suggestedFareNgn = taperedNgn; setBy = 'taper'; }
   }
   // Medium and long trips down by longCutPercent of what they come to, the very last rule (Timi, 26 Dec 2026).
