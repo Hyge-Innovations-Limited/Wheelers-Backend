@@ -1,8 +1,8 @@
 import { meterLocation } from '../../health/location-meter';
-import { driverClient, driverLocationClient, rideClient } from '@wheleers/db';
+import { driverClient, driverLocationClient, driverPresence, rideClient } from '@wheleers/db';
 import type { RedisClient } from '../../redis/client';
 import { LIVE_TRIP_STATUSES } from '../../rides/live-trip';
-import { driverGoOffline, driverGoOnline } from '../../drivers/driver-online';
+import { driverGoOffline, driverGoOnline, reviveFromHeartbeat } from '../../drivers/driver-online';
 import { GpsUpdateEvent } from '@wheleers/kafka-schemas';
 import type { GatewayAuthContext } from '../../types';
 import { getNumber, getString } from '../../utils/object';
@@ -113,6 +113,11 @@ export async function handleDriverMessage(
       const lng = requireNumber(payload, 'lng');
 
       if (!rideId) {
+        // The app pings only while it shows the driver online: taken offline for silence meanwhile, he comes back
+        // (reviveFromHeartbeat). Read only when presence is gone, so a normal ping costs nothing extra.
+        if (!(await driverPresence.get(driverId).catch(() => null))) {
+          await reviveFromHeartbeat({ userId: auth.userId, driverId, lat, lng, redis, publisher }).catch(() => false);
+        }
         await driverClient.updateLocation(driverId, lat, lng);
         return {
           type: 'driver:gps:accepted',

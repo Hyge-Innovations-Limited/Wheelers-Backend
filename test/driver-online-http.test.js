@@ -663,6 +663,62 @@ test('a heartbeat from a Yes driver the server took offline puts them back onlin
   }
 });
 
+/* ── Heartbeat brings back a driver whose app still shows online (Timi, 2 Jan 2027: Akolade) ───── */
+
+test('a heartbeat (HTTP or socket ping) brings back a driver the server dropped for silence; never after a tap or an admin', async () => {
+  const { driverPresence } = require('@wheleers/db');
+  const postLocation = (token, deps) => call(driverRoutes.handlePostDriverLocationRoute, 'POST', { token, body: { lat: HOME.lat, lng: HOME.lng }, deps });
+  const onlines = (pub, d) => pub.events.filter((e) => e.eventType === 'DRIVER_ONLINE' && e.driverId === d.id);
+  const lastShift = (d, endReason) => prisma.driverShift.create({
+    data: { driverId: d.id, startedAt: new Date(Date.now() - 3_600_000), endedAt: new Date(Date.now() - 1_800_000), endReason },
+  });
+  const ds = {
+    inactivity: await driver(),
+    stale: await driver(),
+    manual: await driver(),
+    admin: await driver(),
+    noShift: await driver(),
+    tappedOff: await driver({ autoOnlineOffByDriverAt: new Date() }),
+    paused: await driver({ autoOnlinePausedUntil: new Date(Date.now() + 3_600_000) }),
+    pending: await driver({ kycStatus: 'PENDING' }),
+    socket: await driver(),
+  };
+  for (const key of ['inactivity', 'stale', 'manual', 'admin', 'tappedOff', 'paused', 'pending', 'socket']) {
+    await lastShift(ds[key], key === 'stale' || key === 'manual' || key === 'admin' ? key : 'inactivity');
+  }
+  delete process.env.AUTO_ONLINE;
+  try {
+    const pub = fakePublisher();
+    for (const [key, d] of Object.entries(ds)) {
+      if (key === 'socket') continue;
+      await driverPresence.remove(d.id).catch(() => {});
+      assert.equal((await postLocation(d.token, { publisher: pub, redisClient: fakeRedis() })).status, 200, key);
+    }
+    assert.equal(onlines(pub, ds.inactivity).length, 1, 'inactivity: back online');
+    assert.equal(onlines(pub, ds.stale).length, 1, 'stale: back online');
+    for (const key of ['manual', 'admin', 'noShift', 'tappedOff', 'paused', 'pending']) assert.equal(onlines(pub, ds[key]).length, 0, key);
+
+    // The open app's idle socket ping does the same.
+    await driverPresence.remove(ds.socket.id).catch(() => {});
+    const sockPub = fakePublisher();
+    const res = await handleDriverMessage('driver:gps', { lat: HOME.lat, lng: HOME.lng }, { userId: ds.socket.userId, driverId: ds.socket.id, role: 'DRIVER' }, sockPub, fakeRedis());
+    assert.equal(res.type, 'driver:gps:accepted');
+    assert.equal(onlines(sockPub, ds.socket).length, 1, 'socket ping: back online');
+
+    // HEARTBEAT_REVIVE=off: nothing for drivers who did not say Yes.
+    process.env.HEARTBEAT_REVIVE = 'off';
+    const d = await driver();
+    await lastShift(d, 'inactivity');
+    await driverPresence.remove(d.id).catch(() => {});
+    const offPub = fakePublisher();
+    await postLocation(d.token, { publisher: offPub, redisClient: fakeRedis() });
+    assert.equal(onlines(offPub, d).length, 0, 'switch off');
+  } finally {
+    delete process.env.HEARTBEAT_REVIVE;
+    for (const d of Object.values(ds)) await driverPresence.remove(d.id).catch(() => {});
+  }
+});
+
 test('a Yes driver\'s Go Offline tap never blocks Always online; an ordinary driver\'s still does', async () => {
   const yes = await driver({ autoOnlineAt: new Date() });
   const plain = await driver();

@@ -17,7 +17,7 @@ import { inWakeHours, wakeHours } from '../drivers/auto-online-job';
 import {
   driverGoOffline,
   driverGoOnline,
-  reviveAlwaysOnline,
+  reviveFromHeartbeat,
   DriverOnlineError,
   type DriverEventPublisher,
 } from '../drivers/driver-online';
@@ -370,10 +370,10 @@ export async function handlePostDriverLocationRoute(
       sendJson(res, 400, { error: 'lat and lng are required numbers.' });
       return;
     }
-    // Taken offline while the phone still sends (network gap, app swiped away): a Yes driver comes back online.
+    // Taken offline while the phone still sends (network gap, app swiped away): back online (reviveFromHeartbeat).
     // Only when presence is gone (the offline sweep removes it), so a normal heartbeat costs no extra read.
     if (!(await driverPresence.get(driver.id).catch(() => null))) {
-      await reviveAlwaysOnline({ userId, driverId: driver.id, lat, lng, redis: deps.redisClient, publisher: deps.publisher }).catch(() => false);
+      await reviveFromHeartbeat({ userId, driverId: driver.id, lat, lng, redis: deps.redisClient, publisher: deps.publisher }).catch(() => false);
     }
     await meterLocation(() => driverClient.updateLocation(driver.id, lat, lng));
     sendJson(res, 200, { ok: true });

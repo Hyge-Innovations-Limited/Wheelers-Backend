@@ -134,35 +134,61 @@ export async function markDriverOffByDriver(driverId: string, now = new Date()):
   return row?.autoOnlineOffByDriverAt ?? null;
 }
 
+/** Shift ends the server made for silence (the phone went quiet), not the driver's tap or an admin's. */
+const SILENCE_REASONS = new Set(['inactivity', 'stale']);
+/** One try a minute per driver: a phone the server will not take (paused, papers) pings every 30 s. */
+const REVIVE_EVERY_MS = 60_000;
+const lastRevive = new Map<string, number>();
+
+/** HEARTBEAT_REVIVE=off stops the revival of drivers who did not say Yes (Yes drivers follow AUTO_ONLINE). */
+export function heartbeatReviveOn(): boolean {
+  return (process.env.HEARTBEAT_REVIVE ?? 'on').trim().toLowerCase() !== 'off';
+}
+
 /**
- * A heartbeat from a phone the server took offline (Timi, 1 Jan 2027: "he gave us permission, keep him online"):
- * a driver who said Yes, approved, with AUTO_ONLINE=on, whose phone is still sending its position, goes back online
- * (source auto, so the pause still holds). The phone is alive and sending, so this is a real driver, never a ghost;
- * requests reach them as pushes until the app is opened. True when it put them online.
+ * A heartbeat from a phone the server took offline. The app sends its position only while it shows the driver
+ * online (it stops on Go Offline, sign-out, or a refusal), so the phone still thinks he is online: he goes back
+ * online (source auto, so the pause and a Go Offline tap still hold).
+ *  - Said Yes to Always online, AUTO_ONLINE=on (Timi, 1 Jan 2027, option C).
+ *  - Anyone else whose last shift the server ended for silence, HEARTBEAT_REVIVE not off (Timi, 2 Jan 2027: Akolade's
+ *    old app sent an online position every few minutes for days while the server had him offline). Never after an
+ *    admin took him off or his own Go Offline.
+ * True when it put them online.
  */
-export async function reviveAlwaysOnline(input: {
+export async function reviveFromHeartbeat(input: {
   userId: string;
   driverId: string;
   lat: number;
   lng: number;
   redis?: RedisClient;
   publisher?: DriverEventPublisher;
+  now?: number;
 }): Promise<boolean> {
-  if (!input.publisher || autoOnlineMode() !== 'on') return false;
+  if (!input.publisher) return false;
+  const now = input.now ?? Date.now();
+  if (now - (lastRevive.get(input.driverId) ?? 0) < REVIVE_EVERY_MS) return false;
+  if (lastRevive.size > 50_000) lastRevive.clear();
+  lastRevive.set(input.driverId, now);
   const row = await prisma.driver.findUnique({
     where: { id: input.driverId },
-    select: { status: true, kycStatus: true, autoOnlineAt: true, autoOnlineOffByDriverAt: true, autoOnlinePausedUntil: true, vehiclePlate: true, vehicleModel: true },
+    select: {
+      status: true, kycStatus: true, autoOnlineAt: true, autoOnlineOffByDriverAt: true, autoOnlinePausedUntil: true, vehiclePlate: true, vehicleModel: true,
+      shifts: { orderBy: { startedAt: 'desc' }, take: 1, select: { endReason: true } },
+    },
   });
-  if (!row || row.status !== 'OFFLINE' || row.kycStatus !== 'APPROVED' || !row.autoOnlineAt) return false;
+  if (!row || row.status !== 'OFFLINE' || row.kycStatus !== 'APPROVED') return false;
+  const alwaysOnline = Boolean(row.autoOnlineAt) && autoOnlineMode() === 'on';
+  const droppedForSilence = heartbeatReviveOn() && SILENCE_REASONS.has(row.shifts[0]?.endReason ?? '');
+  if (!alwaysOnline && !droppedForSilence) return false;
   try {
     await driverGoOnline({
       userId: input.userId, driverId: input.driverId, lat: input.lat, lng: input.lng, source: 'auto', dedupe: true,
       profile: row, redis: input.redis, publisher: input.publisher,
     });
-    console.info('[driver] back online from a heartbeat (Always online)', { driverId: input.driverId });
+    console.info(alwaysOnline ? '[driver] back online from a heartbeat (Always online)' : '[driver] back online from a heartbeat (app still online)', { driverId: input.driverId });
     return true;
   } catch {
-    // Paused, papers missing, or the publish failed: the next heartbeat tries again.
+    // Paused, tapped off, papers missing, or the publish failed: the next heartbeat tries again.
     return false;
   }
 }
