@@ -81,6 +81,8 @@ try {
     disable: (token) => prisma.notificationDevice.updateMany({ where: { expoPushToken: token }, data: { enabled: false } }),
     log: () => {},
     warn: (message) => console.warn(`  ${message}`),
+    // Receipts come back after 15 s, inside the 90 s watch: a dead token or a refused push is printed then.
+    later: (fn, ms) => { setTimeout(() => void fn(), ms).unref(); },
   }, d.userId, devices, visible
     ? { title: NUDGE_PUSH.title, body: NUDGE_PUSH.body, priority: 'high', data: { type: 'auto_online', open: 'driver_home' } }
     : { title: '', body: '', priority: 'high', silent: true, data: { type: 'auto_online' } });
