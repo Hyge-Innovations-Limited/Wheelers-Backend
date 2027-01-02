@@ -16,6 +16,7 @@ import { logActivity } from '../analytics/log-activity';
 import { getNumber, getString, isRecord } from '../utils/object';
 import { readJsonBody, sendJson } from './utils';
 import type { RedisClient } from '../redis/client';
+import { consentRequiredBody, mayBook } from '../rides/booking-consent';
 
 /**
  * Interstate travel — booking a seat (or a whole vehicle) between cities.
@@ -452,6 +453,10 @@ export async function handleCreateInterstateBookingRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
+    if (!(await mayBook(user.id))) {
+      sendJson(res, 403, consentRequiredBody);
+      return;
+    }
     const body = await readJsonBody(req);
     if (!isRecord(body)) {
       sendJson(res, 400, { error: 'Body must be a JSON object' });
@@ -597,6 +602,10 @@ export async function handleCreateInterstateCharterRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
+    if (!(await mayBook(user.id))) {
+      sendJson(res, 403, consentRequiredBody);
+      return;
+    }
     const body = await readJsonBody(req);
     if (!isRecord(body)) {
       sendJson(res, 400, { error: 'Body must be a JSON object' });

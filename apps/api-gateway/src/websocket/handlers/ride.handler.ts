@@ -56,6 +56,7 @@ import { LIVE_TRIP_STATUSES, MAX_ADDRESS_CHARS, TRIP_MAX_STOPS } from '../../rid
 import { overLimit } from '../../trip-chat/limits';
 import { approvalOf } from '../../stellar-mainnet/approvals';
 import { noteDriverThere } from '../../drivers/auto-pause';
+import { assertMayBook } from '../../rides/booking-consent';
 
 interface LatLngAddress {
   lat: number;
@@ -394,6 +395,8 @@ export async function handleRideMessage(
   const timestamp = new Date().toISOString();
 
   if (type === 'ride:request') {
+    // Not agreed to the Terms and Privacy Policy: prices yes, booking no (code CONSENT_REQUIRED to the app).
+    await assertMayBook(auth.userId);
     const rideId = getString(payload, 'rideId') ?? randomUUID();
     // A client-chosen id must be a new v4 UUID: no ride row and no group match request has it.
     // Real clients never reuse an id, so a reused one is only ever an attack on someone's ride.

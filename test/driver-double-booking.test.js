@@ -33,7 +33,7 @@ test.after(async () => {
 
 async function user(role) {
   const id = randomUUID();
-  await prisma.user.create({ data: { id, privyDid: `test:double:${id}`, role, name: `Test ${role}` } });
+  await prisma.user.create({ data: { id, privyDid: `test:double:${id}`, role, name: `Test ${role}`, privacyConsent: 'AGREED' } });
   made.users.push(id);
   return id;
 }

@@ -39,7 +39,7 @@ const planner = { planRoute: async () => ({ distanceKm: 10, durationSeconds: 150
 
 async function rider() {
   const id = randomUUID();
-  await prisma.user.create({ data: { id, privyDid: `test:hijack:${id}`, role: 'RIDER', name: 'Hijack rider' } });
+  await prisma.user.create({ data: { id, privyDid: `test:hijack:${id}`, role: 'RIDER', name: 'Hijack rider', privacyConsent: 'AGREED' } });
   made.users.push(id);
   return id;
 }

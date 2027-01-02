@@ -24,6 +24,7 @@ import type { GroupRideFaceStorage } from '../storage/group-ride-face-storage';
 import { overLimit } from '../trip-chat/limits';
 import type { RedisClient } from '../redis/client';
 import { assertInServiceArea } from '../utils/service-area';
+import { consentRequiredBody, mayBook } from '../rides/booking-consent';
 
 interface GroupRideRouteDeps {
   jwtSecret: string;
@@ -283,6 +284,10 @@ export async function handleCreateGroupRideMatchRequestRoute(
     const user = await authenticateHttpUser(req, deps.jwtSecret);
     if (!groupRidesOpen()) {
       sendJson(res, 409, { error: 'Group rides are off for now.' });
+      return;
+    }
+    if (!(await mayBook(user.id))) {
+      sendJson(res, 403, consentRequiredBody);
       return;
     }
     // Each request starts a route plan: a few a minute per rider.

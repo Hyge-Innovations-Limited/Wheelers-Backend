@@ -46,7 +46,7 @@ function memoryRedis() {
 }
 async function user(role) {
   const id = randomUUID();
-  await prisma.user.create({ data: { id, privyDid: `test:trip-details:${id}`, role, name: `Trip ${role}`, phone: '+2348030000077' } });
+  await prisma.user.create({ data: { id, privyDid: `test:trip-details:${id}`, role, name: `Trip ${role}`, phone: '+2348030000077', privacyConsent: 'AGREED' } });
   made.users.push(id);
   return id;
 }

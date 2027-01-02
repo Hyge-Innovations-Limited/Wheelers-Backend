@@ -30,6 +30,7 @@ import { actOnWaiting, readWaitingAction, WaitingDealError } from "../rides/wait
 import { answerGroupOffer, GroupLiveError, offerForRide, offerViewFor } from "../rides/group-live";
 import type { RedisClient as GroupRedis } from "../redis/client";
 import { firstNameOf } from "../rides/group-people";
+import { consentRequiredBody, mayBook } from "../rides/booking-consent";
 
 interface RideRouteDeps {
   jwtSecret: string;
@@ -319,6 +320,10 @@ export async function handleCreateScheduledRideRoute(
 ): Promise<void> {
   try {
     const user = await authenticateHttpUser(req, deps.jwtSecret);
+    if (!(await mayBook(user.id))) {
+      sendJson(res, 403, consentRequiredBody);
+      return;
+    }
 
     const rawBody = await readJsonBody(req);
     if (!isRecord(rawBody)) {
