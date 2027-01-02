@@ -454,7 +454,7 @@ test('socket driver:offline manual sets offByDriverAt; app_closed, inactivity an
       pub,
       fakeRedis(),
     );
-    assert.deepEqual(res, { type: 'driver:offline:accepted', payload: { driverId: d.id } });
+    assert.deepEqual(res, { type: 'driver:offline:accepted', payload: { driverId: d.id, pausedUntil: null } });
     assert.equal(pub.events.length, 1);
     assert.equal(pub.events[0].eventType, 'DRIVER_OFFLINE');
     assert.equal(pub.events[0].reason, reason);
@@ -472,7 +472,7 @@ test('socket driver:offline manual sets offByDriverAt; app_closed, inactivity an
     pub,
     fakeRedis(),
   );
-  assert.deepEqual(res, { type: 'driver:offline:accepted', payload: { driverId: manual.id } });
+  assert.deepEqual(res, { type: 'driver:offline:accepted', payload: { driverId: manual.id, pausedUntil: null } });
   assert.equal(pub.events[0].reason, 'manual');
   const first = (await rowOf(manual.id)).autoOnlineOffByDriverAt;
   assert.ok(first);
@@ -725,4 +725,60 @@ test('a Yes driver\'s Go Offline tap never blocks Always online; an ordinary dri
   assert.equal((await postOffline(yes.token, { reason: 'manual' }, { publisher: fakePublisher(), redisClient: fakeRedis() })).body.offByDriverAt, null);
   assert.equal((await rowOf(yes.id)).autoOnlineOffByDriverAt, null);
   assert.ok((await postOffline(plain.token, { reason: 'manual' }, { publisher: fakePublisher(), redisClient: fakeRedis() })).body.offByDriverAt);
+});
+
+test('Go Online is the Yes to Always online; a Yes driver\'s Go Offline pauses GO_OFFLINE_HOURS, then auto may bring him back', async () => {
+  const deps = () => ({ publisher: fakePublisher(), redisClient: fakeRedis() });
+  const d = await driver();
+  assert.equal((await postOnline(d.token, { ...HOME, source: 'manual' }, deps())).status, 200);
+  const yesAt = (await rowOf(d.id)).autoOnlineAt;
+  assert.ok(yesAt, 'a Go Online tap records the Yes');
+  assert.equal((await postOnline(d.token, { ...HOME, source: 'manual' }, deps())).status, 200);
+  assert.equal((await rowOf(d.id)).autoOnlineAt.getTime(), yesAt.getTime(), 'the first Yes is kept');
+
+  // An automatic online (reconnect, wake) never counts as the Yes.
+  const woken = await driver();
+  await postOnline(woken.token, { ...HOME, source: 'auto' }, deps());
+  assert.equal((await rowOf(woken.id)).autoOnlineAt, null);
+
+  // Go Offline: paused 3 h, never the tapped-off mark; the auto online is refused meanwhile.
+  const off = await postOffline(d.token, { reason: 'manual' }, deps());
+  assert.equal(off.body.offByDriverAt, null);
+  assert.ok(Math.abs(Date.parse(off.body.pausedUntil) - (Date.now() + 3 * 3600_000)) < 60_000);
+  assert.equal((await postOnline(d.token, { ...HOME, source: 'auto' }, deps())).status, 409);
+  // After the pause an auto online goes through.
+  await setFlags(d.id, { autoOnlinePausedUntil: new Date(Date.now() - 1000) });
+  assert.equal((await postOnline(d.token, { ...HOME, source: 'auto' }, deps())).status, 200);
+
+  // GO_OFFLINE_HOURS, and a longer pause already there (auto-pause) is kept.
+  process.env.GO_OFFLINE_HOURS = '1';
+  try {
+    const one = await postOffline(d.token, { reason: 'manual' }, deps());
+    assert.ok(Math.abs(Date.parse(one.body.pausedUntil) - (Date.now() + 3600_000)) < 60_000);
+    const later = new Date(Date.now() + 5 * 3600_000);
+    await setFlags(d.id, { autoOnlinePausedUntil: later });
+    const kept = await postOffline(d.token, { reason: 'manual' }, deps());
+    assert.equal(Date.parse(kept.body.pausedUntil), later.getTime());
+  } finally {
+    delete process.env.GO_OFFLINE_HOURS;
+  }
+  // His own Go Online ends the pause.
+  await postOnline(d.token, { ...HOME, source: 'manual' }, deps());
+  assert.equal((await rowOf(d.id)).autoOnlinePausedUntil, null);
+
+  // Always online turned off in Settings: the tap leaves him off (no pause) until his next Go Online.
+  await setFlags(d.id, { autoOnlineAt: null });
+  const settingsOff = await postOffline(d.token, { reason: 'manual' }, deps());
+  assert.equal(settingsOff.body.pausedUntil, null);
+  assert.ok(settingsOff.body.offByDriverAt);
+
+  // GO_ONLINE_IS_YES=off: a tap is not the Yes.
+  process.env.GO_ONLINE_IS_YES = 'off';
+  try {
+    const no = await driver();
+    await postOnline(no.token, { ...HOME, source: 'manual' }, deps());
+    assert.equal((await rowOf(no.id)).autoOnlineAt, null);
+  } finally {
+    delete process.env.GO_ONLINE_IS_YES;
+  }
 });

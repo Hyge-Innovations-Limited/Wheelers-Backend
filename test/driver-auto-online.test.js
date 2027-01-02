@@ -141,6 +141,8 @@ test('GET before consent: disabled, timestamps null, server mode off by default,
       pausedUntil: null,
       mode: 'off',
       previouslyOnline: false,
+      goOfflineHours: 3,
+      goOnlineIsYes: true,
       readiness: null,
       wakeNow: false,
     });
@@ -243,7 +245,7 @@ test('manual offline sets offByDriverAt once; accidental reasons are accepted an
   for (const reason of ['app_closed', 'inactivity', 'admin']) {
     const res = await postOffline(involuntary.token, { reason });
     assert.equal(res.status, 200, reason);
-    assert.deepEqual(res.body, { offline: true, offByDriverAt: null });
+    assert.deepEqual(res.body, { offline: true, offByDriverAt: null, pausedUntil: null });
   }
   assert.equal((await prisma.driver.findUnique({ where: { id: involuntary.id } })).autoOnlineOffByDriverAt, null);
 
@@ -267,10 +269,12 @@ test('manual offline sets offByDriverAt once; accidental reasons are accepted an
   const on = await putAuto(manual.token, { enabled: true });
   assert.equal(on.status, 200);
   assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
-  // Said Yes (Timi, 1 Jan 2027, option C): a Go Offline tap never sets it; only turning Always online off stops it.
+  // Said Yes: a Go Offline tap never sets it; it pauses for GO_OFFLINE_HOURS (3) instead (Timi, 2 Jan 2027).
   const yesOff = await postOffline(manual.token, { reason: 'manual' });
   assert.equal(yesOff.body.offByDriverAt, null);
+  assert.ok(Math.abs(Date.parse(yesOff.body.pausedUntil) - (Date.now() + 3 * 3600_000)) < 60_000);
   assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
+  assert.equal((await getAuto(manual.token)).body.pausedUntil, yesOff.body.pausedUntil);
   await putAuto(manual.token, { enabled: false });
   assert.equal((await getAuto(manual.token)).body.offByDriverAt, null);
   await postOffline(manual.token, { reason: 'manual' });

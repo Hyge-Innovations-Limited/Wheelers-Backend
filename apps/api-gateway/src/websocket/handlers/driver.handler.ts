@@ -95,6 +95,7 @@ export async function handleDriverMessage(
       type: 'driver:offline:accepted',
       payload: {
         driverId: result.driverId,
+        pausedUntil: result.pausedUntil?.toISOString() ?? null,
       },
     };
   }

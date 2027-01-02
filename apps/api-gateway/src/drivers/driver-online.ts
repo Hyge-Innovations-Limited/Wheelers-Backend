@@ -14,7 +14,8 @@ import { autoOnlineMode } from './auto-online-mode';
  * They must run the same approved/papers gate, publish the same Kafka events
  * and record the same off-by-driver state (Timi, 1 Jan 2027: if a driver taps
  * Go Offline, leave them offline until they tap Go Online themselves; an
- * accidental offline is still wake-able).
+ * accidental offline is still wake-able). Since 2 Jan 2027 a Go Online tap is
+ * the Yes to Always online, and a Yes driver's Go Offline lasts GO_OFFLINE_HOURS.
  */
 
 export type DriverOnlineSource = 'manual' | 'auto';
@@ -122,8 +123,7 @@ export async function clearOnlineDedupe(redis: RedisClient | undefined, driverId
 
 /**
  * Record the driver's own Go Offline: the first timestamp of this spell is kept. Not for a driver who said Yes to
- * Always online (Timi, 1 Jan 2027, option C: bring them back straight away; only turning Always online off in
- * Settings stops it). Null for them.
+ * Always online: they are paused for GO_OFFLINE_HOURS instead (pauseAfterGoOffline). Null for them.
  */
 export async function markDriverOffByDriver(driverId: string, now = new Date()): Promise<Date | null> {
   const [row] = await prisma.$queryRaw<Array<{ autoOnlineOffByDriverAt: Date | null }>>`
@@ -132,6 +132,34 @@ export async function markDriverOffByDriver(driverId: string, now = new Date()):
     WHERE "id" = ${driverId} AND "autoOnlineAt" IS NULL
     RETURNING "autoOnlineOffByDriverAt"`;
   return row?.autoOnlineOffByDriverAt ?? null;
+}
+
+/**
+ * Hours a Go Offline tap lasts for a driver who said Yes (Timi, 2 Jan 2027: "we bring them back ourselves after
+ * 3 hrs"). GO_OFFLINE_HOURS, 0.25 to 24, default 3.
+ */
+export function goOfflineHours(): number {
+  const raw = Number((process.env.GO_OFFLINE_HOURS ?? '').trim());
+  return Number.isFinite(raw) && raw >= 0.25 && raw <= 24 ? raw : 3;
+}
+
+/**
+ * A Yes driver's Go Offline: paused for goOfflineHours(), then the wake job and the heartbeat bring them back. A
+ * longer pause already set (auto-pause) is kept. Null when they did not say Yes (markDriverOffByDriver instead).
+ */
+export async function pauseAfterGoOffline(driverId: string, now = new Date()): Promise<Date | null> {
+  const until = new Date(now.getTime() + goOfflineHours() * 3600_000);
+  const [row] = await prisma.$queryRaw<Array<{ autoOnlinePausedUntil: Date | null }>>`
+    UPDATE "Driver"
+    SET "autoOnlinePausedUntil" = GREATEST(COALESCE("autoOnlinePausedUntil", ${until}), ${until})
+    WHERE "id" = ${driverId} AND "autoOnlineAt" IS NOT NULL
+    RETURNING "autoOnlinePausedUntil"`;
+  return row?.autoOnlinePausedUntil ?? null;
+}
+
+/** GO_ONLINE_IS_YES=off stops a Go Online tap from counting as Yes to Always online (on by default). */
+export function goOnlineIsYes(): boolean {
+  return (process.env.GO_ONLINE_IS_YES ?? 'on').trim().toLowerCase() !== 'off';
 }
 
 /** Shift ends the server made for silence (the phone went quiet), not the driver's tap or an admin's. */
@@ -262,6 +290,8 @@ export async function driverGoOnline(input: DriverOnlineInput): Promise<DriverOn
     }
   } else {
     // A manual Go Online ends both blocks. Done after the approval/papers check, never before it.
+    // It is also the Yes to Always online (Timi, 2 Jan 2027: going online is the permission), first time kept.
+    const yes = goOnlineIsYes();
     await prisma.driver.updateMany({
       where: {
         id: driverId,
@@ -269,6 +299,9 @@ export async function driverGoOnline(input: DriverOnlineInput): Promise<DriverOn
       },
       data: { autoOnlineOffByDriverAt: null, autoOnlinePausedUntil: null },
     });
+    if (yes) {
+      await prisma.driver.updateMany({ where: { id: driverId, autoOnlineAt: null }, data: { autoOnlineAt: now } });
+    }
     // Their own Go online also starts the run of passed requests again (step 5, auto-pause).
     await noteDriverThere(input.redis, driverId);
   }
@@ -318,6 +351,8 @@ export interface DriverOfflineResult {
   driverId: string;
   event: DriverOfflineEvent;
   offByDriverAt: Date | null;
+  /** Set for a Yes driver's Go Offline tap: back online after this. */
+  pausedUntil: Date | null;
 }
 
 export async function driverGoOffline(input: DriverOfflineInput): Promise<DriverOfflineResult> {
@@ -332,13 +367,15 @@ export async function driverGoOffline(input: DriverOfflineInput): Promise<Driver
   });
 
   let offByDriverAt: Date | null = null;
+  let pausedUntil: Date | null = null;
   if (reason === 'manual') {
-    // Driver tapped Go Offline: auto-online leaves them offline until they tap Go Online themselves.
-    // App closed / silence / admin never set this (accidental offline is still wake-able).
-    offByDriverAt = await markDriverOffByDriver(input.driverId, now);
+    // Driver tapped Go Offline. Said Yes: off for GO_OFFLINE_HOURS, then brought back. Did not: left offline
+    // until they tap Go Online themselves. App closed / silence / admin set neither (still wake-able).
+    pausedUntil = await pauseAfterGoOffline(input.driverId, now);
+    if (!pausedUntil) offByDriverAt = await markDriverOffByDriver(input.driverId, now);
   }
   await clearOnlineDedupe(input.redis, input.driverId);
   if (input.publisher) await input.publisher.publishDriverEvent(event);
 
-  return { driverId: input.driverId, event, offByDriverAt };
+  return { driverId: input.driverId, event, offByDriverAt, pausedUntil };
 }

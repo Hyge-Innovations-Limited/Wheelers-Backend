@@ -17,6 +17,8 @@ import { inWakeHours, wakeHours } from '../drivers/auto-online-job';
 import {
   driverGoOffline,
   driverGoOnline,
+  goOfflineHours,
+  goOnlineIsYes,
   reviveFromHeartbeat,
   DriverOnlineError,
   type DriverEventPublisher,
@@ -556,6 +558,10 @@ export async function handleDriverAutoOnlineRoute(
         pausedUntil: driver.autoOnlinePausedUntil?.toISOString() ?? null,
         mode: autoOnlineMode(),
         previouslyOnline: previously,
+        // How long a Go Offline tap lasts while Always online is on (the app's question says when they are back).
+        goOfflineHours: goOfflineHours(),
+        // A Go Online tap is the Yes (so any driver online by his own tap is a Yes driver).
+        goOnlineIsYes: goOnlineIsYes(),
         readiness: driver.autoOnlineReadiness ?? null,
         // A phone woken in the background (silent push, iPhone geofence) goes online by itself only while this is
         // true: mode on and inside AUTO_ONLINE_HOURS, the same hours the wake job sends in.
@@ -606,8 +612,8 @@ export async function handleDriverAutoOnlineRoute(
   }
 }
 
-// POST /drivers/me/offline { reason } — the driver tapped Go Offline (reason 'manual') stays offline until they
-// tap Go Online themselves. app_closed / inactivity / admin are accepted for parity with the socket and never set
+// POST /drivers/me/offline { reason } — the driver tapped Go Offline (reason 'manual'): a Yes driver is paused for
+// GO_OFFLINE_HOURS (pausedUntil), anyone else stays offline until they tap Go Online themselves. app_closed / inactivity / admin are accepted for parity with the socket and never set
 // the flag (accidental offline is still woken). No pause durations and no public pause route.
 export async function handlePostDriverOfflineRoute(
   req: IncomingMessage,
@@ -641,9 +647,13 @@ export async function handlePostDriverOfflineRoute(
     });
     const offByDriverAt = reason === 'manual' ? result.offByDriverAt : driver.autoOnlineOffByDriverAt;
     if (reason === 'manual') {
-      console.info('[driver] went offline', { userId: driver.userId, reason });
+      console.info('[driver] went offline', { userId: driver.userId, reason, pausedUntil: result.pausedUntil?.toISOString() ?? null });
     }
-    sendJson(res, 200, { offline: true, offByDriverAt: offByDriverAt?.toISOString() ?? null });
+    sendJson(res, 200, {
+      offline: true,
+      offByDriverAt: offByDriverAt?.toISOString() ?? null,
+      pausedUntil: result.pausedUntil?.toISOString() ?? null,
+    });
   } catch (error) {
     sendDriverRouteError(res, 'POST /drivers/me/offline', error, 'Could not record going offline.');
   }
